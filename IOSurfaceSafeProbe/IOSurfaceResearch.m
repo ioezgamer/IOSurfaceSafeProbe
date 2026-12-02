@@ -32229,7 +32229,7 @@ void iosurface_jit_exec(ISRLogBlock log, ISRDoneBlock done) {
             __asm__ volatile(
                 "mov x0, %[val]\n"
                 "mov x1, #0\n"
-                ".inst 0xDAC10C01\n"
+                ".inst 0xDAC12020\n"
                 "mov %[out], x0\n"
                 : [out] "=r" (pacSigned)
                 : [val] "r" (pacTest)
@@ -32238,7 +32238,7 @@ void iosurface_jit_exec(ISRLogBlock log, ISRDoneBlock done) {
             // XPACI x0 — raw .inst encoding
             __asm__ volatile(
                 "mov x0, %[val]\n"
-                ".inst 0xDAC143E0\n"
+                ".inst 0xDAC147E0\n"
                 "mov %[out], x0\n"
                 : [out] "=r" (pacStripped)
                 : [val] "r" (pacSigned)
