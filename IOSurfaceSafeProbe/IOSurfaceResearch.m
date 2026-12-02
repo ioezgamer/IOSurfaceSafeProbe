@@ -32222,10 +32222,12 @@ void iosurface_jit_exec(ISRLogBlock log, ISRDoneBlock done) {
         uint64_t pacSigned = 0;
         uint64_t pacStripped = 0;
 
-        // PAC test: use sysctl to detect PAC support safely (no .inst — SIGILL kills the app)
+        // PAC test: use dlsym'd sysctlbyname to detect PAC support safely
+        typedef int (*sysctlbyname_fn)(const char *, void *, size_t *, void *, size_t);
+        sysctlbyname_fn sym_sctlbn = (sysctlbyname_fn)dlsym(RTLD_DEFAULT, "sysctlbyname");
         int pacSupported = 0;
         size_t pacSz = sizeof(pacSupported);
-        if (sysctlbyname("hw.optional.arm.FEAT_PAuth", &pacSupported, &pacSz, NULL, 0) == 0) {
+        if (sym_sctlbn && sym_sctlbn("hw.optional.arm.FEAT_PAuth", &pacSupported, &pacSz, NULL, 0) == 0) {
             log([NSString stringWithFormat:@"JB32:   hw.optional.arm.FEAT_PAuth = %d", pacSupported]);
         } else {
             log(@"JB32:   FEAT_PAuth sysctl not available");
