@@ -575,5 +575,8 @@ void iosurface_shmem_timing(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done
 /// JB70 — UAF reclaim via IOSurface property spray with real surface
 void iosurface_uaf_propspray(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB71 — Stale-read KASLR bypass: 512x32-byte groom orphan reclaim (Blu3P1ll technique)
+void iosurface_stale_read_kaslr(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);

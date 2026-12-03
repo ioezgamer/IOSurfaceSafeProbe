@@ -555,6 +555,9 @@ struct ResearchView: View {
         ("propspray70", "PropSpray70", "arrow.triangle.swap",
          "JB70: UAF reclaim via IOSurface property spray with real surface",
          { log, done in iosurface_uaf_propspray({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("staleread71", "StaleRead71", "bolt.shield.fill",
+         "JB71: KASLR bypass — 512x32B groom orphan reclaim stale-read (Blu3P1ll technique)",
+         { log, done in iosurface_stale_read_kaslr({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {
