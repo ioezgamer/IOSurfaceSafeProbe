@@ -581,5 +581,8 @@ void iosurface_stale_read_kaslr(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull 
 /// JB72 — Mach msg async leak: read IOKit async completion messages for kernel pointer disclosure
 void iosurface_mach_msg_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB73 — Notification trigger + selector output scan for kernel pointer disclosure
+void iosurface_notify_trigger_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
