@@ -558,6 +558,9 @@ struct ResearchView: View {
         ("staleread71", "StaleRead71", "bolt.shield.fill",
          "JB71: KASLR bypass — 512x32B groom orphan reclaim stale-read (Blu3P1ll technique)",
          { log, done in iosurface_stale_read_kaslr({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("machmsg72", "MachMsg72", "envelope.badge.shield.half.filled.fill",
+         "JB72: Async mach msg leak — read IOKit completion messages for kernel pointers",
+         { log, done in iosurface_mach_msg_leak({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {
