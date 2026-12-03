@@ -561,6 +561,9 @@ struct ResearchView: View {
         ("machmsg72", "MachMsg72", "envelope.badge.shield.half.filled.fill",
          "JB72: Async mach msg leak — read IOKit completion messages for kernel pointers",
          { log, done in iosurface_mach_msg_leak({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("notify73", "Notify73", "bell.badge.waveform.fill",
+         "JB73: Notification trigger + selector output scan for kernel pointer leak",
+         { log, done in iosurface_notify_trigger_leak({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {
