@@ -564,6 +564,8 @@ struct ResearchView: View {
         ("notify73", "Notify73", "bell.badge.waveform.fill",
          "JB73: Notification trigger + selector output scan for kernel pointer leak",
          { log, done in iosurface_notify_trigger_leak({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("orphan74", "Orphan74", "arrow.triangle.branch", "JB74: Orphan reclaim + registry read + memory map for KASLR bypass",
+         { log, done in iosurface_orphan_reclaim_leak({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {

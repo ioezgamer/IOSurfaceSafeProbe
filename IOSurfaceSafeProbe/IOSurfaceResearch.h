@@ -584,5 +584,8 @@ void iosurface_mach_msg_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
 /// JB73 — Notification trigger + selector output scan for kernel pointer disclosure
 void iosurface_notify_trigger_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB74 — Orphan reclaim + registry properties + memory map for KASLR bypass
+void iosurface_orphan_reclaim_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
