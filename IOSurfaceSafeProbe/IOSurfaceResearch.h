@@ -587,5 +587,8 @@ void iosurface_notify_trigger_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnu
 /// JB74 — Orphan reclaim + registry properties + memory map for KASLR bypass
 void iosurface_orphan_reclaim_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB75 — Concurrent UAF race: dispatch-concurrent deregister+spray with mach_msg groom
+void iosurface_concurrent_uaf_race(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
