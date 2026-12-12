@@ -49802,7 +49802,7 @@ void iosurface_sandbox_escape_xpc(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnul
             typedef void (*xpc_dict_set_string_fn)(void *, const char *, const char *);
             typedef void (*xpc_dict_set_int64_fn)(void *, const char *, int64_t);
             typedef void (*xpc_dict_set_data_fn)(void *, const char *, const void *, size_t);
-            typedef void (*xpc_send_reply_fn)(void *, void *, void (^)(void *));
+            typedef void (*xpc_send_reply_fn)(void *, void *, void *, void (^)(void *));
             typedef const char *(*xpc_desc_fn)(void *);
             typedef void *(*xpc_type_fn)(void *);
             typedef void (*xpc_handler_fn)(void *, void (^)(void *));
