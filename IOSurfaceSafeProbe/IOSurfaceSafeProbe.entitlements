@@ -16,5 +16,7 @@
 	<true/>
 	<key>dynamic-codesigning</key>
 	<true/>
+	<key>com.apple.developer.siri</key>
+	<true/>
 </dict>
 </plist>
