@@ -568,6 +568,8 @@ struct ResearchView: View {
          { log, done in iosurface_orphan_reclaim_leak({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("race75", "Race75", "bolt.horizontal.fill", "JB75: Concurrent UAF race — dispatch deregister+spray timing attack",
          { log, done in iosurface_concurrent_uaf_race({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("escape76", "Escape76", "lock.open.fill", "JB76: Sandbox escape — siriactionsd XPC bookmark resolution (hotd0g)",
+         { log, done in iosurface_sandbox_escape_xpc({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {
