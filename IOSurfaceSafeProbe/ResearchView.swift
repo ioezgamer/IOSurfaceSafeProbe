@@ -576,6 +576,8 @@ struct ResearchView: View {
          { log, done in iosurface_sysfile_exfil({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("crashkaslr79", "CrashKASLR79", "exclamationmark.triangle.fill", "JB79: Crash report KASLR extraction — read .ips files via CoreMedia fd leak",
          { log, done in iosurface_crash_kaslr({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("blu3jay80", "Blu3Jay80", "cpu.fill", "JB80: Blu3Jay74 KASLR bypass — zone defrag + UAF + 512x32-byte groom",
+         { log, done in iosurface_blu3jay_kaslr({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {

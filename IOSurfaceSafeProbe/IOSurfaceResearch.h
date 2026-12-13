@@ -602,5 +602,8 @@ void iosurface_sysfile_exfil(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
 /// JB79 — Crash report exfiltration + KASLR slide extraction via CoreMedia fd leak
 void iosurface_crash_kaslr(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB80 — Blu3Jay74 KASLR bypass: zone defrag + UAF + 512x32-byte groom + stale read
+void iosurface_blu3jay_kaslr(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
