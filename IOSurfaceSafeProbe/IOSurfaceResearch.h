@@ -599,5 +599,8 @@ void iosurface_coremedia_fd_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull
 /// JB78 — System file exfiltration via CoreMedia fd leak (kernelcache, dyld, system info)
 void iosurface_sysfile_exfil(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB79 — Crash report exfiltration + KASLR slide extraction via CoreMedia fd leak
+void iosurface_crash_kaslr(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
