@@ -605,5 +605,8 @@ void iosurface_crash_kaslr(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done)
 /// JB80 — Blu3Jay74 KASLR bypass: zone defrag + UAF + 512x32-byte groom + stale read
 void iosurface_blu3jay_kaslr(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB81 — Same-zone UAF groom: reclaim freed registry entry with other registry entries
+void iosurface_samezone_uaf(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
