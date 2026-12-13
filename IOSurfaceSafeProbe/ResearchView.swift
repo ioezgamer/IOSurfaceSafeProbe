@@ -578,6 +578,8 @@ struct ResearchView: View {
          { log, done in iosurface_crash_kaslr({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("blu3jay80", "Blu3Jay80", "cpu.fill", "JB80: Blu3Jay74 KASLR bypass — zone defrag + UAF + 512x32-byte groom",
          { log, done in iosurface_blu3jay_kaslr({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("samezone81", "SameZone81", "square.grid.3x3.fill", "JB81: Same-zone UAF groom — reclaim with registry entries + conn close race",
+         { log, done in iosurface_samezone_uaf({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {
