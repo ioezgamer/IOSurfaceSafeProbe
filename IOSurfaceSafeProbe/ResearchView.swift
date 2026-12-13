@@ -572,6 +572,8 @@ struct ResearchView: View {
          { log, done in iosurface_sandbox_escape_xpc({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("coremedia77", "CoreMedia77", "doc.text.magnifyingglass", "JB77: CoreMedia bytestream fd leak — mediaplaybackd XPC (CVE-2026-112706)",
          { log, done in iosurface_coremedia_fd_leak({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("sysexfil78", "SysExfil78", "externaldrive.fill.badge.person.crop", "JB78: System file exfiltration — kernelcache/dyld/sysinfo via CoreMedia fd leak",
+         { log, done in iosurface_sysfile_exfil({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {

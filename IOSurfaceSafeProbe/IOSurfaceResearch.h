@@ -596,5 +596,8 @@ void iosurface_sandbox_escape_xpc(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnul
 /// JB77 — CoreMedia bytestream fd leak via mediaplaybackd XPC (CVE-2026-112706)
 void iosurface_coremedia_fd_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB78 — System file exfiltration via CoreMedia fd leak (kernelcache, dyld, system info)
+void iosurface_sysfile_exfil(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
