@@ -570,6 +570,8 @@ struct ResearchView: View {
          { log, done in iosurface_concurrent_uaf_race({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("escape76", "Escape76", "lock.open.fill", "JB76: Sandbox escape — siriactionsd XPC bookmark resolution (hotd0g)",
          { log, done in iosurface_sandbox_escape_xpc({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("coremedia77", "CoreMedia77", "doc.text.magnifyingglass", "JB77: CoreMedia bytestream fd leak — mediaplaybackd XPC (CVE-2026-112706)",
+         { log, done in iosurface_coremedia_fd_leak({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {
