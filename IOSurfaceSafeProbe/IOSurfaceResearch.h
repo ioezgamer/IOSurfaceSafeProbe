@@ -593,5 +593,8 @@ void iosurface_concurrent_uaf_race(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnu
 /// JB76 — Sandbox escape via siriactionsd XPC bookmark resolution (hotd0g technique)
 void iosurface_sandbox_escape_xpc(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB77 — CoreMedia bytestream fd leak via mediaplaybackd XPC (CVE-2026-112706)
+void iosurface_coremedia_fd_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
