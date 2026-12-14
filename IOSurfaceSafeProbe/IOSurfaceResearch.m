@@ -53016,10 +53016,10 @@ void iosurface_ioreg_kptr_scan(ISRLogBlock log, ISRDoneBlock done) {
         typedef void(*cfrel_fn)(void*);
         typedef void*(*matchfn)(const char*);
         typedef unsigned int(*getfn)(unsigned int, void*);
-        typedef unsigned int(*getmfn)(unsigned int, void*, void*, unsigned int*);
+        typedef int(*getmfn)(unsigned int, void*, unsigned int*);
         typedef int(*regpropfn)(unsigned int, void**, void*, unsigned int);
         typedef unsigned int(*regiterfn)(unsigned int, void*, unsigned int*);
-        typedef int(*regnfn)(unsigned int, void*, char*, unsigned int*);
+        typedef int(*regnfn)(unsigned int, char*);
         typedef int(*relobjfn)(unsigned int);
 
         cfrel_fn sym_cfr = (cfrel_fn)dlsym(RTLD_DEFAULT, "CFRelease");
@@ -53033,9 +53033,9 @@ void iosurface_ioreg_kptr_scan(ISRLogBlock log, ISRDoneBlock done) {
 
         typedef unsigned int(*iternfn)(unsigned int);
         typedef int(*itervalid)(unsigned int);
-        typedef unsigned int(*rootfn)(unsigned int, const void*);
-        typedef unsigned int(*getpathfn)(unsigned int, const void*, char*);
-        typedef int(*regclsfn)(unsigned int, char*, unsigned int*);
+        typedef unsigned int(*rootfn)(unsigned int);
+        typedef unsigned int(*getpathfn)(unsigned int, const char*, char*);
+        typedef int(*regclsfn)(unsigned int, char*);
 
         iternfn sym_iternext = (iternfn)dlsym(RTLD_DEFAULT, "IOIteratorNext");
         itervalid sym_itervalid = (itervalid)dlsym(RTLD_DEFAULT, "IOIteratorIsValid");
@@ -53050,12 +53050,12 @@ void iosurface_ioreg_kptr_scan(ISRLogBlock log, ISRDoneBlock done) {
             return;
         }
 
-        int total_entries = 0;
-        int total_props = 0;
-        int total_kptrs = 0;
-        uint64_t best_leaked = 0;
-        int total_data_vals = 0;
-        int total_number_vals = 0;
+        __block int total_entries = 0;
+        __block int total_props = 0;
+        __block int total_kptrs = 0;
+        __block uint64_t best_leaked = 0;
+        __block int total_data_vals = 0;
+        __block int total_number_vals = 0;
         NSMutableArray *kptr_findings = [NSMutableArray array];
 
         // Helper block to scan a CFDictionary for kernel pointers
@@ -53166,7 +53166,7 @@ void iosurface_ioreg_kptr_scan(ISRLogBlock log, ISRDoneBlock done) {
 
             if (sym_getm) {
                 unsigned int iter = 0;
-                int mkr = sym_getm(0, md, NULL, &iter);
+                int mkr = sym_getm(0, md, &iter);
                 if (mkr == 0 && iter) {
                     unsigned int entry;
                     int cls_count = 0;
@@ -53175,7 +53175,7 @@ void iosurface_ioreg_kptr_scan(ISRLogBlock log, ISRDoneBlock done) {
                         total_entries++;
 
                         char name[256] = {0};
-                        if (sym_regname) sym_regname(entry, 0, name, &(unsigned int){sizeof(name)});
+                        if (sym_regname) sym_regname(entry, name);
                         NSString *entryName = [NSString stringWithFormat:@"%@/%s", cls, name];
 
                         void *propsRef = NULL;
@@ -53247,7 +53247,7 @@ void iosurface_ioreg_kptr_scan(ISRLogBlock log, ISRDoneBlock done) {
                         total_entries++;
 
                         char cname[256] = {0};
-                        if (sym_regname) sym_regname(child, 0, cname, &(unsigned int){sizeof(cname)});
+                        if (sym_regname) sym_regname(child, cname);
 
                         void *cprops = NULL;
                         int cpkr = sym_regprop(child, &cprops, NULL, 0);
@@ -53269,7 +53269,7 @@ void iosurface_ioreg_kptr_scan(ISRLogBlock log, ISRDoneBlock done) {
                                 total_entries++;
 
                                 char l2name[256] = {0};
-                                if (sym_regname) sym_regname(l2child, 0, l2name, &(unsigned int){sizeof(l2name)});
+                                if (sym_regname) sym_regname(l2child, l2name);
 
                                 void *l2props = NULL;
                                 int l2pkr = sym_regprop(l2child, &l2props, NULL, 0);
@@ -53291,7 +53291,7 @@ void iosurface_ioreg_kptr_scan(ISRLogBlock log, ISRDoneBlock done) {
                                         total_entries++;
 
                                         char l3name[256] = {0};
-                                        if (sym_regname) sym_regname(l3child, 0, l3name, &(unsigned int){sizeof(l3name)});
+                                        if (sym_regname) sym_regname(l3child, l3name);
 
                                         void *l3props = NULL;
                                         int l3pkr = sym_regprop(l3child, &l3props, NULL, 0);
@@ -53353,7 +53353,7 @@ void iosurface_ioreg_kptr_scan(ISRLogBlock log, ISRDoneBlock done) {
                         total_entries++;
 
                         char pwname[256] = {0};
-                        if (sym_regname) sym_regname(pwChild, 0, pwname, &(unsigned int){sizeof(pwname)});
+                        if (sym_regname) sym_regname(pwChild, pwname);
 
                         void *pwprops = NULL;
                         int ppkr = sym_regprop(pwChild, &pwprops, NULL, 0);
