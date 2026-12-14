@@ -580,6 +580,8 @@ struct ResearchView: View {
          { log, done in iosurface_blu3jay_kaslr({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("samezone81", "SameZone81", "square.grid.3x3.fill", "JB81: Same-zone UAF groom — reclaim with registry entries + conn close race",
          { log, done in iosurface_samezone_uaf({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("ioreg82", "IORegScan82", "list.bullet.rectangle", "JB82: IORegistry tree scan — find kernel pointers in IOService properties",
+         { log, done in iosurface_ioreg_kptr_scan({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {
