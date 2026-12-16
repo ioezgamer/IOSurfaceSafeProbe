@@ -584,6 +584,8 @@ struct ResearchView: View {
          { log, done in iosurface_ioreg_kptr_scan({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("kaslr83", "KASLR83", "cpu", "JB83: Multi-vector KASLR — MapMemory + sysctl + kobject + kernelcache",
          { log, done in iosurface_multi_kaslr_probe({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("kaslr84", "KASLR84", "memorychip", "JB84: Advanced KASLR — IOSurface MapMem + GPU shared + fd leak cache",
+         { log, done in iosurface_advanced_kaslr({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {
