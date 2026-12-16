@@ -611,5 +611,8 @@ void iosurface_samezone_uaf(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done
 /// JB82 — IORegistry tree traversal: scan all IOService properties for kernel pointer leak
 void iosurface_ioreg_kptr_scan(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB83 — Multi-vector KASLR: IOConnectMapMemory + sysctl + mach_port_kobject + kernelcache paths
+void iosurface_multi_kaslr_probe(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);

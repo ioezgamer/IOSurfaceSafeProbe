@@ -582,6 +582,8 @@ struct ResearchView: View {
          { log, done in iosurface_samezone_uaf({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("ioreg82", "IORegScan82", "list.bullet.rectangle", "JB82: IORegistry tree scan — find kernel pointers in IOService properties",
          { log, done in iosurface_ioreg_kptr_scan({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("kaslr83", "KASLR83", "cpu", "JB83: Multi-vector KASLR — MapMemory + sysctl + kobject + kernelcache",
+         { log, done in iosurface_multi_kaslr_probe({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {
