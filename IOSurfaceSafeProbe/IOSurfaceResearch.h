@@ -617,5 +617,8 @@ void iosurface_multi_kaslr_probe(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull
 /// JB84 — Advanced KASLR: IOSurface MapMemory + GPU shared memory + fd leak cache
 void iosurface_advanced_kaslr(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB85 — KASLR via fd leak cache + vm_region + task_info
+void iosurface_kaslr_fdleak_vmregion(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
