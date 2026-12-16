@@ -614,5 +614,8 @@ void iosurface_ioreg_kptr_scan(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull d
 /// JB83 — Multi-vector KASLR: IOConnectMapMemory + sysctl + mach_port_kobject + kernelcache paths
 void iosurface_multi_kaslr_probe(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB84 — Advanced KASLR: IOSurface MapMemory + GPU shared memory + fd leak cache
+void iosurface_advanced_kaslr(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
