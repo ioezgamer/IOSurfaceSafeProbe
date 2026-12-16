@@ -534,6 +534,56 @@ struct ResearchView: View {
         ("kptrleak63", "K-Ptr Leak63", "eye.slash.circle.fill",
          "JB63: UAF stale read + IODiskImage deep dive para leak de punteros kernel",
          { log, done in iosurface_kernel_ptrleak({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("oolspray64", "OOL Spray64", "square.grid.3x3.fill",
+         "JB64: Zone reclaim via output buffer capture + OOL/cross-conn/pipe/port spray",
+         { log, done in iosurface_ool_spray({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("kaslr65", "KASLR Bypass65", "lock.open.rotation",
+         "JB65: KASLR bypass via task_info, thread_info, kobject, proc_info, IOSurface selectors",
+         { log, done in iosurface_kaslr_bypass({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("sysctl66", "Sysctl+VMRegion66", "magnifyingglass.circle",
+         "JB66: sysctl scan + vm_region walk + IOKit deep property scan + IOSurface readback",
+         { log, done in iosurface_sysctl_vmregion({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("harvest67", "UAF Harvest67", "arrow.triangle.capsulepath",
+         "JB67: UAF temporal read — kernel pointer harvest from freed slot + IOSurface create output scan",
+         { log, done in iosurface_uaf_kptr_harvest({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("harvest68", "UAF HarvestV2-68", "arrow.3.trianglepath",
+         "JB68: framework surface + serialized plist sel0 + multi-conn UAF + mach port spray",
+         { log, done in iosurface_uaf_harvest_v2({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("shmem69", "ShmemTiming69", "clock.arrow.circlepath",
+         "JB69: IOSurface shmem + timing side-channel + extended selector scan (sel2-23)",
+         { log, done in iosurface_shmem_timing({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("propspray70", "PropSpray70", "arrow.triangle.swap",
+         "JB70: UAF reclaim via IOSurface property spray with real surface",
+         { log, done in iosurface_uaf_propspray({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("staleread71", "StaleRead71", "bolt.shield.fill",
+         "JB71: KASLR bypass — 512x32B groom orphan reclaim stale-read (Blu3P1ll technique)",
+         { log, done in iosurface_stale_read_kaslr({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("machmsg72", "MachMsg72", "envelope.badge.shield.half.filled.fill",
+         "JB72: Async mach msg leak — read IOKit completion messages for kernel pointers",
+         { log, done in iosurface_mach_msg_leak({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("notify73", "Notify73", "bell.badge.waveform.fill",
+         "JB73: Notification trigger + selector output scan for kernel pointer leak",
+         { log, done in iosurface_notify_trigger_leak({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("orphan74", "Orphan74", "arrow.triangle.branch", "JB74: Orphan reclaim + registry read + memory map for KASLR bypass",
+         { log, done in iosurface_orphan_reclaim_leak({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("race75", "Race75", "bolt.horizontal.fill", "JB75: Concurrent UAF race — dispatch deregister+spray timing attack",
+         { log, done in iosurface_concurrent_uaf_race({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("escape76", "Escape76", "lock.open.fill", "JB76: Sandbox escape — siriactionsd XPC bookmark resolution (hotd0g)",
+         { log, done in iosurface_sandbox_escape_xpc({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("coremedia77", "CoreMedia77", "doc.text.magnifyingglass", "JB77: CoreMedia bytestream fd leak — mediaplaybackd XPC (CVE-2026-112706)",
+         { log, done in iosurface_coremedia_fd_leak({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("sysexfil78", "SysExfil78", "externaldrive.fill.badge.person.crop", "JB78: System file exfiltration — kernelcache/dyld/sysinfo via CoreMedia fd leak",
+         { log, done in iosurface_sysfile_exfil({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("crashkaslr79", "CrashKASLR79", "exclamationmark.triangle.fill", "JB79: Crash report KASLR extraction — read .ips files via CoreMedia fd leak",
+         { log, done in iosurface_crash_kaslr({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("blu3jay80", "Blu3Jay80", "cpu.fill", "JB80: Blu3Jay74 KASLR bypass — zone defrag + UAF + 512x32-byte groom",
+         { log, done in iosurface_blu3jay_kaslr({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("samezone81", "SameZone81", "square.grid.3x3.fill", "JB81: Same-zone UAF groom — reclaim with registry entries + conn close race",
+         { log, done in iosurface_samezone_uaf({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("ioreg82", "IORegScan82", "list.bullet.rectangle", "JB82: IORegistry tree scan — find kernel pointers in IOService properties",
+         { log, done in iosurface_ioreg_kptr_scan({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("kaslr83", "KASLR83", "cpu", "JB83: Multi-vector KASLR — MapMemory + sysctl + kobject + kernelcache",
+         { log, done in iosurface_multi_kaslr_probe({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {
@@ -959,15 +1009,15 @@ struct ResearchView: View {
                 probeCard(probe)
             }
 
-            // --- JB40-JB63: UAF EXPLOIT CHAIN ---
-            Text("JB40-JB63 — UAF Exploit Chain")
+            // --- JB40-JB64: UAF EXPLOIT CHAIN ---
+            Text("JB40-JB70 — UAF Exploit Chain")
                 .font(.caption.bold())
                 .foregroundStyle(.green)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, 4)
                 .padding(.top, 8)
 
-            ForEach(probes[(probes.count - 24)...], id: \.id) { probe in
+            ForEach(probes[(probes.count - 31)...], id: \.id) { probe in
                 probeCard(probe)
             }
 

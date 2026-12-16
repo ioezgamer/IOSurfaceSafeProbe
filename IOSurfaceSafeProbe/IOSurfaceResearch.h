@@ -554,5 +554,65 @@ void iosurface_direct_attach(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
 /// JB63: Kernel pointer leak via UAF stale read + IODiskImage deep dive
 void iosurface_kernel_ptrleak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB64: Zone reclaim via output buffer capture + multi-spray
+void iosurface_ool_spray(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB65: KASLR bypass via mach traps, task_info, proc_info, kobject
+void iosurface_kaslr_bypass(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB66: Sysctl + VM region + IOKit deep scan + IOSurface property readback
+void iosurface_sysctl_vmregion(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB67: UAF temporal read — kernel pointer harvest from freed slot
+void iosurface_uaf_kptr_harvest(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB68: UAF harvest v2 — framework surface + serialized plist + multi-conn
+void iosurface_uaf_harvest_v2(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB69: IOSurface shared memory + timing side-channel + extended selector scan
+void iosurface_shmem_timing(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB70 — UAF reclaim via IOSurface property spray with real surface
+void iosurface_uaf_propspray(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB71 — Stale-read KASLR bypass: 512x32-byte groom orphan reclaim (Blu3P1ll technique)
+void iosurface_stale_read_kaslr(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB72 — Mach msg async leak: read IOKit async completion messages for kernel pointer disclosure
+void iosurface_mach_msg_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB73 — Notification trigger + selector output scan for kernel pointer disclosure
+void iosurface_notify_trigger_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB74 — Orphan reclaim + registry properties + memory map for KASLR bypass
+void iosurface_orphan_reclaim_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB75 — Concurrent UAF race: dispatch-concurrent deregister+spray with mach_msg groom
+void iosurface_concurrent_uaf_race(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB76 — Sandbox escape via siriactionsd XPC bookmark resolution (hotd0g technique)
+void iosurface_sandbox_escape_xpc(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB77 — CoreMedia bytestream fd leak via mediaplaybackd XPC (CVE-2026-112706)
+void iosurface_coremedia_fd_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB78 — System file exfiltration via CoreMedia fd leak (kernelcache, dyld, system info)
+void iosurface_sysfile_exfil(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB79 — Crash report exfiltration + KASLR slide extraction via CoreMedia fd leak
+void iosurface_crash_kaslr(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB80 — Blu3Jay74 KASLR bypass: zone defrag + UAF + 512x32-byte groom + stale read
+void iosurface_blu3jay_kaslr(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB81 — Same-zone UAF groom: reclaim freed registry entry with other registry entries
+void iosurface_samezone_uaf(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB82 — IORegistry tree traversal: scan all IOService properties for kernel pointer leak
+void iosurface_ioreg_kptr_scan(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB83 — Multi-vector KASLR: IOConnectMapMemory + sysctl + mach_port_kobject + kernelcache paths
+void iosurface_multi_kaslr_probe(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
