@@ -53192,10 +53192,9 @@ void iosurface_ioreg_kptr_scan(ISRLogBlock log, ISRDoneBlock done) {
                     log([NSString stringWithFormat:@"JB82: PA %@ matched=%d entries=%d kptrs=%d",
                          cls, cls_count, total_entries, total_kptrs]);
                 } else {
-                    sym_cfr(md);
                     log([NSString stringWithFormat:@"JB82: PA %@ no match (kr=0x%x)", cls, (unsigned)mkr]);
                 }
-            } else {
+            } else if (sym_get) {
                 unsigned int entry = sym_get(0, md);
                 if (entry) {
                     total_entries++;
@@ -53386,7 +53385,10 @@ void iosurface_ioreg_kptr_scan(ISRLogBlock log, ISRDoneBlock done) {
 
         if (sym_get && sym_match) {
             void *platmd = sym_match("IOPlatformExpertDevice");
-            unsigned int plat = sym_get(0, platmd);
+            if (!platmd) {
+                log(@"JB82: PD IOServiceMatching returned NULL");
+            }
+            unsigned int plat = platmd ? sym_get(0, platmd) : 0;
             if (plat) {
                 total_entries++;
                 void *platprops = NULL;
