@@ -54594,7 +54594,7 @@ void iosurface_kaslr_fdleak_vmregion(ISRLogBlock log, ISRDoneBlock done) {
         int pB_regions = 0;
         int pB_kptrs = 0;
 
-        typedef int (*vm_region_recurse_fn)(unsigned int, uint64_t *, uint64_t *, uint32_t, void *, unsigned int *);
+        typedef int (*vm_region_recurse_fn)(unsigned int, uint64_t *, uint64_t *, uint32_t *, void *, unsigned int *);
         vm_region_recurse_fn sym_vmrr = (vm_region_recurse_fn)dlsym(RTLD_DEFAULT, "mach_vm_region_recurse");
 
         if (sym_vmrr) {
@@ -54606,7 +54606,7 @@ void iosurface_kaslr_fdleak_vmregion(ISRLogBlock log, ISRDoneBlock done) {
                 memset(info, 0, sizeof(info));
                 unsigned int count = 32;
 
-                int kr = sym_vmrr(task, &addr, &rsize, depth, info, &count);
+                int kr = sym_vmrr(task, &addr, &rsize, &depth, info, &count);
                 if (kr != 0) break;
 
                 pB_regions++;
