@@ -588,6 +588,8 @@ struct ResearchView: View {
          { log, done in iosurface_advanced_kaslr({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("kaslr85", "KASLR85", "lock.shield", "JB85: KASLR via fd leak cache + vm_region + task_info flavors",
          { log, done in iosurface_kaslr_fdleak_vmregion({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("kaslr86", "KASLR86", "bolt.shield", "JB86: Timing side-channel + fd leak sysfiles + exception oracle",
+         { log, done in iosurface_kaslr_timing_oracle({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {

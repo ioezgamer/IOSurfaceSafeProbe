@@ -620,5 +620,8 @@ void iosurface_advanced_kaslr(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull do
 /// JB85 — KASLR via fd leak cache + vm_region + task_info
 void iosurface_kaslr_fdleak_vmregion(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB86 — Aggressive KASLR: timing side-channel + fd leak system files + exception oracle
+void iosurface_kaslr_timing_oracle(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
