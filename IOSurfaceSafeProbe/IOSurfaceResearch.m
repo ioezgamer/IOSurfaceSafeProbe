@@ -16481,25 +16481,47 @@ void iosurface_research_fb_deep(ISRLogBlock log, ISRDoneBlock done) {
         // Phase 2: IOConnectMapMemory64 types 0-15
         if (!isr_stopped() && conn) {
             log(@"FBDEEP: Phase 2 — IOConnectMapMemory64 types 0-15");
+            // IOConnectMapMemory64 takes mach_vm_address_t */mach_vm_size_t *, not
+            // vm_address_t */vm_size_t *. Both are 8 bytes on arm64 so the old spelling never
+            // misbehaved here, but it is wrong and would break on a 32-bit target.
             typedef kern_return_t (*MapMem64Fn)(io_connect_t, uint32_t, task_t,
-                                                 vm_address_t *, vm_size_t *, uint32_t);
+                                                 mach_vm_address_t *, mach_vm_size_t *, uint32_t);
+            // A driver mapping can be device memory or a guard page. A plain memcpy off it
+            // raises SIGBUS, which cannot be caught in-process and destroys the whole run.
+            // mach_vm_read_overwrite performs the copy inside the kernel, where the fault is
+            // handled, so an unreadable page comes back as a kern_return_t instead.
+            typedef kern_return_t (*VmReadOverFn)(vm_map_t, mach_vm_address_t, mach_vm_size_t,
+                                                  mach_vm_address_t, mach_vm_size_t *);
             MapMem64Fn mapMem = (MapMem64Fn)dlsym(sym.iokit, "IOConnectMapMemory64");
+            VmReadOverFn safeRead = (VmReadOverFn)dlsym(RTLD_DEFAULT, "mach_vm_read_overwrite");
             if (mapMem) {
+                if (!safeRead) {
+                    log(@"FBDEEP: mach_vm_read_overwrite unavailable — mapping scan SKIPPED (a raw read could SIGBUS)");
+                }
                 for (uint32_t memType = 0; memType < 16 && !isr_stopped(); memType++) {
-                    vm_address_t addr = 0;
-                    vm_size_t size = 0;
+                    mach_vm_address_t addr = 0;
+                    mach_vm_size_t size = 0;
                     kern_return_t kr = mapMem(conn, memType, mach_task_self(), &addr, &size, 1);
                     if (kr == KERN_SUCCESS && addr != 0 && size > 0) {
                         mappedRegions++;
-                        log([NSString stringWithFormat:@"FBDEEP: MAPPED type=%u addr=0x%llx size=%llu", memType, addr, size]);
-                        // Scan mapped memory for kernel pointers
-                        for (vm_size_t off = 0; off + 8 <= size && off < 4096; off += 8) {
+                        log([NSString stringWithFormat:@"FBDEEP: MAPPED type=%u addr=0x%llx size=%llu",
+                             memType, (unsigned long long)addr, (unsigned long long)size]);
+                        int fbdeep_unreadable = 0;
+                        for (mach_vm_size_t off = 0; safeRead && off + 8 <= size && off < 4096; off += 8) {
                             uint64_t val = 0;
-                            memcpy(&val, (void *)(uintptr_t)(addr + off), 8);
+                            mach_vm_size_t got = 0;
+                            kern_return_t rkr = safeRead(mach_task_self(), addr + off, 8,
+                                                         (mach_vm_address_t)(uintptr_t)&val, &got);
+                            if (rkr != KERN_SUCCESS || got != 8) { fbdeep_unreadable++; continue; }
                             if ((val & 0xFFFF000000000000ULL) == 0xFFFF000000000000ULL && val != 0xFFFFFFFFFFFFFFFFULL) {
                                 anomalies++;
-                                log([NSString stringWithFormat:@"FBDEEP: MAP KERNEL PTR at type%u+%llu = 0x%llx", memType, off, val]);
+                                log([NSString stringWithFormat:@"FBDEEP: MAP KERNEL PTR at type%u+%llu = 0x%llx",
+                                     memType, (unsigned long long)off, val]);
                             }
+                        }
+                        if (fbdeep_unreadable > 0) {
+                            log([NSString stringWithFormat:@"FBDEEP: type=%u had %d unreadable 8-byte words (would have been SIGBUS)",
+                                 memType, fbdeep_unreadable]);
                         }
                     }
                 }
@@ -61883,8 +61905,15 @@ void iosurface_kaslr_followup(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull do
         d89_note([NSString stringWithFormat:@"JB89-D: VERDICT=%@ entries=%d candidates=%d subdirs=%d fd_ok=%d releak_ok=%d",
                   d89_dverdict, d89_entries, d89_panic_candidates, d89_subdirs,
                   d89_releak_fd_ok, d89_releak_ok]);
-        d89_note([NSString stringWithFormat:@"JB89-D: NOTE a kernel panic log was %@ among the names enumerated",
-                  (d89_panic_candidates > 0) ? @"MATCHED by at least one hunted pattern" : @"NOT matched by any hunted pattern"]);
+        // d89_panic_candidates counts a hit against ANY of the ten hunted patterns, which
+        // include JetsamEvent and stacks, so it cannot stand in for "a panic log exists".
+        // d89_candsHi is the right predicate: it is built from d89_isHot, which matches only
+        // panic / kernel / watchdog. Report both, and say what the measurement does NOT cover.
+        d89_note([NSString stringWithFormat:@"JB89-D: NOTE panic-like names (panic/kernel/watchdog) = %lu of %d hunted-pattern matches",
+                  (unsigned long)[d89_candsHi count], d89_panic_candidates]);
+        d89_note(([d89_candsHi count] > 0)
+                 ? @"JB89-D: NOTE at least one PANIC-LIKE name was enumerated (see the candidate lines above)"
+                 : @"JB89-D: NOTE no panic-like name in this ONE non-recursive listing; subdirectories were not readable, so this is not 'no panic log on the device'");
         d89_note([NSString stringWithFormat:@"JB89-D: log budget: diagnostics %d/%d used %d suppressed; hunted %d individual %d batched %d LOST; results %d/%d used %d suppressed",
                   d89_lines, d89_line_cap, d89_quiet,
                   d89_hunt_lines, d89_hunt_quiet, d89_hunt_lost,
