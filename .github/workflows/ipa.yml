@@ -24,6 +24,30 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             build
+      - name: Forzar reparto de ficheros en el bundle y verificarlo
+        run: |
+          set -euo pipefail
+          PLIST="build/Build/Products/Release-iphoneos/IOSurfaceSafeProbe.app/Info.plist"
+          # INFOPLIST_KEY_UIFileSharingEnabled esta declarada en project.yml pero NO sobrevive
+          # la sintesis de Info.plist de Xcode: se verifico en la IPA del build aa1c689, donde
+          # LSSupportsOpeningDocumentsInPlace si aparece y UIFileSharingEnabled no. Sin esa
+          # clave la carpeta Documents no se lista en la app Archivos, y entonces ningun log
+          # ni checkpoint que las sondas escriben con isr_append_log/isr_checkpoint se puede
+          # sacar del dispositivo. La clave se inyecta aqui, despues de compilar.
+          # El bundle no va firmado (CODE_SIGNING_ALLOWED=NO), asi que editar Info.plist no
+          # invalida ninguna firma; SideStore vuelve a firmar al instalar.
+          plutil -replace UIFileSharingEnabled -bool YES "$PLIST"
+          plutil -replace LSSupportsOpeningDocumentsInPlace -bool YES "$PLIST"
+          # Verificacion dura. Si cualquiera de las dos falta, el build FALLA aqui en vez de
+          # producir una IPA de la que los datos medidos no se pueden recuperar.
+          for KEY in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
+            VAL="$(plutil -extract "$KEY" raw "$PLIST" 2>/dev/null || echo AUSENTE)"
+            echo "$KEY = $VAL"
+            case "$VAL" in
+              true|1|YES) ;;
+              *) echo "FALLO: $KEY no quedo activa en el bundle construido"; exit 1 ;;
+            esac
+          done
       - name: Empaquetar IPA sin firma
         run: |
           mkdir -p dist/Payload

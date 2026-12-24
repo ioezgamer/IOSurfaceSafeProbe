@@ -65336,18 +65336,34 @@ void iosurface_kaslr_surface(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
         // error that genuinely could occur: a leaked connect port right.
         int a90_rec_interrogated = 0;
         int a90_rec_closed = 0;
+        int a90_rec_closed_ok = 0;
         for (NSDictionary *a90_r in a90_report) {
             NSString *a90_oc = a90_r[@"outcome"];
             if (a90_oc != nil && [a90_oc isEqualToString:@"OPENED_AND_INTERROGATED"]) { a90_rec_interrogated++; }
+            // CORRECTION. close_kr records an ATTEMPT, not a success: it is written on the
+            // IOServiceClose success path AND on its failure path, and again on the
+            // IOObjectRelease fallback. Counting its PRESENCE therefore could not fail for
+            // any possible run -- this gate would have printed AGREE after fourteen failed
+            // closes -- which is precisely the algebraic-identity defect the brief forbids.
+            // The count is now split into attempts and attempts whose recorded status is
+            // actually success, and a90_close_fail, which is incremented only on a genuine
+            // IOServiceClose failure, is folded into the gate as the independent term that
+            // can turn this check negative.
             if (a90_r[@"close_kr"] != nil) { a90_rec_closed++; }
+            NSString *a90_ck = a90_r[@"close_kr"];
+            if (a90_ck != nil && ([a90_ck isEqualToString:@"0x00000000"] ||
+                                  [a90_ck isEqualToString:@"VIA_IOObjectRelease"])) { a90_rec_closed_ok++; }
         }
         NSString *a90_x4_state = @"NOT_EVALUATED";
         if (a90_started) {
-            a90_x4_state = (a90_opened == a90_rec_interrogated && a90_opened == a90_rec_closed) ? @"AGREE" : @"DISAGREE";
+            a90_x4_state = (a90_opened == a90_rec_interrogated &&
+                            a90_opened == a90_rec_closed &&
+                            a90_opened == a90_rec_closed_ok &&
+                            a90_close_fail == 0) ? @"AGREE" : @"DISAGREE";
         }
-        NSString *a90_x4_line = [NSString stringWithFormat:@"JB90-A: X4 opened=%d report_interrogated=%d report_closed=%d -> %@ (unclosed=%d)",
-                                 a90_opened, a90_rec_interrogated, a90_rec_closed, a90_x4_state,
-                                 a90_opened - a90_rec_closed];
+        NSString *a90_x4_line = [NSString stringWithFormat:@"JB90-A: X4 opened=%d interrogated=%d close_attempts=%d close_ok=%d close_fail=%d -> %@ (unclosed=%d)",
+                                 a90_opened, a90_rec_interrogated, a90_rec_closed, a90_rec_closed_ok,
+                                 a90_close_fail, a90_x4_state, a90_opened - a90_rec_closed_ok];
 
         // X5 aggregate. "No controlled answer exists" is NOT the same as "the
         // controls passed", and neither is the same as an unresolved symbol.
@@ -70055,7 +70071,19 @@ void iosurface_kaslr_surface(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
         // The one sentence this vector exists to produce, in all three directions. Dispatched
         // on d90_substantive, which the verdict chain set, NOT on the spelling of the string.
         if (d90_open_oracle_can_deny == 1 && d90_substantive) {
-            d90_always([NSString stringWithFormat:@"JB90-D: ORACLE CERTIFIED -- IOServiceOpen returned a genuine refusal (%d NotPermitted, %d NotPrivileged) in THIS process, so JB89-C's fourteen successes are now readable as permission rather than as silence. Detail: %@",
+            // CORRECTION. The earlier wording here asserted that these denials certify
+            // JB89-C's fourteen successes as permission. That inference does NOT hold and
+            // was removed. The classes that denied here are DISJOINT from the four
+            // providers JB89-C opened (IOSurfaceRoot, the AGX accelerator, the scaler and
+            // the framebuffer), this block holds no JB89-C data to compare against, and the
+            // only contact this run made with that provider family -- the step-0 control on
+            // IOSurfaceRoot -- SUCCEEDED. A per-subsystem gate that always permits the
+            // graphics and surface classes is therefore untouched by anything measured here.
+            // What IS entailed is strictly narrower and is what the line now says: the
+            // IOServiceOpen path is capable of refusing THIS process, so a run of zero
+            // denials is no longer AUTOMATICALLY a mute oracle -- but it is not thereby
+            // evidence of permission for any class this vector did not itself test.
+            d90_always([NSString stringWithFormat:@"JB90-D: OPEN PATH CAN REFUSE -- IOServiceOpen returned a genuine refusal (%d NotPermitted, %d NotPrivileged) in THIS process, on the classes listed below. SCOPE: those classes are disjoint from the four providers JB89-C opened, and this run's only contact with that family (the IOSurfaceRoot step-0 control) succeeded, so this does NOT certify JB89-C's fourteen successes as permission; it only removes the blanket 'the call never refuses anyone' explanation. Detail: %@",
                         d90_kr_notpermitted, d90_kr_notprivileged,
                         ([d90_denial_detail count] > 0) ? [d90_denial_detail componentsJoinedByString:@" "] : @"(none recorded -- see the cross-check above)"]);
         } else if (!d90_substantive) {
@@ -71618,7 +71646,13 @@ void iosurface_kaslr_surface(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
             c90_nodes_opened_by_namelen2, d90_open_oracle_can_deny, e90_slots_inscope];
         results[@"verdict"] = jb90_verdict;
         results[@"verdict_precedence"] = (z90_scanner_trustworthy == 1)
-            ? @"Z_CERTIFIED: kernel-pointer scanner proven on planted positives and noise negatives; byte-scan silences in this run are measurements"
+            // CORRECTION. This string previously read "byte-scan silences in this run are
+            // measurements", which directly contradicted Vector Z's own SCOPE text: a
+            // certificate licenses a sibling's silence only together with a NON-ZERO count
+            // of bytes actually handed to the classifier, and no vector in this run handed
+            // it a single kernel-derived byte. Certifying an instrument and then never
+            // using it leaves every silence exactly as uninterpreted as before.
+            ? @"Z_CERTIFIED_BUT_UNUSED: the kernel-pointer classifier passed every planted-positive and noise-negative gate, so the INSTRUMENT is trustworthy. But no vector in this run handed it a kernel-derived buffer -- bytes examined is zero -- and a certified instrument that examined nothing licenses no silence. 'No kernel pointer found' here and in JB86/JB88/JB89-B therefore remains an uninterpreted silence, exactly as Z's own SCOPE requires"
             : @"Z_UNTRUSTWORTHY_SCANNER: the kernel-pointer classifier was NOT certified, so every 'no kernel pointer found' reading here and in JB86/JB88/JB89-B is an uninterpreted silence, not a measured absence. Return-code verdicts (B, C, D, E) are unaffected.";
 
         log(@"JB90: ================= RESUMEN =================");
