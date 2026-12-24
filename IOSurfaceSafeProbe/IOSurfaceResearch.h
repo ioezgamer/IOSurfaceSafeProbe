@@ -626,8 +626,8 @@ void iosurface_kaslr_timing_oracle(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnu
 /// JB87 — Definitive KASLR: statistical timing + IOSurface kernel timing + mach_msg oracle
 void iosurface_kaslr_definitive(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
-/// JB88 — dirfd escape: leaked directory fd + fdopendir + openat traversal to panic logs
-void iosurface_dirfd_escape(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+/// JB88 — KASLR census: build identity + full sysctl MIB walk + dirfd enumeration + sandbox_check matrix
+void iosurface_kaslr_census(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
 /// Stop any running probe.
 void iosurface_research_stop(void);
