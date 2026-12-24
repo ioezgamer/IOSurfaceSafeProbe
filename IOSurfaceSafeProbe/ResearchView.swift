@@ -592,6 +592,8 @@ struct ResearchView: View {
          { log, done in iosurface_kaslr_timing_oracle({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("kaslr87", "KASLR87", "target", "JB87: Definitive KASLR — statistical timing + IOSurface kernel + mach_msg",
          { log, done in iosurface_kaslr_definitive({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("dirfd88", "DirFD88", "folder.badge.questionmark", "JB88: dirfd escape — fdopendir + openat traversal to panic logs",
+         { log, done in iosurface_dirfd_escape({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {
