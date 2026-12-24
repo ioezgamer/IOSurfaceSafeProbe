@@ -596,6 +596,8 @@ struct ResearchView: View {
          { log, done in iosurface_kaslr_census({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("followup89", "Follow89", "scope", "JB89: Seguimiento — control filtro13 + sysctl por OID + IOServiceOpen + CrashReporter + kern.slide",
          { log, done in iosurface_kaslr_followup({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("surface90", "Surf90", "ruler", "JB90: Superficie — calibrar escaner + identidad conexion + controles sandbox + meta-sysctl + control denegacion + mapa selectores",
+         { log, done in iosurface_kaslr_surface({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {

@@ -633,5 +633,11 @@ void iosurface_kaslr_census(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done
 /// + IOServiceOpen re-test + CrashReporter re-enumeration + kern.slide read by OID
 void iosurface_kaslr_followup(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB90 — Superficie: calibracion del escaner de punteros de kernel + identidad de la
+/// conexion (no del proveedor) + controles de sandbox_check (operacion inventada, barrido
+/// de filtros) + meta-nodos sysctl con namelen==2 + control de denegacion de IOServiceOpen
+/// + mapa de selectores por desajuste de aridad. Audita los instrumentos de JB88/JB89.
+void iosurface_kaslr_surface(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);

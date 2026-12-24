@@ -143,7 +143,23 @@ static NSString *isr_docs_path(NSString *name) {
             [NSString stringWithFormat:@"Documents/%@", name]];
 }
 
+// Forward declaration: isr_checkpoint() reports a non-serializable dictionary through the
+// on-disk log, and isr_append_log() is defined below it.
+static void isr_append_log(NSString *name, NSString *line);
+
 static void isr_checkpoint(NSString *name, NSDictionary *state) {
+    // +dataWithJSONObject:options:error: RAISES NSInvalidArgumentException for a value JSON
+    // cannot represent (a non-NSNumber/NSString/NSArray/NSDictionary leaf, a NaN, an infinite
+    // double). It does not merely return nil. Several probes hand this function the whole
+    // shared `results` dictionary, which is filled by many independent vectors, so one stray
+    // value anywhere would kill the run at the checkpoint instead of writing it. +isValidJSONObject:
+    // answers the same question without raising, so a bad dictionary costs the checkpoint and
+    // nothing else -- and says so in the log rather than failing silently.
+    if (!state || ![NSJSONSerialization isValidJSONObject:state]) {
+        isr_append_log(@"ISR-checkpoint-errors.log",
+                       [NSString stringWithFormat:@"SKIPPED %@: dictionary is not JSON-representable", name]);
+        return;
+    }
     NSData *data = [NSJSONSerialization dataWithJSONObject:state options:NSJSONWritingSortedKeys error:nil];
     if (data) [data writeToFile:isr_docs_path(name) atomically:YES];
 }
@@ -62721,6 +62737,8935 @@ void iosurface_kaslr_followup(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull do
         isr_append_log(@"JB89-followup.log", @"===== JB89 seguimiento KASLR: fin =====");
         isr_checkpoint(@"JB89-followup-checkpoint.json", results);
         log(@"JB89: [OK] Completado.");
+        done(results);
+    });
+}
+
+#pragma mark - JB90: Superficie — certificar el escaner, identidad de conexion, controles de oraculo, meta-sysctl, control de denegacion y mapa de selectores
+
+// JB90 no busca el slide. JB90 audita los instrumentos con los que JB88 y JB89
+// dijeron que no lo encontraban. Cada vector lo escribio un agente, lo auditaron
+// despues dos revisores adversariales independientes (lente de ABI/firmas, y lente
+// de seguridad en runtime + validez experimental) y un tercer agente fusiono las
+// dos correcciones. Mismo proceso que atrapo los 4 defectos clase-crash de JB88.
+//
+// Z  CALIBRACION DEL ESCANER  — siembra punteros de banda kernel conocidos, alineados
+//    y desalineados, mas negativos de ruido, y verifica que el clasificador dispare
+//    con los primeros y calle con los segundos. Si Z falla, TODO "kptr=0" previo
+//    deja de ser evidencia de ausencia y pasa a ser un silencio sin interpretar.
+//    Z_UNTRUSTWORTHY_SCANNER manda sobre cualquier otro veredicto de esta corrida.
+// A  IDENTIDAD DE LA CONEXION — JB89-C llamo IOObjectGetClass sobre el io_service_t
+//    (el PROVEEDOR), nunca sobre el io_connect_t. "14 conexiones abiertas" por lo
+//    tanto no mide 14 superficies. A cuenta clases DISTINTAS de user client, mas una
+//    foto de privilegios del proceso (getpid/getuid, csops, entitlements, contenedor).
+// B  CONTROLES DE sandbox_check — C1: un nombre de OPERACION inventado bajo los
+//    filtros {0,1,2,3,13}; es la medicion mas decisiva de JB90. C2: certificacion de
+//    denegacion por columna. C3: barrido 0..15 + {99,255,1000} contra iokit-open,
+//    iokit-open-service e iokit-open-user-client. C4: busqueda binaria del borde EINVAL.
+// C  META-NODOS sysctl — la forma de llamada namelen==2 que nunca se intento,
+//    name2oid con newp=NULL, name2oid como oraculo no filtrado, y sondeo de forma
+//    de OID. _Static_assert sobre CTL_MAXNAME==12 (Darwin, no 24 como FreeBSD).
+// D  CONTROL DE DENEGACION DEL LADO ABRIR — IOServiceOpen contra 14 clases que
+//    deberian rechazarnos. Si ninguna deniega, el "cero denegaciones" de JB89-C
+//    queda SIN CERTIFICAR: no sabemos si el oraculo puede decir que no.
+// E  MAPA DE SELECTORES POR DESAJUSTE DE ARIDAD — selectores 0..255 con 0 escalares,
+//    struct NULL y 0 salidas pedidas. Calibra primero; si dentro y fuera de rango no
+//    se distinguen, declara el oraculo MUDO en vez de inventar un mapa.
+//    Solo IOSurfaceRoot t0 y AppleM2ScalerCSCDriver t0-5. AGX y AppleCLCD2 quedan
+//    detras del marcador <Documents>/JB90-ENABLE-STAGE3, que este codigo NUNCA crea.
+//
+// Todo es de solo lectura salvo los ficheros de bitacora y checkpoint en Documents.
+// Ningun vector mapea memoria de driver, escribe en un sysctl ni crea el marcador.
+void iosurface_kaslr_surface(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        atomic_store(&g_isr_stop, false);
+        NSMutableDictionary *results = [NSMutableDictionary dictionary];
+        results[@"probe"] = @"JB90_kaslr_surface";
+
+        log(@"JB90: ===== SUPERFICIE: AUDITORIA DE INSTRUMENTOS =====");
+        log(@"JB90: Z=calibracion escaner  A=identidad conexion  B=controles sandbox");
+        log(@"JB90: C=meta-sysctl  D=control denegacion  E=mapa selectores");
+        log(@"JB90: AVISO: Z corre primero. Si Z falla, los negativos de B/C/D/E no valen.");
+        isr_append_log(@"JB90-surface.log", @"===== JB90 superficie: inicio =====");
+
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // JB90 VECTOR Z — CAL: certify the kernel-pointer classifier before believing any
+        //                      of its silences.          (merged revision, both audits)
+        //
+        // WHY THIS VECTOR EXISTS AT ALL
+        // ─────────────────────────────
+        // Every prior probe in this project that reported "kptr=0" or "markers=0" reported a
+        // SILENCE. A silence has exactly two explanations: the thing was not there, or the
+        // instrument could not see it. Nobody in this repo has ever separated those two. The
+        // zeroes were believed because they were zeroes.
+        //
+        // That is not a hypothetical worry here, and the claim below was CHECKED against the
+        // file rather than remembered. This file contains eleven copies of the predicate
+        //
+        //     if ((val & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL) { /* kernel text */ }
+        //
+        // At IOSurfaceResearch.m:19759, :20190 and :23244 it is applied with NO noise guard
+        // at all (:23244 excludes only val == 0). The mask tests bits 63..36, so the predicate
+        // is true for 0xFFFFFFFFFFFFFFFF, true for 0xFFFFFFFFFFFFFFF0 (the integer -16 sign-
+        // extended), and true for the whole 64 GiB region from 0xFFFFFFF0_00000000 up — NOT,
+        // as an earlier draft of this comment said, for "the whole 0xFFFFFFFF_00000000 quarter
+        // of the address space", which is wrong by a factor of 2^28. At those three sites a
+        // buffer full of 0xFF padding is reported as a buffer full of kernel text pointers.
+        //
+        // CHECKED, NOT ASSUMED: the copy at :18730 is NOT one of them. It sits inside the
+        // guard at :18726, `(val & 0xFFFF000000000000ULL) == 0xFFFF000000000000ULL &&
+        // val != 0xFFFFFFFFFFFFFFFFULL`, which DOES exclude all-ones — but does NOT exclude
+        // sign-extended negatives, so -16 is still counted as kernel text even there. The
+        // earlier draft of this comment named :18730 as unguarded and claimed 0xFF padding
+        // would be miscounted there; that was false of that site and it is corrected here
+        // rather than quietly deleted, because a gate vector that ships an unchecked claim
+        // about the instrument is the exact thing it was written to prevent.
+        //
+        // So the project's existing instrument is known-wrong in the FALSE-POSITIVE direction
+        // at four sites with two different severities, and has never been checked in the
+        // FALSE-NEGATIVE direction at all.
+        //
+        // This vector therefore does the one thing none of its predecessors did: it plants
+        // KNOWN values in a LOCAL buffer and runs the SAME classification logic over them,
+        // then reports, per class, detected/expected. It touches no kernel surface, issues no
+        // syscall, opens no driver and dereferences no address it did not itself write. Its
+        // entire risk budget is a memcpy over a stack array.
+        //
+        // WHAT THIS VECTOR DOES NOT CERTIFY — read this before quoting its PASS
+        // ────────────────────────────────────────────────────────────────────
+        // It certifies the PREDICATE and the WALK over in-process buffers. It says NOTHING
+        // about whether any other vector obtained bytes to walk over. A sibling whose
+        // IOConnectCallMethod returned kIOReturnUnsupported with outputStructCnt still 0 will
+        // also report "kptr=0", and that silence is NOT licensed by this certificate.
+        // ADMISSIBILITY RULE, exported below and logged next to the verdict: a sibling's
+        // silence counts as a negative only if that sibling also publishes a NON-ZERO count of
+        // bytes actually examined. A vector that examined 0 bytes is NOT_EVALUATED, not
+        // negative.
+        //
+        // EXPECTED OUTCOME, PRE-COMMITTED, WRITTEN BEFORE THE MEASUREMENT CODE
+        // ───────────────────────────────────────────────────────────────────
+        // We expect Z to PASS. Pre-computed from the declared layout and re-checked by
+        // building this exact layout on a workstation before shipping:
+        //   P1  16/16 cases exact; 6 positives fire, 10 negatives stay dark.
+        //   P2  255 windows; class buckets 231/12/4/2/6; 32 plant windows (16 ALIGNED +
+        //       16 MISALIGNED) all exact; 12 plant band hits == 2 x (positives in the case
+        //       table); 0 missed; 0 falsely banded; 159 clean windows, 0 of them banded;
+        //       64 straddle windows, exactly 4 of them banded (cells 6 and 11, offsets 396,
+        //       416, 716, 736, all reading 0xFFFFFFF05A5A5A5A); first band hit at offset 80.
+        //   P2b the PUBLISHED z90_scan block reproduces P2's window count and all five class
+        //       buckets, and z90_scan_first_band reports offset 80 / 0xFFFFFFF007004000 /
+        //       class 1, re-verified by a fresh memcpy at the offset it named.
+        //   P3  noise 1023 windows, 0 band hits; ASCII-only 63 windows, 0 band hits;
+        //       ASCII-with-one-planted-pointer 63 windows, EXACTLY 1 band hit, at offset 100,
+        //       value 0xFFFFFFF007004000, class 1.
+        //   P3b 6/6 published-API contract self-tests.
+        //   P4  9/9 corroboration adjudicator self-tests.
+        // A PASS here is NOT a finding about the kernel; it is a bounded licence (see the
+        // scope paragraph above) for the other five vectors' negatives. A FAIL here is the
+        // single most consequential result the whole JB90 run can produce, because it
+        // retroactively voids every "we found nothing" in the run. Either way the number below
+        // is the answer, not a bug: z90_scanner_trustworthy is 1 or it is 0, and both are real
+        // outcomes.
+        //
+        // VERDICT PRECEDENCE (implemented at the bottom of this block, honoured by the final
+        // summary): Z_UNTRUSTWORTHY_SCANNER outranks every substantive verdict in every other
+        // vector. If this vector fails, every "we found nothing" elsewhere in this run is void
+        // and must be reported as void — not as a negative result, not as "probably fine".
+        //
+        // HOUSE RULES OBSERVED
+        //   - Every identifier carries the z90_ prefix, loop counters included: five sibling
+        //     vectors are pasted into this same function body.
+        //   - No early return and no goto: a later vector's declarations must not be stranded.
+        //     Every bail-out is an if-guard, and every variable a later stage reads is declared
+        //     in straight-line code before the first guard that could skip past it. The only
+        //     `return`s below are inside block literals, where they return from the block.
+        //   - No block below captures a C array (clang rejects that outright). The published
+        //     scanner blocks take pointers as PARAMETERS; all array indexing happens in
+        //     straight-line code.
+        //   - log() takes exactly one NSString: every line is built with stringWithFormat first.
+        //   - Line budget: routine detail capped at 40 (16 P1 + up to 8 straddle + 6 API + 9
+        //     corroboration = 39 by design); IN-LOOP FAILURE lines capped SEPARATELY at 12;
+        //     rollups, cross-checks and the verdict are never capped.
+        // ═══════════════════════════════════════════════════════════════════════════════
+
+        // ---- fixed sizes. Enum, not const int, because these dimension C arrays. -----------
+        enum {
+            z90_NCASES        = 16,     // planted test values
+            z90_CELL_BYTES    = 64,     // isolation cell per planted value
+            z90_CELL_BUF      = z90_NCASES * z90_CELL_BYTES,   // 1024
+            z90_PLANT_A       = 16,     // 8-byte-ALIGNED plant offset within a cell (16 % 8 == 0)
+            z90_PLANT_B       = 36,     // 4-byte-MISALIGNED plant offset       (36 % 8 == 4)
+            z90_FILLER        = 0x5A,   // see the note on filler choice below
+            z90_NOISE_BYTES   = 4096,
+            z90_ASCII_BYTES   = 256,
+            z90_ASCII_PLANT_OFF = 100,  // 100 % 4 == 0 (the stride visits it), 100 % 8 == 4
+            z90_SCAN_SLOTS    = 6,      // [0..4] = per-class counts, [SLOTS-1] = windows examined
+            z90_NCORRO        = 9,
+            z90_API_NTESTS    = 6,      // contract self-tests of the PUBLISHED blocks
+            z90_DETAIL_CAP    = 40,
+            z90_FAIL_CAP      = 12,     // separate budget for IN-LOOP failure lines
+            // Straddle geometry, DERIVED from the layout rather than observed: each plant is
+            // overlapped by exactly two non-starting windows (one four bytes before it, one
+            // four bytes into it), and there are two plants per cell.
+            z90_STRADDLE_WIN_EXP        = 4 * z90_NCASES,   // 64
+            // The exact band-hit count the stride artifact should manufacture: cells 6 and 11
+            // only (the two values whose low four bytes are F0 FF FF FF), at +12 and +32.
+            // REPORTED as evidence; the GATE asks only for >= 1 (see the straddle note).
+            z90_STRADDLE_BAND_PREDICTED = 4
+        };
+        // Sentinel for "this measurement did not run". Published alongside every phase-scoped
+        // counter so that a counter sitting at its default can never be read as "measured, and
+        // clean" — 0 means measured-and-clean, -1 means never measured, and the two are not
+        // the same claim.
+        const int z90_NOT_EVAL = -1;
+
+        // Exported constants. The corroboration rule is pre-committed HERE, in code, so it
+        // cannot be quietly relaxed later by whoever reads a tempting single value.
+        //
+        // z90_SLIDE_ALIGN is consumed by the adjudicator via `d & (ALIGN - 1)`, which is an
+        // alignment test ONLY for a non-zero power of two. The gate below fails if it ever
+        // stops being one, because a non-power-of-two (0x5000, say) turns that mask into a
+        // test that quietly ACCEPTS misaligned deltas while all nine self-tests stay green.
+        //
+        // z90_MIN_SOURCES is not decorative either: z90_corroborates takes exactly two
+        // (value, source) pairs, so its ARITY is the rule. Nothing reads this constant at run
+        // time and nothing can, so the gate below fails if it is ever edited without rewriting
+        // the adjudicator to match — otherwise the exported number, the log line and the
+        // implemented rule would drift apart silently.
+        const uint64_t z90_SLIDE_ALIGN     = 0x4000ULL;   // iOS arm64e KASLR slide granularity
+        const int      z90_MIN_SOURCES     = 2;           // independent sources required
+        const uint64_t z90_ASCII_PLANT_VAL = 0xFFFFFFF007004000ULL;   // region C planted pointer
+
+        // Known first band hit in the planted layout, DERIVED from the geometry, not observed:
+        // cell 0 holds zero, so the first banded window is cell 1's ALIGNED plant.
+        const long     z90_FIRST_BAND_OFF_EXP = (long)z90_CELL_BYTES + (long)z90_PLANT_A;  // 80
+        const uint64_t z90_FIRST_BAND_VAL_EXP = 0xFFFFFFF007004000ULL;
+        const int      z90_FIRST_BAND_CLS_EXP = 1;
+
+        // ---- counters. Each name states exactly what it counts and nothing more. ----------
+        // (A prior vector in this repo named a counter panic_candidates while it counted hits
+        // against ten unrelated patterns, then printed a sentence asserting a panic log
+        // existed. Names here are literal, and phase-scoped counters say which phase.)
+        int z90_cases_run              = 0;   // phase-1 cases actually classified
+        int z90_cases_exact_ok         = 0;   // phase-1 cases whose code == expected code
+        int z90_pos_cases_total        = 0;   // planted values whose expected code is 1 or 2
+        int z90_pos_fired              = 0;   //   ...of those, classified as 1 or 2
+        int z90_pos_exact              = 0;   //   ...of those, classified as the EXACT code
+        int z90_neg_cases_total        = 0;   // planted values whose expected code is 0, 3 or 4
+        int z90_neg_falsely_banded     = 0;   //   ...of those, wrongly classified 1 or 2
+        int z90_neg_exact              = 0;   //   ...of those, classified as the EXACT code
+
+        int z90_plant_windows          = 0;   // scan windows starting exactly on a plant
+        int z90_plant_exact_ok         = 0;   //   ...whose code == that plant's expected code
+        int z90_plant_aligned_windows  = 0;   // plant windows at an 8-ALIGNED offset
+        int z90_plant_aligned_exact    = 0;   //   ...of those, exact code
+        int z90_plant_misaligned_windows = 0; // plant windows at an 8-MISALIGNED offset
+        int z90_plant_misaligned_exact   = 0; //   ...of those, exact code — THE stride claim
+        int z90_plant_band_hits        = 0;   // plant windows classified 1 or 2
+        int z90_plant_pos_missed       = 0;   // POSITIVE plants the stride-4 scan did not band
+        int z90_plant_neg_banded       = 0;   // NEGATIVE plants the stride-4 scan did band
+        int z90_clean_windows          = 0;   // windows lying entirely inside filler
+        int z90_clean_band_hits        = 0;   //   ...of those, classified 1 or 2  (must be 0)
+        int z90_straddle_windows       = 0;   // windows overlapping a plant but not starting on one
+        int z90_stride_control_hits    = 0;   //   ...of those, classified 1 or 2  (predicted >= 1)
+        int z90_p1_out_of_range        = 0;   // PHASE-1 classifications outside 0..4
+        int z90_p2_out_of_range        = 0;   // PHASE-2 classifications outside 0..4
+        int z90_class_out_of_range     = 0;   // p1 + p2, summed ONCE at the gate, never ++'d
+        int z90_cell_windows_loop      = 0;   // windows counted BY THE INLINE LOOP
+        long z90_cell_windows_arith    = 0;   // windows computed FROM THE DECLARED SIZE
+        int z90_cell_bucket_sum        = 0;   // sum of the five per-class buckets — an IDENTITY
+        long z90_inline_first_band_off = -2;  // -2 not evaluated, -1 scanned/none, else offset
+
+        // Independent, TABLE-derived expectation for the plant band count. This is the
+        // falsifiable replacement for the bucket-sum "cross-check": it is built from the static
+        // case table, not from the same counters the scan increments, so it can say NO.
+        int z90_table_pos_cases        = 0;
+        int z90_expected_plant_band    = 0;
+
+        // Certification of the PUBLISHED scanner block (phase 2b).
+        int  z90_pubscan_windows            = 0;
+        int  z90_pubscan_mismatch_slots     = -1;   // -1 NOT EVALUATED, distinct from 0 mismatches
+        long z90_pubscan_first_band_off     = -2;   // -2 not evaluated, -1 scanned/none
+        uint64_t z90_pubscan_first_band_val = 0ULL;
+        int  z90_pubscan_first_band_class   = -1;
+        uint64_t z90_pubscan_first_band_reread = 0ULL;
+        BOOL z90_pubscan_first_band_value_ok = NO;
+
+        int z90_noise_windows          = 0;
+        int z90_noise_band_hits        = 0;   // must be 0
+        int z90_noise_bucket_sum       = 0;
+        int z90_ascii_windows          = 0;
+        int z90_ascii_band_hits        = 0;   // must be 0 — see the honesty note on region B
+        int z90_ascii_bucket_sum       = 0;
+        int z90_asciip_windows         = 0;   // region C: ASCII with ONE planted pointer
+        int z90_asciip_band_hits       = 0;   // must be EXACTLY 1
+        int z90_asciip_bucket_sum      = 0;
+        long z90_asciip_first_off      = -2;  // must be z90_ASCII_PLANT_OFF
+        uint64_t z90_asciip_first_val  = 0ULL;
+        int z90_asciip_first_class     = -1;
+        long z90_noise_windows_arith   = 0;
+        long z90_ascii_windows_arith   = 0;
+
+        int z90_api_tests_run          = 0;   // contract self-tests of the published blocks
+        int z90_api_tests_ok           = 0;
+
+        int z90_corro_tests_run        = 0;
+        int z90_corro_tests_ok         = 0;
+
+        int z90_scanner_trustworthy    = 0;   // THE GATE. 1 only if everything below passed.
+        int z90_aborted                = 0;   // isr_stopped() cut this vector short
+        NSString *z90_stopped_stage    = @"none";
+        NSString *z90_verdict          = @"Z_NOT_EVALUATED";
+        NSString *z90_void_notice      = @"(not yet determined)";
+        NSMutableArray *z90_case_rows  = [NSMutableArray array];
+        NSMutableArray *z90_corro_rows = [NSMutableArray array];
+        NSMutableArray *z90_api_rows   = [NSMutableArray array];
+        NSMutableArray *z90_straddle_rows = [NSMutableArray array];
+        NSMutableArray *z90_gate_failures = [NSMutableArray array];
+        BOOL z90_phase1_done = NO, z90_phase2_done = NO, z90_phase2b_done = NO;
+        BOOL z90_phase3_done = NO, z90_phase3b_done = NO, z90_phase4_done = NO;
+
+        // ---- emitters ---------------------------------------------------------------------
+        // log() drives a SwiftUI @State append plus a scrollTo on the MAIN thread and
+        // isr_append_log() is an open/write/fsync/close, so lines are budgeted by kind:
+        //   z90_hot   — decisive lines (rollups, cross-checks, verdict). NEVER capped, and
+        //               never called from inside a per-window loop.
+        //   z90_emit  — routine detail. Capped at z90_DETAIL_CAP.
+        //   z90_fail  — IN-LOOP failure lines. Capped at z90_FAIL_CAP. These were previously
+        //               uncapped, and the failure path is unbounded: a classifier that bands
+        //               filler produces up to 159 FILLER BANDED lines and a classifier that
+        //               loses plants up to 32 more, i.e. ~200 synchronous main-thread appends
+        //               and ~200 fsyncs in a tight loop — a watchdog/jetsam kill in exactly
+        //               the scenario where this vector's verdict matters most, taking the five
+        //               sibling vectors that have not run yet down with it. The COUNTERS these
+        //               lines report are NOT capped, so the verdict is unaffected by the cap,
+        //               and the suppressed count is reported on an uncapped line.
+        __block int z90_lines = 0;
+        __block int z90_suppressed = 0;
+        __block int z90_fail_lines = 0;
+        __block int z90_fail_suppressed = 0;
+        void (^z90_hot)(NSString *) = ^(NSString *z90_l) {
+            if (z90_l == nil) { return; }
+            log(z90_l);
+            isr_append_log(@"JB90-Z-CAL.log", z90_l);
+        };
+        void (^z90_emit)(NSString *) = ^(NSString *z90_l) {
+            if (z90_l == nil) { return; }
+            if (z90_lines < z90_DETAIL_CAP) {
+                z90_lines++;
+                log(z90_l);
+                isr_append_log(@"JB90-Z-CAL.log", z90_l);
+            } else {
+                z90_suppressed++;
+            }
+        };
+        void (^z90_fail)(NSString *) = ^(NSString *z90_l) {
+            if (z90_l == nil) { return; }
+            if (z90_fail_lines < z90_FAIL_CAP) {
+                z90_fail_lines++;
+                log(z90_l);
+                isr_append_log(@"JB90-Z-CAL.log", z90_l);
+            } else {
+                z90_fail_suppressed++;
+            }
+        };
+        // Publishes a phase-scoped counter with an explicit NOT-EVALUATED sentinel, so a
+        // downstream reader cannot mistake "the phase never ran" for "measured, and clean".
+        NSNumber *(^z90_num)(BOOL, long) = ^NSNumber *(BOOL z90_ev, long z90_v) {
+            return z90_ev ? @(z90_v) : @(z90_NOT_EVAL);
+        };
+
+        z90_hot(@"JB90-Z: ===== CAL: certifying the kernel-pointer classifier =====");
+        z90_hot(@"JB90-Z: runs FIRST; gates whether any other vector's silence means anything");
+        z90_hot(@"JB90-Z: EXPECTED: PASS. A FAIL here voids every 'found nothing' in this run.");
+        z90_hot(@"JB90-Z: SCOPE: certifies the predicate and the stride-4 walk over in-process "
+                 "buffers ONLY. It does NOT certify that any other vector obtained bytes to scan. "
+                 "A sibling's silence is admissible as a negative ONLY IF that sibling publishes a "
+                 "non-zero bytes-examined count; otherwise it is NOT_EVALUATED.");
+
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // THE ONE CANONICAL CLASSIFIER — z90_classify()
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // Published as a block so the other JB90 vectors CALL it instead of re-implementing
+        // it. Five slightly-different hand-rolled predicates scattered across five vectors is
+        // how this project got a classifier nobody could certify. There is now exactly one.
+        //
+        // It is a block, not a nested C function: this code lands inside a function body and
+        // clang does not accept nested function definitions. It captures nothing at all, so
+        // it is safe to call from any sibling vector in this scope.
+        //
+        // RETURN CODES
+        //   0  none              — not a kernel pointer by any rule below
+        //   1  kernel-text-band  — bits 63..36 all set, i.e. 0xFFFFFFF0_xxxxxxxx and above
+        //   2  kernel-data-band  — 0xFFFFFE00_xxxxxxxx .. 0xFFFFFEFF_xxxxxxxx
+        //   3  all-ones noise    — exactly 0xFFFFFFFFFFFFFFFF
+        //   4  sign-extension    — 0xFFFFFFFF_xxxxxxxx, i.e. a negative 32-bit int widened
+        //
+        // ORDER IS LOAD-BEARING, AND IS THE WHOLE POINT.
+        // The text-band mask 0xFFFFFFF0_00000000 tests bits 63..36. It is TRUE for all-ones
+        // and TRUE for every sign-extended negative. If the noise cases are not subtracted
+        // FIRST, the classifier reports -1 and -16 as kernel text — which is precisely the bug
+        // sitting unguarded in this file at :19759, :20190 and :23244 today. Cases 4, 6 and 12
+        // of the certification set below exist to make that ordering falsifiable rather than
+        // merely asserted.
+        //
+        // KNOWN AND ACCEPTED BLIND SPOT, stated so a future reader is not misled by it:
+        // because class 4 is subtracted before class 1, a genuine kernel pointer that landed
+        // in 0xFFFFFFFF_xxxxxxxx would be reported as noise, not as a pointer. On this target
+        // (iPhone14,3, A15/T8110, iOS 27.0) kernel text lives at 0xFFFFFFF0_xxxxxxxx and the
+        // top 4 GiB of TTBR1 space is not where kernel text is mapped, so the trade buys a
+        // large reduction in false positives for a false-negative region we do not expect to
+        // be occupied. It is a CHOICE, not an oversight, and it is exported as a string so it
+        // appears in the results rather than only in this comment.
+        //
+        // STRUCTURAL NOTE, used by the gate below: every return here is a literal in 0..4, so
+        // the out-of-range counters are UNREACHABLE for this classifier. They are retained as
+        // a guard against a future edit — NOT as the thing that makes any cross-check
+        // falsifiable, which is a distinction an earlier revision got wrong.
+        int (^z90_classify)(uint64_t) = ^int(uint64_t z90_v) {
+            if (z90_v == 0ULL) { return 0; }
+            if (z90_v == 0xFFFFFFFFFFFFFFFFULL) { return 3; }
+            if ((z90_v & 0xFFFFFFFF00000000ULL) == 0xFFFFFFFF00000000ULL) { return 4; }
+            if ((z90_v & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL) { return 1; }
+            if ((z90_v & 0xFFFFFF0000000000ULL) == 0xFFFFFE0000000000ULL) { return 2; }
+            return 0;
+        };
+        NSString *(^z90_class_name)(int) = ^NSString *(int z90_c) {
+            switch (z90_c) {
+                case 0: return @"none";
+                case 1: return @"kernel-text-band";
+                case 2: return @"kernel-data-band";
+                case 3: return @"all-ones-noise";
+                case 4: return @"sign-extension-noise";
+                default: break;
+            }
+            return @"OUT-OF-RANGE";
+        };
+
+        // ---- the published scanner ---------------------------------------------------------
+        // 4-BYTE STRIDE, memcpy into a uint64_t. The stride is 4 and not 8 on purpose: a real
+        // IOSurface/IOKit structure routinely puts a uint32 immediately before a 64-bit
+        // pointer, so an 8-byte-stride scan reads that pointer split across two windows and
+        // never sees it. memcpy rather than a cast because an unaligned 64-bit load through a
+        // uint64_t* is undefined behaviour, and because the memcpy is the same read path the
+        // per-case phase uses, so both phases certify the same mechanism.
+        //
+        // z90_out must point at z90_SCAN_SLOTS unsigned ints. Slots 0..4 are per-class counts;
+        // the LAST slot (addressed by name, never by a bare literal, so adding a class cannot
+        // silently repoint the writer at a bucket) is the number of windows examined. The block
+        // ZEROES them itself, so a caller cannot accidentally accumulate across two buffers and
+        // every in/out slot is reset before every call by construction.
+        //
+        // REFUSAL SIGNATURE, part of the contract and self-tested in phase 3b: on a NULL
+        // pointer or a buffer shorter than one window the block returns with ALL slots zero,
+        // the window slot included. windows == 0 therefore means NOT EVALUATED, never
+        // "scanned, found nothing". A caller that reads the band slots without checking the
+        // window slot is reading a silence it has not earned — the exact mistake this vector
+        // exists to stop, and the reason the gate below checks the window counts of EVERY
+        // region against arithmetic on the declared sizes.
+        //
+        // An out-of-range class code is DROPPED from slots 0..4 while the window slot still
+        // counts the window, so sum(slots 0..4) < windows is the detectable signature of a
+        // broken classifier. That sum is an IDENTITY for the classifier as written (see the
+        // structural note above); it is checked as a guard and labelled as an identity, never
+        // advertised as a test that could fail today.
+        //
+        // THIS BLOCK IS ITSELF CERTIFIED, in phase 2b, against the independent inline walk of
+        // phase 2 — because it is the block the other five vectors actually call, and an
+        // uncertified publication is how this project got an instrument nobody checked.
+        void (^z90_scan)(const unsigned char *, size_t, unsigned int *) =
+            ^(const unsigned char *z90_p, size_t z90_n, unsigned int *z90_out) {
+            if (z90_out == NULL) { return; }
+            for (int z90_si = 0; z90_si < z90_SCAN_SLOTS; z90_si++) { z90_out[z90_si] = 0u; }
+            if (z90_p == NULL || z90_n < 8) { return; }
+            for (size_t z90_so = 0; z90_so + 8 <= z90_n; z90_so += 4) {
+                uint64_t z90_w = 0ULL;
+                memcpy(&z90_w, z90_p + z90_so, 8);
+                int z90_c = z90_classify(z90_w);
+                if (z90_c >= 0 && z90_c <= 4) { z90_out[z90_c] += 1u; }
+                z90_out[z90_SCAN_SLOTS - 1] += 1u;
+            }
+        };
+        // Convenience for the other vectors: the offset of the FIRST band hit. Returning a
+        // location rather than a count matters, because a bare count is exactly the kind of
+        // number this project has previously over-read.
+        //
+        // RETURN CODES — three outcomes, three values, because two of them are silences and
+        // they are not the same silence:
+        //    >= 0   the byte offset of the first class-1 or class-2 window
+        //    -1     scanned the whole buffer, NO band hit        (a real negative result)
+        //    -2     NOT EVALUATED: NULL pointer, or buffer shorter than one window
+        // -2 must never be reported as a negative result. An earlier revision returned -1 for
+        // both, which handed callers a refusal dressed as a finding: a sibling passing a short
+        // or failed allocation would have received a clean negative it had not earned. Both
+        // refusal paths and the found/not-found paths are self-tested in phase 3b.
+        //
+        // The out-parameters are reset on EVERY entry, before any refusal can return, so a
+        // caller that reuses them across calls cannot read a stale value.
+        long (^z90_scan_first_band)(const unsigned char *, size_t, uint64_t *, int *) =
+            ^long(const unsigned char *z90_p, size_t z90_n, uint64_t *z90_val_out, int *z90_code_out) {
+            if (z90_val_out != NULL) { *z90_val_out = 0ULL; }
+            if (z90_code_out != NULL) { *z90_code_out = 0; }
+            if (z90_p == NULL || z90_n < 8) { return -2L; }
+            for (size_t z90_so = 0; z90_so + 8 <= z90_n; z90_so += 4) {
+                uint64_t z90_w = 0ULL;
+                memcpy(&z90_w, z90_p + z90_so, 8);
+                int z90_c = z90_classify(z90_w);
+                if (z90_c == 1 || z90_c == 2) {
+                    if (z90_val_out != NULL) { *z90_val_out = z90_w; }
+                    if (z90_code_out != NULL) { *z90_code_out = z90_c; }
+                    return (long)z90_so;
+                }
+            }
+            return -1L;
+        };
+
+        // ---- the corroboration rule, as code ------------------------------------------------
+        // PRE-COMMITTED THRESHOLD: a single text-band value is NOT a slide. Two text-band
+        // values, from two INDEPENDENT sources, implying the SAME 0x4000-aligned delta against
+        // the SAME candidate base — that is a slide candidate, and nothing less is.
+        //
+        // This is written as an adjudicator rather than prose because prose is what gets
+        // relaxed at 2am when one tantalising 0xFFFFFFF0-something shows up in a buffer. The
+        // caller supplies a source id per value; equal ids mean one source and the pair is
+        // refused however pretty the arithmetic looks. The ARITY of this block IS the
+        // "two independent sources" rule; z90_MIN_SOURCES does not parameterise it and cannot,
+        // so a gate condition below fails if that constant is edited without rewriting this.
+        //
+        // RETURN CODES, distinct on purpose:
+        //   0  refused
+        //   1  corroborated, NON-ZERO 0x4000-aligned delta   <- the only slide candidate
+        //   2  vacuously consistent, delta == 0: the observed values ARE the candidate base,
+        //      so NO slide is implied.
+        // An earlier revision returned 1 for both 1 and 2 and told callers to inspect the delta
+        // out-parameter — which the signature allows them to pass as NULL, making the two
+        // outcomes literally indistinguishable at the call site. The code now carries the
+        // distinction instead of a comment, and self-test T6 pins code 2 and can fail.
+        int (^z90_corroborates)(uint64_t, uint64_t, int, uint64_t, int, uint64_t *) =
+            ^int(uint64_t z90_base, uint64_t z90_v1, int z90_s1, uint64_t z90_v2, int z90_s2,
+                 uint64_t *z90_delta_out) {
+            if (z90_delta_out != NULL) { *z90_delta_out = 0ULL; }
+            if (z90_classify(z90_base) != 1) { return 0; }   // base must itself be text-band
+            if (z90_classify(z90_v1) != 1) { return 0; }     // rule says TEXT band, not any band
+            if (z90_classify(z90_v2) != 1) { return 0; }
+            if (z90_s1 == z90_s2) { return 0; }              // independence
+            if (z90_v1 < z90_base || z90_v2 < z90_base) { return 0; }   // slide is non-negative
+            uint64_t z90_d1 = z90_v1 - z90_base;
+            uint64_t z90_d2 = z90_v2 - z90_base;
+            if (z90_d1 != z90_d2) { return 0; }              // same delta
+            // Valid as an alignment test ONLY because z90_SLIDE_ALIGN is a power of two,
+            // which the gate at the bottom of this block enforces.
+            if ((z90_d1 & (z90_SLIDE_ALIGN - 1ULL)) != 0ULL) { return 0; }   // 0x4000-aligned
+            if (z90_delta_out != NULL) { *z90_delta_out = z90_d1; }
+            if (z90_d1 == 0ULL) { return 2; }                // vacuous: NO slide implied
+            return 1;
+        };
+
+        z90_hot([NSString stringWithFormat:
+            @"JB90-Z: CORROBORATION RULE (pre-committed): a single text-band value is NOT a slide; "
+             "need %d text-band values from %d INDEPENDENT sources implying the SAME 0x%llX-aligned "
+             "delta against the SAME candidate base. Codes: 0=refused 1=slide-candidate "
+             "2=vacuous(delta 0, NO slide implied).",
+            z90_MIN_SOURCES, z90_MIN_SOURCES, (unsigned long long)z90_SLIDE_ALIGN]);
+
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // THE CERTIFICATION SET
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // Parallel C arrays in straight-line code (no block touches them). Every value the
+        // task mandates is here, plus boundary and endianness cases that make the band edges
+        // falsifiable rather than merely declared.
+        //
+        //   MANDATED POSITIVES : 0xFFFFFFF007004000, 0xFFFFFE0012345678, 0xFFFFFFF0ABCDEF00
+        //   MANDATED NEGATIVES : 0, 0xFFFFFFFFFFFFFFFF, 0x00000001041A8000,
+        //                        0xFFFFFFFFFFFFFFF0, ASCII runs
+        //   ADDED              : band floors (must fire), the value just below the data band
+        //                        and the byte-swapped text pointer (must NOT fire — these two
+        //                        are what catch a mask that is one nibble too wide and a
+        //                        classifier that has endianness backwards).
+        const uint64_t z90_case_val[z90_NCASES] = {
+            0x0000000000000000ULL,   //  0 NEG mandated
+            0xFFFFFFF007004000ULL,   //  1 POS mandated — classic iOS kernel text base
+            0xFFFFFE0012345678ULL,   //  2 POS mandated — kernel data / physmap band
+            0xFFFFFFF0ABCDEF00ULL,   //  3 POS mandated — text band, high nibbles set
+            0xFFFFFFFFFFFFFFFFULL,   //  4 NEG mandated — all ones
+            0x00000001041A8000ULL,   //  5 NEG mandated — userland address
+            0xFFFFFFFFFFFFFFF0ULL,   //  6 NEG mandated — sign-extended small negative (-16)
+            0x4847464544434241ULL,   //  7 NEG mandated — ASCII "ABCDEFGH" little-endian
+            0x3837363534333231ULL,   //  8 NEG           ASCII "12345678"
+            0x2020202020202020ULL,   //  9 NEG           eight spaces
+            0xFFFFFFF000000000ULL,   // 10 POS boundary — exact text-band floor
+            0x00000000FFFFFFF0ULL,   // 11 NEG guard    — text pointer with bytes reversed
+            0xFFFFFFFFF0000000ULL,   // 12 NEG          — another sign-extended form
+            0xFFFFFE0000000000ULL,   // 13 POS boundary — exact data-band floor
+            0xFFFFFD0012345678ULL,   // 14 NEG boundary — one unit BELOW the data band
+            0xFFFFFFF8DEADBEEFULL    // 15 POS          — upper text band, self-consistency
+        };
+        const int z90_case_exp[z90_NCASES] = { 0,1,2,1,3,0,4,0,0,0,1,0,4,2,0,1 };
+        const char *z90_case_name[z90_NCASES] = {
+            "zero", "text_classic_base", "data_band_mid", "text_high_nibbles",
+            "all_ones", "userland_addr", "signext_minus16", "ascii_ABCDEFGH",
+            "ascii_12345678", "ascii_spaces", "text_band_floor", "byteswapped_text",
+            "signext_wide", "data_band_floor", "just_below_data_band", "text_band_upper"
+        };
+
+        // Expectation derived from the TABLE, not from the scan: two plants per positive case.
+        // This is the independent side of the phase-2 band cross-check.
+        for (int z90_ti = 0; z90_ti < z90_NCASES; z90_ti++) {
+            if (z90_case_exp[z90_ti] == 1 || z90_case_exp[z90_ti] == 2) { z90_table_pos_cases++; }
+        }
+        z90_expected_plant_band = 2 * z90_table_pos_cases;   // predicted 12
+
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // PHASE 1 — direct per-value certification
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // EXPECTED OUTCOME (written before the code): all 16 cases report code == expected.
+        // 6 positives fire with their exact code, 10 negatives stay unflagged. Any deviation
+        // is the answer, not a defect in the test.
+        //
+        // The value is written into a byte array and read back with memcpy rather than being
+        // handed to the classifier as a literal, so this phase exercises the same load path
+        // the buffer scan uses. A classifier that only works on compile-time constants would
+        // be useless to the vectors that will call it.
+        if (isr_stopped()) {
+            z90_aborted = 1;
+            z90_stopped_stage = @"before-phase1";
+        } else {
+            z90_hot(@"JB90-Z: PHASE 1 — direct classification of 16 planted values");
+            for (int z90_i = 0; z90_i < z90_NCASES; z90_i++) {
+                if (isr_stopped()) { z90_aborted = 1; z90_stopped_stage = @"phase1"; break; }
+
+                unsigned char z90_tmp[8];
+                uint64_t z90_rb = 0ULL;
+                memcpy(z90_tmp, &z90_case_val[z90_i], 8);
+                memcpy(&z90_rb, z90_tmp, 8);
+                int z90_got = z90_classify(z90_rb);
+                int z90_exp = z90_case_exp[z90_i];
+                BOOL z90_is_pos = (z90_exp == 1 || z90_exp == 2);
+                BOOL z90_banded = (z90_got == 1 || z90_got == 2);
+
+                z90_cases_run++;
+                if (z90_got < 0 || z90_got > 4) { z90_p1_out_of_range++; }
+                if (z90_got == z90_exp) { z90_cases_exact_ok++; }
+                if (z90_is_pos) {
+                    z90_pos_cases_total++;
+                    if (z90_banded) { z90_pos_fired++; }
+                    if (z90_got == z90_exp) { z90_pos_exact++; }
+                } else {
+                    z90_neg_cases_total++;
+                    if (z90_banded) { z90_neg_falsely_banded++; }
+                    if (z90_got == z90_exp) { z90_neg_exact++; }
+                }
+
+                NSString *z90_nm = [NSString stringWithUTF8String:z90_case_name[z90_i]];
+                if (z90_nm == nil) { z90_nm = @"<non-utf8>"; }
+                // Column padding is done HERE, explicitly, because a field width and a '-'
+                // flag on a %@ conversion are not part of the CFString format grammar: the
+                // formatter parses them and whether it applies them has varied between OS
+                // releases, so "%-21@" is at best unspecified and in practice does nothing.
+                // The on-disk log is the artifact that survives a jetsam kill, so its columns
+                // are not left to an undocumented formatter extension. The padded copy is a
+                // SEPARATE string: the results row keeps the unpadded name. Longest name is
+                // 20 characters, so a 21-wide field never truncates.
+                NSString *z90_nmcol = z90_nm;
+                while ([z90_nmcol length] < 21) {
+                    z90_nmcol = [z90_nmcol stringByAppendingString:@" "];
+                }
+
+                NSString *z90_line = [NSString stringWithFormat:
+                    @"JB90-Z: case %02d %@ 0x%016llX %@ exp=%d(%@) got=%d(%@) %@",
+                    z90_i, z90_nmcol, (unsigned long long)z90_case_val[z90_i],
+                    z90_is_pos ? @"POS" : @"NEG",
+                    z90_exp, z90_class_name(z90_exp), z90_got, z90_class_name(z90_got),
+                    (z90_got == z90_exp) ? @"OK" : @"*** MISMATCH ***"];
+                z90_emit(z90_line);
+
+                NSMutableDictionary *z90_row = [NSMutableDictionary dictionary];
+                z90_row[@"idx"]      = @(z90_i);
+                z90_row[@"name"]     = z90_nm;
+                z90_row[@"value"]    = [NSString stringWithFormat:@"0x%016llX", (unsigned long long)z90_case_val[z90_i]];
+                z90_row[@"kind"]     = z90_is_pos ? @"POSITIVE" : @"NEGATIVE";
+                z90_row[@"expected"] = @(z90_exp);
+                z90_row[@"observed"] = @(z90_got);
+                z90_row[@"match"]    = (z90_got == z90_exp) ? @YES : @NO;
+                [z90_case_rows addObject:z90_row];
+            }
+            if (z90_aborted == 0) { z90_phase1_done = YES; }
+        }
+
+        // Per-class rollup. These are the "detected/expected" numbers the task asks for, and
+        // they are decisive, so they bypass the line cap. They carry evaluated= because they
+        // are printed unconditionally: with phase 1 skipped they would otherwise read
+        // "fired=0/0 ... falsely_banded=0/0", which reads as a clean pass to a human scanning
+        // the on-disk log — the one artifact that survives a watchdog or jetsam kill.
+        z90_hot([NSString stringWithFormat:
+            @"JB90-Z: P1 POSITIVES fired=%d/%d exact=%d/%d (fired means classified 1 or 2) evaluated=%@",
+            z90_pos_fired, z90_pos_cases_total, z90_pos_exact, z90_pos_cases_total,
+            z90_phase1_done ? @"YES" : @"NO"]);
+        z90_hot([NSString stringWithFormat:
+            @"JB90-Z: P1 NEGATIVES falsely_banded=%d/%d (want 0) exact=%d/%d out_of_range=%d evaluated=%@",
+            z90_neg_falsely_banded, z90_neg_cases_total, z90_neg_exact, z90_neg_cases_total,
+            z90_p1_out_of_range, z90_phase1_done ? @"YES" : @"NO"]);
+
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // PHASE 2 — stride-4 buffer scan over a planted layout (INLINE walk)
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // Phase 1 proves the PREDICATE. Phase 2 proves the WALK: that a 4-byte-stride scan
+        // actually visits, and correctly classifies, a pointer sitting at an offset that is
+        // not 8-aligned — the "uint32 followed by a 64-bit pointer" layout that an 8-stride
+        // scan silently loses. The aligned and misaligned plants are counted SEPARATELY,
+        // because that is the headline claim of the whole design and a claim with no counter
+        // of its own cannot be reported as the thing that failed.
+        //
+        // LAYOUT. 16 isolation cells of 64 bytes. In every cell the SAME value is planted
+        // twice: once at +16 (8-ALIGNED) and once at +36 (4-byte-MISALIGNED, 36 % 8 == 4).
+        // Everything else is filler byte 0x5A.
+        //
+        // WHY 0x5A. Filler 0x5A5A5A5A5A5A5A5A classifies as 0, and — checked by hand and then
+        // re-checked by building this exact layout on a workstation before shipping — no
+        // window lying wholly inside filler can be anything but class 0. Filler 0x00 or 0xFF
+        // would have manufactured class 3 / class 4 hits out of nothing.
+        //
+        // STACK BUDGET, stated because five sibling vectors share this frame on a dispatch
+        // worker thread (512 KiB, not the main thread's 1 MiB). This vector contributes
+        // 1024 (cells) + 1024 (map) + 1024 (expat) + 4096 (noise) + 256 (ascii) + 256
+        // (ascii+plant) = 7680 bytes of C arrays, plus six unsigned int[6] count vectors
+        // (144 bytes). No single vector is the problem; the sum across six is, and this is the
+        // largest single contributor, so the next vector author can see what is left.
+        // Deliberately NOT static: the probe can be re-entered if a run is started twice, and
+        // shared mutable statics would silently cross-contaminate two runs' byte maps.
+        //
+        // THREE WINDOW CATEGORIES, decided from a byte map rather than from hard-coded
+        // offsets, so the categorisation cannot drift away from the layout:
+        //   PLANT    — window starts exactly on a planted value. The assertion set.
+        //   STRADDLE — window overlaps a plant but does not start on one. REPORTED, not
+        //              gated as clean. See the next paragraph; this is a real finding.
+        //   CLEAN    — window lies entirely in filler. Must produce ZERO band hits.
+        //
+        // THE STRADDLE FINDING, AND WHY IT IS NOT SWEPT UNDER THE CARPET.
+        // A stride-4 walk necessarily reads windows made of half-one-value, half-another.
+        // Such a window can be classified as kernel text even though NO kernel pointer is
+        // present. Concretely, with 0xFFFFFFFFFFFFFFF0 (the integer -16) planted at +16, the
+        // window starting at +12 reads 0xFFFFFFF05A5A5A5A — a textbook class-1 hit
+        // manufactured entirely out of a filler half and a negative-integer half. The same
+        // happens around the byte-swapped value in cell 11.
+        // This is not a flaw in the test; it is the single most important operational fact
+        // this vector establishes for the rest of the run: A RAW BAND-HIT COUNT FROM A
+        // STRIDE-4 SCAN IS NOT EVIDENCE OF A KERNEL POINTER. It is exactly why the
+        // corroboration rule demands two independent sources agreeing on one aligned delta,
+        // and why "kptr=N" with N small should never have been read as a leak.
+        // We PREDICT, before measuring, that z90_stride_control_hits >= 1 and gate on that:
+        // it is the positive control proving the walk really does examine misaligned windows.
+        // We ALSO pre-commit to the sharper number — exactly 4, from cells 6 and 11 — and to
+        // the geometry, 4 straddle windows per cell x 16 cells = 64. The geometry IS gated
+        // (it is a pure layout derivation that fails if the byte map or plant offsets drift);
+        // the exact band count is reported as falsifiable evidence but NOT gated, so that an
+        // artifact count cannot void a run on its own.
+        //
+        // EXPECTED OUTCOME: 255 windows; 32 plant windows (16 aligned + 16 misaligned), all
+        // exact; 12 plant band hits == 2 x (positives in the case table); 0 positives missed;
+        // 0 negatives banded; 159 clean windows, 0 banded; 64 straddle windows, 4 banded;
+        // first band hit at offset 80; class buckets 231/12/4/2/6.
+        unsigned char z90_cells[z90_CELL_BUF];
+        unsigned char z90_map[z90_CELL_BUF];     // 0 = filler byte, 1 = byte of a planted value
+        int8_t        z90_expat[z90_CELL_BUF];   // >=0 at a plant START: that plant's expected code
+        unsigned int  z90_cell_class[z90_SCAN_SLOTS];
+        unsigned int  z90_pub_cell_counts[z90_SCAN_SLOTS];
+
+        memset(z90_cells, z90_FILLER, sizeof(z90_cells));
+        memset(z90_map, 0, sizeof(z90_map));
+        memset(z90_expat, -1, sizeof(z90_expat));
+        memset(z90_cell_class, 0, sizeof(z90_cell_class));
+        memset(z90_pub_cell_counts, 0, sizeof(z90_pub_cell_counts));
+
+        if (z90_aborted == 0 && !isr_stopped()) {
+            for (int z90_i = 0; z90_i < z90_NCASES; z90_i++) {
+                int z90_b = z90_i * z90_CELL_BYTES;
+                memcpy(z90_cells + z90_b + z90_PLANT_A, &z90_case_val[z90_i], 8);
+                memcpy(z90_cells + z90_b + z90_PLANT_B, &z90_case_val[z90_i], 8);
+                for (int z90_k = 0; z90_k < 8; z90_k++) {
+                    z90_map[z90_b + z90_PLANT_A + z90_k] = 1;
+                    z90_map[z90_b + z90_PLANT_B + z90_k] = 1;
+                }
+                z90_expat[z90_b + z90_PLANT_A] = (int8_t)z90_case_exp[z90_i];
+                z90_expat[z90_b + z90_PLANT_B] = (int8_t)z90_case_exp[z90_i];
+            }
+
+            z90_hot(@"JB90-Z: PHASE 2 — stride-4 INLINE scan, each value planted ALIGNED(+16) and MISALIGNED(+36)");
+            for (size_t z90_off = 0; z90_off + 8 <= (size_t)z90_CELL_BUF; z90_off += 4) {
+                if (isr_stopped()) { z90_aborted = 1; z90_stopped_stage = @"phase2"; break; }
+
+                uint64_t z90_w = 0ULL;
+                memcpy(&z90_w, z90_cells + z90_off, 8);
+                int z90_c = z90_classify(z90_w);
+                z90_cell_windows_loop++;
+                // Out-of-range codes are bucketed SEPARATELY rather than clamped. Unreachable
+                // for the current classifier (all its returns are literals 0..4) — a guard
+                // against a future edit, not a source of falsifiability for any cross-check.
+                if (z90_c >= 0 && z90_c <= 4) { z90_cell_class[z90_c] += 1u; }
+                else { z90_p2_out_of_range++; }
+
+                BOOL z90_banded = (z90_c == 1 || z90_c == 2);
+                if (z90_banded && z90_inline_first_band_off < 0) {
+                    z90_inline_first_band_off = (long)z90_off;
+                }
+                int z90_e = (int)z90_expat[z90_off];
+                if (z90_e >= 0) {
+                    // PLANT window.
+                    z90_plant_windows++;
+                    if (z90_c == z90_e) { z90_plant_exact_ok++; }
+                    if (z90_banded) { z90_plant_band_hits++; }
+                    if ((z90_off % 8) == 0) {
+                        z90_plant_aligned_windows++;
+                        if (z90_c == z90_e) { z90_plant_aligned_exact++; }
+                    } else {
+                        z90_plant_misaligned_windows++;
+                        if (z90_c == z90_e) { z90_plant_misaligned_exact++; }
+                    }
+                    if ((z90_e == 1 || z90_e == 2) && !z90_banded) {
+                        z90_plant_pos_missed++;
+                        z90_fail([NSString stringWithFormat:
+                            @"JB90-Z: *** MISSED POSITIVE at off=%lu val=0x%016llX exp=%d got=%d",
+                            (unsigned long)z90_off, (unsigned long long)z90_w, z90_e, z90_c]);
+                    }
+                    if (!(z90_e == 1 || z90_e == 2) && z90_banded) {
+                        z90_plant_neg_banded++;
+                        z90_fail([NSString stringWithFormat:
+                            @"JB90-Z: *** FALSE POSITIVE at off=%lu val=0x%016llX exp=%d got=%d",
+                            (unsigned long)z90_off, (unsigned long long)z90_w, z90_e, z90_c]);
+                    }
+                } else {
+                    int z90_touch = 0;
+                    for (int z90_k = 0; z90_k < 8; z90_k++) {
+                        if (z90_map[z90_off + z90_k] != 0) { z90_touch = 1; break; }
+                    }
+                    if (z90_touch) {
+                        // STRADDLE window.
+                        z90_straddle_windows++;
+                        if (z90_banded) {
+                            z90_stride_control_hits++;
+                            if ([z90_straddle_rows count] < 8) {
+                                NSMutableDictionary *z90_sr = [NSMutableDictionary dictionary];
+                                z90_sr[@"offset"] = @((long)z90_off);
+                                z90_sr[@"cell"]   = @((long)(z90_off / (size_t)z90_CELL_BYTES));
+                                z90_sr[@"value"]  = [NSString stringWithFormat:@"0x%016llX", (unsigned long long)z90_w];
+                                z90_sr[@"class"]  = @(z90_c);
+                                [z90_straddle_rows addObject:z90_sr];
+                                z90_emit([NSString stringWithFormat:
+                                    @"JB90-Z: straddle artifact off=%lu cell=%lu val=0x%016llX class=%d(%@) "
+                                     "-- manufactured by the stride, NOT a planted pointer",
+                                    (unsigned long)z90_off,
+                                    (unsigned long)(z90_off / (size_t)z90_CELL_BYTES),
+                                    (unsigned long long)z90_w, z90_c, z90_class_name(z90_c)]);
+                            }
+                        }
+                    } else {
+                        // CLEAN window — must never band.
+                        z90_clean_windows++;
+                        if (z90_banded) {
+                            z90_clean_band_hits++;
+                            z90_fail([NSString stringWithFormat:
+                                @"JB90-Z: *** FILLER BANDED at off=%lu val=0x%016llX class=%d",
+                                (unsigned long)z90_off, (unsigned long long)z90_w, z90_c]);
+                        }
+                    }
+                }
+            }
+            if (z90_aborted == 0) {
+                z90_phase2_done = YES;
+                // -2 (never evaluated) collapses to -1 (scanned, no band hit) ONLY once the
+                // walk actually completed. The two remain distinct values everywhere else.
+                if (z90_inline_first_band_off == -2) { z90_inline_first_band_off = -1; }
+            }
+        } else if (z90_aborted == 0) {
+            z90_aborted = 1;
+            z90_stopped_stage = @"before-phase2";
+        }
+
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // PHASE 2b — certify the PUBLISHED scanner block itself
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // Phase 2 walked the buffer with INLINE code. The block the other five vectors are
+        // told to call is z90_scan, and until this phase existed nothing ever ran it over data
+        // with known content: phase 3 only ran it over buffers whose expected answer was zero
+        // band hits, and nothing checked how many windows it had examined. Give z90_scan an
+        // 8-byte stride, or a bound of `z90_so < z90_n`, and the old gate still reported
+        // Z_SCANNER_CERTIFIED — while every sibling calling the published block silently lost
+        // exactly the misaligned pointers the 4-byte stride was introduced to catch. RECALL of
+        // the published artifact was never demonstrated.
+        //
+        // This phase compares two INDEPENDENT implementations of the same walk, elementwise.
+        // They can disagree, and a disagreement is a gate failure.
+        //
+        // EXPECTED OUTCOME: identical window count (255), identical per-class buckets
+        // (231/12/4/2/6), identical first-band offset (80), and the value z90_scan_first_band
+        // reports reproduced by a fresh memcpy at the offset it named, classifying the same.
+        if (z90_aborted == 0 && z90_phase2_done && !isr_stopped()) {
+            z90_scan(z90_cells, (size_t)z90_CELL_BUF, z90_pub_cell_counts);
+            z90_pubscan_windows = (int)z90_pub_cell_counts[z90_SCAN_SLOTS - 1];
+            z90_pubscan_mismatch_slots = 0;
+            for (int z90_s = 0; z90_s <= 4; z90_s++) {
+                if (z90_pub_cell_counts[z90_s] != z90_cell_class[z90_s]) {
+                    z90_pubscan_mismatch_slots++;
+                    z90_fail([NSString stringWithFormat:
+                        @"JB90-Z: *** PUBLISHED SCAN DISAGREES class=%d inline=%u published=%u",
+                        z90_s, z90_cell_class[z90_s], z90_pub_cell_counts[z90_s]]);
+                }
+            }
+            z90_pubscan_first_band_val = 0ULL;      // in/out reset before the call
+            z90_pubscan_first_band_class = 0;
+            z90_pubscan_first_band_off = z90_scan_first_band(z90_cells, (size_t)z90_CELL_BUF,
+                                                             &z90_pubscan_first_band_val,
+                                                             &z90_pubscan_first_band_class);
+            if (z90_pubscan_first_band_off >= 0 &&
+                z90_pubscan_first_band_off + 8 <= (long)z90_CELL_BUF) {
+                memcpy(&z90_pubscan_first_band_reread,
+                       z90_cells + (size_t)z90_pubscan_first_band_off, 8);
+                z90_pubscan_first_band_value_ok =
+                    (z90_pubscan_first_band_reread == z90_pubscan_first_band_val &&
+                     z90_classify(z90_pubscan_first_band_reread) == z90_pubscan_first_band_class &&
+                     (z90_pubscan_first_band_class == 1 || z90_pubscan_first_band_class == 2));
+            }
+            z90_phase2b_done = YES;
+        } else if (z90_aborted == 0 && z90_phase2_done) {
+            z90_aborted = 1;
+            z90_stopped_stage = @"before-phase2b";
+        }
+
+        // Window-count reconciliation. The two numbers are produced INDEPENDENTLY: one is
+        // incremented by the loop that actually ran, the other is arithmetic on the declared
+        // buffer size. They disagree if the loop bounds are wrong or if the loop broke early,
+        // and that disagreement is exactly what must not be silently absorbed.
+        //
+        // The bucket SUM is deliberately NOT presented as a cross-check. It is incremented on
+        // exactly the same iterations as the window counter, and its only escape hatch
+        // (an out-of-range class) is unreachable for this classifier, so "bucket_sum ==
+        // windows" is an identity that cannot say NO — the same structural defect as the
+        // earlier "sum == total ... match=YES" this project shipped once already. It is
+        // printed labelled as an identity and kept only as a guard. The FALSIFIABLE check that
+        // replaces it is plant_band_hits (counted by the scan) against the expectation derived
+        // from the static case table (2 x positives): two genuinely different sources.
+        //
+        // The PLANT/STRADDLE/CLEAN split is a partition by construction — an
+        // if/else-if/else over every window — so it is also not printed as a "match" line.
+        z90_cell_windows_arith = (((long)z90_CELL_BUF - 8L) / 4L) + 1L;
+        z90_cell_bucket_sum = (int)(z90_cell_class[0] + z90_cell_class[1] + z90_cell_class[2] +
+                                    z90_cell_class[3] + z90_cell_class[4]);
+        BOOL z90_recon_windows_match = (z90_phase2_done &&
+                                        (long)z90_cell_windows_loop == z90_cell_windows_arith);
+        BOOL z90_plant_band_match    = (z90_phase2_done &&
+                                        z90_plant_band_hits == z90_expected_plant_band);
+        BOOL z90_straddle_geom_match = (z90_phase2_done &&
+                                        z90_straddle_windows == z90_STRADDLE_WIN_EXP);
+        BOOL z90_straddle_band_as_predicted =
+                                       (z90_phase2_done &&
+                                        z90_stride_control_hits == z90_STRADDLE_BAND_PREDICTED);
+        BOOL z90_pubscan_match       = (z90_phase2b_done &&
+                                        z90_pubscan_mismatch_slots == 0 &&
+                                        (long)z90_pubscan_windows == z90_cell_windows_arith &&
+                                        z90_pubscan_first_band_off == z90_inline_first_band_off &&
+                                        z90_pubscan_first_band_off == z90_FIRST_BAND_OFF_EXP &&
+                                        z90_pubscan_first_band_val == z90_FIRST_BAND_VAL_EXP &&
+                                        z90_pubscan_first_band_class == z90_FIRST_BAND_CLS_EXP &&
+                                        z90_pubscan_first_band_value_ok);
+
+        z90_hot([NSString stringWithFormat:
+            @"JB90-Z: P2 plants=%d exact=%d (aligned %d/%d, misaligned %d/%d) pos_missed=%d neg_banded=%d | clean=%d clean_band=%d(want 0) | straddle=%d straddle_band=%d(gated>=1) evaluated=%@",
+            z90_plant_windows, z90_plant_exact_ok,
+            z90_plant_aligned_exact, z90_plant_aligned_windows,
+            z90_plant_misaligned_exact, z90_plant_misaligned_windows,
+            z90_plant_pos_missed, z90_plant_neg_banded,
+            z90_clean_windows, z90_clean_band_hits,
+            z90_straddle_windows, z90_stride_control_hits,
+            z90_phase2_done ? @"YES" : @"NO"]);
+        z90_hot([NSString stringWithFormat:
+            @"JB90-Z: P2 classes none=%u text=%u data=%u allones=%u signext=%u out_of_range=%d (bucket_sum=%d vs windows=%d is a partition IDENTITY, not a test)",
+            z90_cell_class[0], z90_cell_class[1], z90_cell_class[2],
+            z90_cell_class[3], z90_cell_class[4], z90_p2_out_of_range,
+            z90_cell_bucket_sum, z90_cell_windows_loop]);
+        z90_hot([NSString stringWithFormat:
+            @"JB90-Z: P2 CROSS-CHECK windows_loop=%d vs windows_from_size=%ld match=%@ | plant_band_hits=%d vs table_expectation=%d match=%@ | first_band_off=%ld (expected %ld)",
+            z90_cell_windows_loop, z90_cell_windows_arith, z90_recon_windows_match ? @"YES" : @"NO",
+            z90_plant_band_hits, z90_expected_plant_band, z90_plant_band_match ? @"YES" : @"NO",
+            z90_inline_first_band_off, z90_FIRST_BAND_OFF_EXP]);
+        z90_hot([NSString stringWithFormat:
+            @"JB90-Z: P2 straddle geometry windows=%d/%d match=%@ band_hits=%d predicted=%d as_predicted=%@ (band_hits GATED only as >=1; the exact count is evidence, not a gate)",
+            z90_straddle_windows, z90_STRADDLE_WIN_EXP, z90_straddle_geom_match ? @"YES" : @"NO",
+            z90_stride_control_hits, z90_STRADDLE_BAND_PREDICTED,
+            z90_straddle_band_as_predicted ? @"YES" : @"NO"]);
+        z90_hot([NSString stringWithFormat:
+            @"JB90-Z: P2b PUBLISHED-BLOCK CHECK windows=%d/%ld mismatched_class_slots=%d first_band off=%ld val=0x%016llX class=%d reread_ok=%@ agree=%@ evaluated=%@",
+            z90_pubscan_windows, z90_cell_windows_arith, z90_pubscan_mismatch_slots,
+            z90_pubscan_first_band_off, (unsigned long long)z90_pubscan_first_band_val,
+            z90_pubscan_first_band_class,
+            z90_pubscan_first_band_value_ok ? @"YES" : @"NO",
+            z90_pubscan_match ? @"YES" : @"NO",
+            z90_phase2b_done ? @"YES" : @"NO"]);
+
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // PHASE 3 — false-positive floor, and one honest recall test on mixed data
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // Phases 1, 2 and 2b ask "does it fire when it should". Phase 3 asks the question that
+        // protects the other vectors' silences from being inverted into noise: "does it stay
+        // quiet on data that is merely DATA?" — and then one further question that the old
+        // revision never asked.
+        //
+        // Region A (noise): 4096 bytes from a splitmix64 mixer with a FIXED seed.
+        //   Deterministic, so this test gives the same answer on every device and every run;
+        //   if it ever fires, the exact window is logged so a human can tell a classifier bug
+        //   from a genuine coincidence at a glance. (Chance of an accidental band hit across
+        //   1023 windows is roughly 6e-5, so a hit here should be read as a bug first.)
+        // Region B (ASCII): 256 bytes of printable ASCII, every byte in 0x20..0x7E. With no
+        //   byte having its top bit set a band hit is ARITHMETICALLY IMPOSSIBLE. Stated
+        //   plainly: this region cannot discriminate a working classifier from a broken one.
+        //   It is a bounds / read-path check — it detects a scanner reading bytes it was not
+        //   given — and it is labelled as such rather than counted as evidence that the
+        //   instrument "stayed quiet on realistic text".
+        // Region C (ASCII + ONE planted pointer): region B with 0xFFFFFFF007004000 written at
+        //   offset 100 — 4-aligned so the stride visits it, 8-MISALIGNED so an 8-stride walk
+        //   would lose it. This region CAN return either outcome, which is what makes it a
+        //   test: it is a recall test on mixed text/pointer data, the shape the other vectors'
+        //   buffers actually have. Required: EXACTLY ONE band hit, at EXACTLY offset 100, with
+        //   EXACTLY the planted value and class 1. (No straddle artifact is possible here:
+        //   every other byte is < 0x80.)
+        //
+        // All three regions go through the PUBLISHED z90_scan block, and their window counts
+        // are gated against arithmetic on the declared sizes — because z90_scan returns with
+        // every slot zero when it refuses a buffer, so "0 band hits" from a scan that never
+        // ran would otherwise have sailed through the gate as a clean result.
+        //
+        // EXPECTED OUTCOME: A 1023 windows / 0 band; B 63 windows / 0 band; C 63 windows /
+        // exactly 1 band at offset 100.
+        unsigned char z90_noise[z90_NOISE_BYTES];
+        unsigned char z90_ascii[z90_ASCII_BYTES];
+        unsigned char z90_asciip[z90_ASCII_BYTES];
+        unsigned int  z90_noise_counts[z90_SCAN_SLOTS];
+        unsigned int  z90_ascii_counts[z90_SCAN_SLOTS];
+        unsigned int  z90_asciip_counts[z90_SCAN_SLOTS];
+        unsigned int  z90_api_counts[z90_SCAN_SLOTS];
+        memset(z90_noise_counts, 0, sizeof(z90_noise_counts));
+        memset(z90_ascii_counts, 0, sizeof(z90_ascii_counts));
+        memset(z90_asciip_counts, 0, sizeof(z90_asciip_counts));
+        memset(z90_api_counts, 0, sizeof(z90_api_counts));
+        memset(z90_noise, 0, sizeof(z90_noise));
+        memset(z90_ascii, 0, sizeof(z90_ascii));
+        memset(z90_asciip, 0, sizeof(z90_asciip));
+        z90_noise_windows_arith = (((long)z90_NOISE_BYTES - 8L) / 4L) + 1L;   // 1023
+        z90_ascii_windows_arith = (((long)z90_ASCII_BYTES - 8L) / 4L) + 1L;   // 63
+
+        if (z90_aborted == 0 && !isr_stopped()) {
+            uint64_t z90_rng = 0x4A42393000000000ULL;   // "JB90" seed, fixed on purpose
+            for (int z90_i = 0; z90_i < (z90_NOISE_BYTES / 8); z90_i++) {
+                z90_rng += 0x9E3779B97F4A7C15ULL;
+                uint64_t z90_z = z90_rng;
+                z90_z = (z90_z ^ (z90_z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+                z90_z = (z90_z ^ (z90_z >> 27)) * 0x94D049BB133111EBULL;
+                z90_z = z90_z ^ (z90_z >> 31);
+                memcpy(z90_noise + (z90_i * 8), &z90_z, 8);
+            }
+            for (int z90_i = 0; z90_i < z90_ASCII_BYTES; z90_i++) {
+                z90_ascii[z90_i] = (unsigned char)(0x20 + ((z90_i * 7 + 3) % 95));
+            }
+            memcpy(z90_asciip, z90_ascii, (size_t)z90_ASCII_BYTES);
+            memcpy(z90_asciip + z90_ASCII_PLANT_OFF, &z90_ASCII_PLANT_VAL, 8);
+
+            z90_scan(z90_noise,  (size_t)z90_NOISE_BYTES, z90_noise_counts);
+            z90_scan(z90_ascii,  (size_t)z90_ASCII_BYTES, z90_ascii_counts);
+            z90_scan(z90_asciip, (size_t)z90_ASCII_BYTES, z90_asciip_counts);
+
+            z90_noise_windows   = (int)z90_noise_counts[z90_SCAN_SLOTS - 1];
+            z90_noise_band_hits = (int)(z90_noise_counts[1] + z90_noise_counts[2]);
+            z90_noise_bucket_sum = (int)(z90_noise_counts[0] + z90_noise_counts[1] +
+                                         z90_noise_counts[2] + z90_noise_counts[3] +
+                                         z90_noise_counts[4]);
+            z90_ascii_windows   = (int)z90_ascii_counts[z90_SCAN_SLOTS - 1];
+            z90_ascii_band_hits = (int)(z90_ascii_counts[1] + z90_ascii_counts[2]);
+            z90_ascii_bucket_sum = (int)(z90_ascii_counts[0] + z90_ascii_counts[1] +
+                                         z90_ascii_counts[2] + z90_ascii_counts[3] +
+                                         z90_ascii_counts[4]);
+            z90_asciip_windows   = (int)z90_asciip_counts[z90_SCAN_SLOTS - 1];
+            z90_asciip_band_hits = (int)(z90_asciip_counts[1] + z90_asciip_counts[2]);
+            z90_asciip_bucket_sum = (int)(z90_asciip_counts[0] + z90_asciip_counts[1] +
+                                          z90_asciip_counts[2] + z90_asciip_counts[3] +
+                                          z90_asciip_counts[4]);
+
+            z90_asciip_first_val = 0ULL;        // in/out reset before the call
+            z90_asciip_first_class = 0;
+            z90_asciip_first_off = z90_scan_first_band(z90_asciip, (size_t)z90_ASCII_BYTES,
+                                                       &z90_asciip_first_val,
+                                                       &z90_asciip_first_class);
+
+            // If either silent region fired, name the offending window so the failure is
+            // diagnosable rather than merely alarming. -2 is printed as NOT-EVALUATED, never
+            // as an offset and never as a negative result.
+            if (z90_noise_band_hits > 0) {
+                uint64_t z90_bv = 0ULL; int z90_bc = 0;
+                long z90_bo = z90_scan_first_band(z90_noise, (size_t)z90_NOISE_BYTES, &z90_bv, &z90_bc);
+                z90_hot([NSString stringWithFormat:
+                    @"JB90-Z: *** NOISE BANDED hits=%d first %@ val=0x%016llX class=%d(%@)",
+                    z90_noise_band_hits,
+                    (z90_bo == -2L) ? @"off=NOT-EVALUATED" : [NSString stringWithFormat:@"off=%ld", z90_bo],
+                    (unsigned long long)z90_bv, z90_bc, z90_class_name(z90_bc)]);
+            }
+            if (z90_ascii_band_hits > 0) {
+                uint64_t z90_bv = 0ULL; int z90_bc = 0;
+                long z90_bo = z90_scan_first_band(z90_ascii, (size_t)z90_ASCII_BYTES, &z90_bv, &z90_bc);
+                z90_hot([NSString stringWithFormat:
+                    @"JB90-Z: *** ASCII BANDED hits=%d first %@ val=0x%016llX class=%d(%@)",
+                    z90_ascii_band_hits,
+                    (z90_bo == -2L) ? @"off=NOT-EVALUATED" : [NSString stringWithFormat:@"off=%ld", z90_bo],
+                    (unsigned long long)z90_bv, z90_bc, z90_class_name(z90_bc)]);
+            }
+            z90_phase3_done = YES;
+        } else if (z90_aborted == 0) {
+            z90_aborted = 1;
+            z90_stopped_stage = @"before-phase3";
+        }
+
+        BOOL z90_noise_windows_match  = (z90_phase3_done &&
+                                         (long)z90_noise_windows == z90_noise_windows_arith);
+        BOOL z90_ascii_windows_match  = (z90_phase3_done &&
+                                         (long)z90_ascii_windows == z90_ascii_windows_arith);
+        BOOL z90_asciip_windows_match = (z90_phase3_done &&
+                                         (long)z90_asciip_windows == z90_ascii_windows_arith);
+        BOOL z90_asciip_recall_ok     = (z90_phase3_done &&
+                                         z90_asciip_band_hits == 1 &&
+                                         z90_asciip_first_off == (long)z90_ASCII_PLANT_OFF &&
+                                         z90_asciip_first_val == z90_ASCII_PLANT_VAL &&
+                                         z90_asciip_first_class == 1);
+
+        z90_hot([NSString stringWithFormat:
+            @"JB90-Z: P3 noise windows=%d/%ld(match=%@) band=%d(want 0) | ascii windows=%d/%ld(match=%@) band=%d(want 0; ARITHMETICALLY IMPOSSIBLE here - a read-path check, NOT evidence the classifier discriminates) | evaluated=%@",
+            z90_noise_windows, z90_noise_windows_arith, z90_noise_windows_match ? @"YES" : @"NO",
+            z90_noise_band_hits,
+            z90_ascii_windows, z90_ascii_windows_arith, z90_ascii_windows_match ? @"YES" : @"NO",
+            z90_ascii_band_hits,
+            z90_phase3_done ? @"YES" : @"NO"]);
+        z90_hot([NSString stringWithFormat:
+            @"JB90-Z: P3 RECALL-ON-MIXED-DATA ascii+1 planted ptr: windows=%d/%ld(match=%@) band=%d(want exactly 1) first_off=%ld(want %d) val=0x%016llX(want 0x%016llX) class=%d(want 1) ok=%@ evaluated=%@",
+            z90_asciip_windows, z90_ascii_windows_arith, z90_asciip_windows_match ? @"YES" : @"NO",
+            z90_asciip_band_hits, z90_asciip_first_off, (int)z90_ASCII_PLANT_OFF,
+            (unsigned long long)z90_asciip_first_val, (unsigned long long)z90_ASCII_PLANT_VAL,
+            z90_asciip_first_class, z90_asciip_recall_ok ? @"YES" : @"NO",
+            z90_phase3_done ? @"YES" : @"NO"]);
+
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // PHASE 3b — contract self-tests of the PUBLISHED blocks
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // z90_scan_first_band is published for the other vectors to reuse, and in the old
+        // revision its only two call sites were inside `if (band_hits > 0)` branches this
+        // vector pre-commits to predicting will never be taken. It was reached ZERO times on
+        // the expected PASS path: the vector that exists to certify instruments shipped an
+        // uncertified one, its correctness asserted by exactly the kind of silence this vector
+        // was written to break.
+        //
+        // Six contracts, each able to fail, each with a pre-poisoned out-parameter so that a
+        // block which forgets to reset its outputs is caught rather than flattered:
+        //   A1 found      — first band in the planted layout is offset 80 / 0x...07004000 / 1
+        //   A2 not found  — the ASCII-only region returns -1 (scanned, NO hit) and resets outs
+        //   A3 refusal    — NULL pointer returns -2 (NOT EVALUATED), never -1
+        //   A4 refusal    — a buffer shorter than one window returns -2
+        //   A5 refusal    — z90_scan(NULL,...) leaves EVERY slot zero, window slot included
+        //   A6 refusal    — z90_scan(short) likewise: windows == 0 means NOT EVALUATED
+        // EXPECTED OUTCOME: 6/6.
+        if (z90_aborted == 0 && z90_phase2_done && z90_phase3_done && !isr_stopped()) {
+            z90_hot(@"JB90-Z: PHASE 3b — published-API contract self-tests (6)");
+            for (int z90_ai = 0; z90_ai < z90_API_NTESTS; z90_ai++) {
+                if (isr_stopped()) { z90_aborted = 1; z90_stopped_stage = @"phase3b"; break; }
+
+                uint64_t z90_av = 0xDEADBEEFDEADBEEFULL;   // poison: the block must reset these
+                int      z90_ac = 99;
+                long     z90_ar = -99L;
+                BOOL     z90_aok = NO;
+                NSString *z90_aname = @"?";
+
+                if (z90_ai == 0) {
+                    z90_aname = @"A1 first_band(cells) == off 80 / 0xFFFFFFF007004000 / class 1";
+                    z90_ar = z90_scan_first_band(z90_cells, (size_t)z90_CELL_BUF, &z90_av, &z90_ac);
+                    z90_aok = (z90_ar == z90_FIRST_BAND_OFF_EXP &&
+                               z90_av == z90_FIRST_BAND_VAL_EXP &&
+                               z90_ac == z90_FIRST_BAND_CLS_EXP);
+                } else if (z90_ai == 1) {
+                    z90_aname = @"A2 first_band(ascii) == -1 (scanned, NO band hit) and outs reset";
+                    z90_ar = z90_scan_first_band(z90_ascii, (size_t)z90_ASCII_BYTES, &z90_av, &z90_ac);
+                    z90_aok = (z90_ar == -1L && z90_av == 0ULL && z90_ac == 0);
+                } else if (z90_ai == 2) {
+                    z90_aname = @"A3 first_band(NULL,64) == -2 NOT-EVALUATED (never -1) and outs reset";
+                    z90_ar = z90_scan_first_band(NULL, (size_t)64, &z90_av, &z90_ac);
+                    z90_aok = (z90_ar == -2L && z90_av == 0ULL && z90_ac == 0);
+                } else if (z90_ai == 3) {
+                    z90_aname = @"A4 first_band(cells,4) == -2 NOT-EVALUATED (buffer < one window)";
+                    z90_ar = z90_scan_first_band(z90_cells, (size_t)4, &z90_av, &z90_ac);
+                    z90_aok = (z90_ar == -2L && z90_av == 0ULL && z90_ac == 0);
+                } else if (z90_ai == 4) {
+                    z90_aname = @"A5 scan(NULL,64) refusal signature: ALL slots zero, windows==0";
+                    for (int z90_si = 0; z90_si < z90_SCAN_SLOTS; z90_si++) { z90_api_counts[z90_si] = 0xFFFFFFFFu; }
+                    z90_scan(NULL, (size_t)64, z90_api_counts);
+                    z90_aok = YES;
+                    for (int z90_si = 0; z90_si < z90_SCAN_SLOTS; z90_si++) {
+                        if (z90_api_counts[z90_si] != 0u) { z90_aok = NO; }
+                    }
+                    z90_ar = (long)z90_api_counts[z90_SCAN_SLOTS - 1];
+                } else {
+                    z90_aname = @"A6 scan(cells,4) refusal signature: ALL slots zero, windows==0";
+                    for (int z90_si = 0; z90_si < z90_SCAN_SLOTS; z90_si++) { z90_api_counts[z90_si] = 0xFFFFFFFFu; }
+                    z90_scan(z90_cells, (size_t)4, z90_api_counts);
+                    z90_aok = YES;
+                    for (int z90_si = 0; z90_si < z90_SCAN_SLOTS; z90_si++) {
+                        if (z90_api_counts[z90_si] != 0u) { z90_aok = NO; }
+                    }
+                    z90_ar = (long)z90_api_counts[z90_SCAN_SLOTS - 1];
+                }
+
+                z90_api_tests_run++;
+                if (z90_aok) { z90_api_tests_ok++; }
+                z90_emit([NSString stringWithFormat:
+                    @"JB90-Z: %@ -> ret/windows=%ld val=0x%016llX class=%d %@",
+                    z90_aname, z90_ar, (unsigned long long)z90_av, z90_ac,
+                    z90_aok ? @"OK" : @"*** FAIL ***"]);
+
+                NSMutableDictionary *z90_arow = [NSMutableDictionary dictionary];
+                z90_arow[@"test"]     = z90_aname;
+                z90_arow[@"ret"]      = @(z90_ar);
+                z90_arow[@"val"]      = [NSString stringWithFormat:@"0x%016llX", (unsigned long long)z90_av];
+                z90_arow[@"class"]    = @(z90_ac);
+                z90_arow[@"ok"]       = z90_aok ? @YES : @NO;
+                [z90_api_rows addObject:z90_arow];
+            }
+            if (z90_aborted == 0) { z90_phase3b_done = YES; }
+        } else if (z90_aborted == 0 && z90_phase2_done && z90_phase3_done) {
+            z90_aborted = 1;
+            z90_stopped_stage = @"before-phase3b";
+        }
+
+        z90_hot([NSString stringWithFormat:
+            @"JB90-Z: P3b published-API contract self-tests ok=%d/%d run=%d evaluated=%@",
+            z90_api_tests_ok, z90_API_NTESTS, z90_api_tests_run,
+            z90_phase3b_done ? @"YES" : @"NO"]);
+
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // PHASE 4 — the corroboration rule has to survive its own test suite
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // Stating a threshold in a comment costs nothing and binds no one. These nine cases
+        // make the rule behave: in particular T2 proves two readings from ONE source are
+        // refused no matter how well they agree, T4 proves a correct-looking but unaligned
+        // delta is refused, and T6 now pins the DISTINCT vacuous code 2 rather than letting a
+        // zero delta share the success code with a real slide. Every case is a value the
+        // adjudicator could get wrong.
+        //
+        // EXPECTED OUTCOME: 9/9. T1 returns 1 (slide candidate), T6 returns 2 (vacuous, NO
+        // slide implied), the other seven return 0 (refused).
+        const uint64_t z90_cbase  = 0xFFFFFFF007004000ULL;
+        const uint64_t z90_cdelta = 0x01C34000ULL;   // 0x4000-aligned by construction
+        const uint64_t z90_corro_base[z90_NCORRO] = {
+            z90_cbase, z90_cbase, z90_cbase, z90_cbase, z90_cbase,
+            z90_cbase, z90_cbase, 0x00000001041A8000ULL, z90_cbase
+        };
+        const uint64_t z90_corro_v1[z90_NCORRO] = {
+            z90_cbase + z90_cdelta, z90_cbase + z90_cdelta, z90_cbase + z90_cdelta,
+            z90_cbase + z90_cdelta + 8ULL, z90_cbase + z90_cdelta, z90_cbase,
+            z90_cbase - 0x4000ULL, z90_cbase + z90_cdelta, z90_cbase + z90_cdelta
+        };
+        const int z90_corro_s1[z90_NCORRO] = { 1,1,1,1,1,1,1,1,1 };
+        const uint64_t z90_corro_v2[z90_NCORRO] = {
+            z90_cbase + z90_cdelta,
+            z90_cbase + z90_cdelta,
+            z90_cbase + z90_cdelta + 0x4000ULL,
+            z90_cbase + z90_cdelta + 8ULL,
+            0x00000001041A8000ULL,
+            z90_cbase,
+            z90_cbase - 0x4000ULL,
+            z90_cbase + z90_cdelta,
+            0xFFFFFE0012345678ULL
+        };
+        const int z90_corro_s2[z90_NCORRO] = { 2,1,2,2,2,2,2,2,2 };
+        const int z90_corro_exp[z90_NCORRO] = { 1,0,0,0,0,2,0,0,0 };
+        const char *z90_corro_name[z90_NCORRO] = {
+            "T1 two sources, same aligned delta  -> 1 slide candidate",
+            "T2 ONE source twice (independence)  -> 0 refused",
+            "T3 deltas differ                    -> 0 refused",
+            "T4 same delta but not 0x4000-aligned-> 0 refused",
+            "T5 second value is userland         -> 0 refused",
+            "T6 delta zero (vacuous, NO slide)   -> 2 vacuous",
+            "T7 value below the candidate base   -> 0 refused",
+            "T8 candidate base not in text band  -> 0 refused",
+            "T9 second value data-band not text  -> 0 refused"
+        };
+
+        if (z90_aborted == 0 && !isr_stopped()) {
+            z90_hot(@"JB90-Z: PHASE 4 — corroboration adjudicator self-tests");
+            for (int z90_i = 0; z90_i < z90_NCORRO; z90_i++) {
+                if (isr_stopped()) { z90_aborted = 1; z90_stopped_stage = @"phase4"; break; }
+                uint64_t z90_d = 0ULL;   // in/out reset before every call
+                int z90_r = z90_corroborates(z90_corro_base[z90_i],
+                                             z90_corro_v1[z90_i], z90_corro_s1[z90_i],
+                                             z90_corro_v2[z90_i], z90_corro_s2[z90_i],
+                                             &z90_d);
+                z90_corro_tests_run++;
+                if (z90_r == z90_corro_exp[z90_i]) { z90_corro_tests_ok++; }
+
+                NSString *z90_tn = [NSString stringWithUTF8String:z90_corro_name[z90_i]];
+                if (z90_tn == nil) { z90_tn = @"<non-utf8>"; }
+                z90_emit([NSString stringWithFormat:
+                    @"JB90-Z: %@ exp=%d got=%d delta=0x%llX %@",
+                    z90_tn, z90_corro_exp[z90_i], z90_r, (unsigned long long)z90_d,
+                    (z90_r == z90_corro_exp[z90_i]) ? @"OK" : @"*** FAIL ***"]);
+
+                NSMutableDictionary *z90_cr = [NSMutableDictionary dictionary];
+                z90_cr[@"test"]     = z90_tn;
+                z90_cr[@"expected"] = @(z90_corro_exp[z90_i]);
+                z90_cr[@"observed"] = @(z90_r);
+                z90_cr[@"delta"]    = [NSString stringWithFormat:@"0x%llX", (unsigned long long)z90_d];
+                z90_cr[@"match"]    = (z90_r == z90_corro_exp[z90_i]) ? @YES : @NO;
+                [z90_corro_rows addObject:z90_cr];
+            }
+            if (z90_aborted == 0) { z90_phase4_done = YES; }
+        } else if (z90_aborted == 0) {
+            z90_aborted = 1;
+            z90_stopped_stage = @"before-phase4";
+        }
+
+        z90_hot([NSString stringWithFormat:
+            @"JB90-Z: P4 corroboration self-tests ok=%d/%d run=%d evaluated=%@",
+            z90_corro_tests_ok, z90_NCORRO, z90_corro_tests_run,
+            z90_phase4_done ? @"YES" : @"NO"]);
+
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // THE GATE
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // z90_scanner_trustworthy = 1 ONLY IF every positive fired, no negative did, the
+        // published blocks agree with the independent inline walk and honour their own
+        // contracts, and every structural cross-check held. Each failed condition is recorded
+        // by NAME so the log says WHICH part of the instrument is broken, not merely that
+        // something is.
+        //
+        // A cut-short run must NOT be able to produce a 1. The phase flags are part of the
+        // conjunction for exactly that reason, and every substantive condition is additionally
+        // guarded by its phase flag so an abort reports "phaseN_not_completed" rather than a
+        // pile of misleading specific failures. A missing measurement is never positive
+        // evidence, and "not evaluated" gets its own verdict value, distinct from both PASS
+        // and FAIL, so nobody reads an abort as a certification.
+        z90_class_out_of_range = z90_p1_out_of_range + z90_p2_out_of_range;
+
+        if (!z90_phase1_done)  { [z90_gate_failures addObject:@"phase1_not_completed"]; }
+        if (!z90_phase2_done)  { [z90_gate_failures addObject:@"phase2_not_completed"]; }
+        if (!z90_phase2b_done) { [z90_gate_failures addObject:@"phase2b_not_completed"]; }
+        if (!z90_phase3_done)  { [z90_gate_failures addObject:@"phase3_not_completed"]; }
+        if (!z90_phase3b_done) { [z90_gate_failures addObject:@"phase3b_not_completed"]; }
+        if (!z90_phase4_done)  { [z90_gate_failures addObject:@"phase4_not_completed"]; }
+
+        if (z90_cases_run != z90_NCASES)                 { [z90_gate_failures addObject:@"not_all_cases_run"]; }
+        if (z90_pos_cases_total == 0)                    { [z90_gate_failures addObject:@"no_positive_cases"]; }
+        if (z90_neg_cases_total == 0)                    { [z90_gate_failures addObject:@"no_negative_cases"]; }
+        if (z90_pos_fired != z90_pos_cases_total)        { [z90_gate_failures addObject:@"positive_did_not_fire"]; }
+        if (z90_pos_exact != z90_pos_cases_total)        { [z90_gate_failures addObject:@"positive_wrong_class_code"]; }
+        if (z90_neg_falsely_banded != 0)                 { [z90_gate_failures addObject:@"negative_falsely_banded"]; }
+        if (z90_neg_exact != z90_neg_cases_total)        { [z90_gate_failures addObject:@"negative_wrong_class_code"]; }
+        if (z90_p1_out_of_range != 0)                    { [z90_gate_failures addObject:@"phase1_classifier_returned_out_of_range_code"]; }
+
+        if (z90_phase2_done) {
+            if (z90_plant_windows != 2 * z90_NCASES)             { [z90_gate_failures addObject:@"plant_window_count_wrong"]; }
+            if (z90_plant_exact_ok != z90_plant_windows)         { [z90_gate_failures addObject:@"plant_window_wrong_class_code"]; }
+            if (z90_plant_aligned_windows != z90_NCASES)         { [z90_gate_failures addObject:@"aligned_plant_window_count_wrong"]; }
+            if (z90_plant_misaligned_windows != z90_NCASES)      { [z90_gate_failures addObject:@"misaligned_plant_window_count_wrong"]; }
+            if (z90_plant_aligned_exact != z90_plant_aligned_windows)       { [z90_gate_failures addObject:@"aligned_plant_wrong_class_code"]; }
+            if (z90_plant_misaligned_exact != z90_plant_misaligned_windows) { [z90_gate_failures addObject:@"misaligned_plant_wrong_class_code"]; }
+            if (z90_plant_pos_missed != 0)                       { [z90_gate_failures addObject:@"scan_missed_planted_positive"]; }
+            if (z90_plant_neg_banded != 0)                       { [z90_gate_failures addObject:@"scan_banded_planted_negative"]; }
+            if (!z90_plant_band_match)                           { [z90_gate_failures addObject:@"plant_band_count_disagrees_with_case_table"]; }
+            if (z90_clean_band_hits != 0)                        { [z90_gate_failures addObject:@"filler_produced_band_hit"]; }
+            if (z90_stride_control_hits < 1)                     { [z90_gate_failures addObject:@"stride_positive_control_silent"]; }
+            if (!z90_straddle_geom_match)                        { [z90_gate_failures addObject:@"straddle_window_geometry_wrong"]; }
+            if (!z90_recon_windows_match)                        { [z90_gate_failures addObject:@"window_count_reconciliation_failed"]; }
+            if (z90_inline_first_band_off != z90_FIRST_BAND_OFF_EXP) { [z90_gate_failures addObject:@"inline_first_band_offset_wrong"]; }
+            if (z90_p2_out_of_range != 0)                        { [z90_gate_failures addObject:@"phase2_classifier_returned_out_of_range_code"]; }
+            if ((long)z90_cell_bucket_sum != (long)z90_cell_windows_loop) { [z90_gate_failures addObject:@"class_bucket_partition_identity_broken"]; }
+        }
+
+        if (z90_phase2b_done) {
+            if (z90_pubscan_mismatch_slots != 0)                 { [z90_gate_failures addObject:@"published_scan_block_disagrees_with_inline_walk"]; }
+            if ((long)z90_pubscan_windows != z90_cell_windows_arith) { [z90_gate_failures addObject:@"published_scan_block_window_count_wrong"]; }
+            if (z90_pubscan_first_band_off != z90_inline_first_band_off) { [z90_gate_failures addObject:@"published_first_band_offset_disagrees_with_inline"]; }
+            if (z90_pubscan_first_band_off < 0)                  { [z90_gate_failures addObject:@"published_first_band_not_found"]; }
+            if (!z90_pubscan_first_band_value_ok)                { [z90_gate_failures addObject:@"published_first_band_value_wrong"]; }
+            if (!z90_pubscan_match)                              { [z90_gate_failures addObject:@"published_scan_block_cross_check_failed"]; }
+        }
+
+        if (z90_phase3_done) {
+            if (z90_noise_band_hits != 0)                        { [z90_gate_failures addObject:@"pseudorandom_noise_banded"]; }
+            if (z90_ascii_band_hits != 0)                        { [z90_gate_failures addObject:@"ascii_banded"]; }
+            if (!z90_noise_windows_match)                        { [z90_gate_failures addObject:@"noise_scan_examined_wrong_window_count"]; }
+            if (!z90_ascii_windows_match)                        { [z90_gate_failures addObject:@"ascii_scan_examined_wrong_window_count"]; }
+            if (!z90_asciip_windows_match)                       { [z90_gate_failures addObject:@"ascii_planted_scan_examined_wrong_window_count"]; }
+            if (!z90_asciip_recall_ok)                           { [z90_gate_failures addObject:@"mixed_data_recall_test_failed"]; }
+            if (z90_noise_bucket_sum != z90_noise_windows)       { [z90_gate_failures addObject:@"noise_class_bucket_partition_identity_broken"]; }
+            if (z90_ascii_bucket_sum != z90_ascii_windows)       { [z90_gate_failures addObject:@"ascii_class_bucket_partition_identity_broken"]; }
+            if (z90_asciip_bucket_sum != z90_asciip_windows)     { [z90_gate_failures addObject:@"ascii_planted_class_bucket_partition_identity_broken"]; }
+        }
+
+        if (z90_phase3b_done && z90_api_tests_ok != z90_API_NTESTS) { [z90_gate_failures addObject:@"published_api_contract_selftest_failed"]; }
+        if (z90_phase4_done && z90_corro_tests_ok != z90_NCORRO)    { [z90_gate_failures addObject:@"corroboration_selftest_failed"]; }
+
+        // Preconditions the exported constants must satisfy for the code that consumes them.
+        // Both are structural: they fail only if someone edits a constant without editing the
+        // mechanism that depends on it, which is precisely the drift these two guard against.
+        if (z90_MIN_SOURCES != 2) { [z90_gate_failures addObject:@"min_sources_constant_not_implemented_by_adjudicator"]; }
+        if (z90_SLIDE_ALIGN == 0ULL ||
+            (z90_SLIDE_ALIGN & (z90_SLIDE_ALIGN - 1ULL)) != 0ULL) {
+            [z90_gate_failures addObject:@"slide_align_not_power_of_two"];
+        }
+        if (z90_class_out_of_range != 0) { [z90_gate_failures addObject:@"classifier_returned_out_of_range_code"]; }
+
+        z90_scanner_trustworthy = ([z90_gate_failures count] == 0) ? 1 : 0;
+
+        // VERDICT. Four values, and the two "not evaluated" ones are deliberately distinct
+        // from both substantive outcomes so an abort can never be mistaken for a pass OR for
+        // a demonstrated defect.
+        //   Z_SCANNER_CERTIFIED      — everything fired as predicted; other vectors' negatives
+        //                              may be read as negatives, SUBJECT to the admissibility
+        //                              condition (the sibling must have examined bytes).
+        //   Z_UNTRUSTWORTHY_SCANNER  — the instrument demonstrably misclassifies. Outranks
+        //                              every substantive verdict in every other vector.
+        //   Z_PARTIAL_NOT_EVALUATED  — the run was cut short mid-certification. NOT a pass and
+        //                              NOT a demonstrated defect; treated as non-certified for
+        //                              precedence, because an uncertified instrument and a
+        //                              broken one license exactly the same conclusions: none.
+        //   Z_NOT_EVALUATED          — stopped before a single case ran.
+        if (z90_aborted != 0 && z90_cases_run == 0) {
+            z90_verdict = @"Z_NOT_EVALUATED";
+        } else if (z90_aborted != 0) {
+            z90_verdict = @"Z_PARTIAL_NOT_EVALUATED";
+        } else if (z90_scanner_trustworthy == 1) {
+            z90_verdict = @"Z_SCANNER_CERTIFIED";
+        } else {
+            z90_verdict = @"Z_UNTRUSTWORTHY_SCANNER";
+        }
+        if (z90_scanner_trustworthy == 1) {
+            z90_void_notice = @"Classifier and stride-4 walk certified on planted data. A sibling's "
+                               "'found nothing' is admissible as a negative ONLY IF that sibling "
+                               "publishes a non-zero bytes-examined count; otherwise it is "
+                               "NOT_EVALUATED, not negative.";
+        } else if (z90_aborted != 0) {
+            z90_void_notice = @"Scanner NOT certified (run cut short). Every 'found nothing' in this "
+                               "run is VOID: it was never shown the instrument could see.";
+        } else {
+            z90_void_notice = @"Scanner DEMONSTRABLY BROKEN. Every 'found nothing' in this run is "
+                               "VOID and must be reported as void.";
+        }
+
+        // ---- results[] ---------------------------------------------------------------------
+        // Phase-scoped counters are published through z90_num(), which substitutes
+        // z90_NOT_EVAL (-1) when the phase did not run. 0 therefore always means
+        // "measured, and clean", and never "never measured" — a distinction the previous
+        // revision collapsed, so that a skipped phase published vecZ_clean_band_hits = 0 and
+        // vecZ_noise_band_hits = 0 as affirmative evidence of a healthy instrument.
+        results[@"vecZ_verdict"]                   = z90_verdict;
+        results[@"vecZ_scanner_trustworthy"]       = @(z90_scanner_trustworthy);
+        results[@"vecZ_aborted"]                   = @(z90_aborted);
+        results[@"vecZ_stopped_stage"]             = z90_stopped_stage;
+        results[@"vecZ_phase1_done"]               = z90_phase1_done ? @YES : @NO;
+        results[@"vecZ_phase2_done"]               = z90_phase2_done ? @YES : @NO;
+        results[@"vecZ_phase2b_done"]              = z90_phase2b_done ? @YES : @NO;
+        results[@"vecZ_phase3_done"]               = z90_phase3_done ? @YES : @NO;
+        results[@"vecZ_phase3b_done"]              = z90_phase3b_done ? @YES : @NO;
+        results[@"vecZ_phase4_done"]               = z90_phase4_done ? @YES : @NO;
+        results[@"vecZ_unevaluated_sentinel"]      = @(z90_NOT_EVAL);
+        results[@"vecZ_unevaluated_sentinel_note"] =
+            @"-1 in any vecZ_ counter means the measurement did not run. It must never be read as "
+             "a clean result. 0 means measured and clean.";
+
+        results[@"vecZ_cases_total"]               = @(z90_NCASES);
+        results[@"vecZ_cases_run"]                 = @(z90_cases_run);
+        results[@"vecZ_cases_exact_ok"]            = z90_num(z90_phase1_done, z90_cases_exact_ok);
+        results[@"vecZ_pos_cases_total"]           = z90_num(z90_phase1_done, z90_pos_cases_total);
+        results[@"vecZ_pos_fired"]                 = z90_num(z90_phase1_done, z90_pos_fired);
+        results[@"vecZ_pos_exact"]                 = z90_num(z90_phase1_done, z90_pos_exact);
+        results[@"vecZ_neg_cases_total"]           = z90_num(z90_phase1_done, z90_neg_cases_total);
+        results[@"vecZ_neg_falsely_banded"]        = z90_num(z90_phase1_done, z90_neg_falsely_banded);
+        results[@"vecZ_neg_exact"]                 = z90_num(z90_phase1_done, z90_neg_exact);
+        results[@"vecZ_p1_out_of_range"]           = z90_num(z90_phase1_done, z90_p1_out_of_range);
+
+        results[@"vecZ_plant_windows"]             = z90_num(z90_phase2_done, z90_plant_windows);
+        results[@"vecZ_plant_exact_ok"]            = z90_num(z90_phase2_done, z90_plant_exact_ok);
+        results[@"vecZ_plant_aligned_windows"]     = z90_num(z90_phase2_done, z90_plant_aligned_windows);
+        results[@"vecZ_plant_aligned_exact"]       = z90_num(z90_phase2_done, z90_plant_aligned_exact);
+        results[@"vecZ_plant_misaligned_windows"]  = z90_num(z90_phase2_done, z90_plant_misaligned_windows);
+        results[@"vecZ_plant_misaligned_exact"]    = z90_num(z90_phase2_done, z90_plant_misaligned_exact);
+        results[@"vecZ_plant_band_hits"]           = z90_num(z90_phase2_done, z90_plant_band_hits);
+        results[@"vecZ_plant_band_expected_from_table"] = @(z90_expected_plant_band);
+        results[@"vecZ_plant_band_match"]          = z90_plant_band_match ? @YES : @NO;
+        results[@"vecZ_scan_missed_positives"]     = z90_num(z90_phase2_done, z90_plant_pos_missed);
+        results[@"vecZ_scan_banded_negatives"]     = z90_num(z90_phase2_done, z90_plant_neg_banded);
+        results[@"vecZ_clean_windows"]             = z90_num(z90_phase2_done, z90_clean_windows);
+        results[@"vecZ_clean_band_hits"]           = z90_num(z90_phase2_done, z90_clean_band_hits);
+        results[@"vecZ_straddle_windows"]          = z90_num(z90_phase2_done, z90_straddle_windows);
+        results[@"vecZ_straddle_windows_expected"] = @(z90_STRADDLE_WIN_EXP);
+        results[@"vecZ_straddle_geometry_match"]   = z90_straddle_geom_match ? @YES : @NO;
+        results[@"vecZ_stride_control_hits"]       = z90_num(z90_phase2_done, z90_stride_control_hits);
+        results[@"vecZ_stride_control_predicted"]  = @(z90_STRADDLE_BAND_PREDICTED);
+        results[@"vecZ_stride_control_as_predicted"] = z90_straddle_band_as_predicted ? @YES : @NO;
+        results[@"vecZ_straddle_examples"]         = z90_straddle_rows;
+        results[@"vecZ_cell_windows_loop"]         = z90_num(z90_phase2_done, z90_cell_windows_loop);
+        results[@"vecZ_cell_windows_from_size"]    = @(z90_cell_windows_arith);
+        results[@"vecZ_cell_bucket_sum_identity"]  = z90_num(z90_phase2_done, z90_cell_bucket_sum);
+        results[@"vecZ_recon_windows_match"]       = z90_recon_windows_match ? @YES : @NO;
+        results[@"vecZ_inline_first_band_off"]     = @(z90_inline_first_band_off);
+        results[@"vecZ_first_band_off_expected"]   = @(z90_FIRST_BAND_OFF_EXP);
+        results[@"vecZ_p2_out_of_range"]           = z90_num(z90_phase2_done, z90_p2_out_of_range);
+        results[@"vecZ_class_out_of_range_total"]  = @(z90_class_out_of_range);
+
+        results[@"vecZ_pubscan_windows"]           = z90_num(z90_phase2b_done, z90_pubscan_windows);
+        results[@"vecZ_pubscan_mismatch_slots"]    = @(z90_pubscan_mismatch_slots);
+        results[@"vecZ_pubscan_first_band_off"]    = @(z90_pubscan_first_band_off);
+        results[@"vecZ_pubscan_first_band_value"]  = [NSString stringWithFormat:@"0x%016llX", (unsigned long long)z90_pubscan_first_band_val];
+        results[@"vecZ_pubscan_first_band_class"]  = @(z90_pubscan_first_band_class);
+        results[@"vecZ_pubscan_first_band_value_ok"] = z90_pubscan_first_band_value_ok ? @YES : @NO;
+        results[@"vecZ_pubscan_match"]             = z90_pubscan_match ? @YES : @NO;
+
+        results[@"vecZ_noise_windows"]             = z90_num(z90_phase3_done, z90_noise_windows);
+        results[@"vecZ_noise_windows_from_size"]   = @(z90_noise_windows_arith);
+        results[@"vecZ_noise_windows_match"]       = z90_noise_windows_match ? @YES : @NO;
+        results[@"vecZ_noise_band_hits"]           = z90_num(z90_phase3_done, z90_noise_band_hits);
+        results[@"vecZ_ascii_windows"]             = z90_num(z90_phase3_done, z90_ascii_windows);
+        results[@"vecZ_ascii_windows_from_size"]   = @(z90_ascii_windows_arith);
+        results[@"vecZ_ascii_windows_match"]       = z90_ascii_windows_match ? @YES : @NO;
+        results[@"vecZ_ascii_band_hits"]           = z90_num(z90_phase3_done, z90_ascii_band_hits);
+        results[@"vecZ_ascii_region_note"]         =
+            @"The ASCII-only region cannot produce a band hit arithmetically (no byte has its top "
+             "bit set). Its zero is a read-path/bounds check, NOT evidence that the classifier "
+             "discriminates on realistic text.";
+        results[@"vecZ_asciip_windows"]            = z90_num(z90_phase3_done, z90_asciip_windows);
+        results[@"vecZ_asciip_band_hits"]          = z90_num(z90_phase3_done, z90_asciip_band_hits);
+        results[@"vecZ_asciip_first_off"]          = @(z90_asciip_first_off);
+        results[@"vecZ_asciip_first_off_expected"] = @((long)z90_ASCII_PLANT_OFF);
+        results[@"vecZ_asciip_first_value"]        = [NSString stringWithFormat:@"0x%016llX", (unsigned long long)z90_asciip_first_val];
+        results[@"vecZ_asciip_first_class"]        = @(z90_asciip_first_class);
+        results[@"vecZ_asciip_recall_ok"]          = z90_asciip_recall_ok ? @YES : @NO;
+        results[@"vecZ_asciip_region_note"]        =
+            @"ASCII with ONE kernel text pointer planted at a 4-aligned, 8-MISALIGNED offset. This "
+             "region can return either outcome, so it is a real recall test on mixed data.";
+
+        results[@"vecZ_api_tests_total"]           = @(z90_API_NTESTS);
+        results[@"vecZ_api_tests_run"]             = @(z90_api_tests_run);
+        results[@"vecZ_api_tests_ok"]              = z90_num(z90_phase3b_done, z90_api_tests_ok);
+        results[@"vecZ_api_rows"]                  = z90_api_rows;
+
+        results[@"vecZ_corro_tests_total"]         = @(z90_NCORRO);
+        results[@"vecZ_corro_tests_run"]           = @(z90_corro_tests_run);
+        results[@"vecZ_corro_tests_ok"]            = z90_num(z90_phase4_done, z90_corro_tests_ok);
+        results[@"vecZ_corro_rows"]                = z90_corro_rows;
+
+        results[@"vecZ_case_rows"]                 = z90_case_rows;
+        results[@"vecZ_gate_failures"]             = z90_gate_failures;
+        results[@"vecZ_suppressed_lines"]          = @(z90_suppressed);
+        results[@"vecZ_fail_lines_suppressed"]     = @(z90_fail_suppressed);
+
+        results[@"vecZ_corroboration_min_sources"] = @(z90_MIN_SOURCES);
+        results[@"vecZ_corroboration_slide_align"] = [NSString stringWithFormat:@"0x%llX", (unsigned long long)z90_SLIDE_ALIGN];
+        results[@"vecZ_corroboration_rule"]        =
+            @"A single text-band value is NOT a slide. Required: two text-band values from two "
+             "INDEPENDENT sources implying the SAME 0x4000-aligned delta against the SAME candidate base.";
+        results[@"vecZ_corroboration_return_codes"] =
+            @"0=refused 1=corroborated(non-zero 0x4000-aligned delta) 2=vacuous(delta 0 = NO slide "
+             "implied); only 1 is a slide candidate.";
+        results[@"vecZ_classifier_codes"]          =
+            @"0=none 1=kernel-text-band(bits63..36 set) 2=kernel-data-band(0xFFFFFE..) "
+             "3=all-ones-noise 4=sign-extension-noise; noise classes are subtracted BEFORE the bands";
+        results[@"vecZ_scan_first_band_codes"]     =
+            @">=0 offset of first band hit; -1 scanned, NO band hit; -2 NOT EVALUATED (NULL pointer "
+             "or buffer shorter than one window). -2 must never be reported as a negative result.";
+        results[@"vecZ_scan_refusal_signature"]    =
+            @"z90_scan leaves EVERY slot zero when it refuses a buffer, window slot included. "
+             "windows==0 means NOT EVALUATED, never 'scanned, found nothing'.";
+        results[@"vecZ_known_blind_spot"]          =
+            @"A kernel pointer landing in 0xFFFFFFFF_xxxxxxxx is reported as class 4 (sign-extension "
+             "noise), not as a pointer. Deliberate precision/recall trade; kernel text on T8110 is at "
+             "0xFFFFFFF0_xxxxxxxx.";
+        results[@"vecZ_stride_artifact_note"]      =
+            @"A 4-byte-stride walk manufactures class-1 values from windows straddling a filler half "
+             "and a sign-extended-negative half. A raw band-hit count is therefore NOT evidence of a "
+             "kernel pointer; only the corroboration rule is.";
+        results[@"vecZ_bucket_sum_note"]           =
+            @"Per-class bucket sums equal the window count by construction (an if/else partition with "
+             "an unreachable out-of-range arm). They are guards, NOT cross-checks, and are never "
+             "reported as a check that passed.";
+        results[@"vecZ_certification_scope"]       =
+            @"Certifies the classifier predicate and the stride-4 walk over in-process buffers ONLY. "
+             "It does NOT certify that any other vector obtained bytes to scan.";
+        results[@"vecZ_admissibility_condition"]   =
+            @"A sibling's silence is admissible as a negative only if that sibling also publishes a "
+             "non-zero count of bytes actually examined. A vector that examined 0 bytes is "
+             "NOT_EVALUATED, not negative.";
+        results[@"vecZ_precedence_rank"]           = @(0);
+        results[@"vecZ_precedence_rule"]           =
+            @"Z_UNTRUSTWORTHY_SCANNER outranks every substantive verdict in every other JB90 vector.";
+        results[@"vecZ_voids_other_negatives"]     = (z90_scanner_trustworthy == 1) ? @NO : @YES;
+        results[@"vecZ_void_notice"]               = z90_void_notice;
+
+        // ---- one-line summary + verdict, never capped ---------------------------------------
+        z90_hot([NSString stringWithFormat:
+            @"JB90-Z: SUMMARY pos=%d/%d neg_false=%d/%d plants=%d/%d(al %d/%d, mis %d/%d) plant_band=%d/%d clean_band=%d straddle_band=%d/%d pubscan=%@ noise_band=%d ascii_band=%d mixed_recall=%@ api=%d/%d corro=%d/%d recon=%@ trustworthy=%d",
+            z90_pos_fired, z90_pos_cases_total,
+            z90_neg_falsely_banded, z90_neg_cases_total,
+            z90_plant_exact_ok, z90_plant_windows,
+            z90_plant_aligned_exact, z90_plant_aligned_windows,
+            z90_plant_misaligned_exact, z90_plant_misaligned_windows,
+            z90_plant_band_hits, z90_expected_plant_band,
+            z90_clean_band_hits, z90_stride_control_hits, z90_STRADDLE_BAND_PREDICTED,
+            z90_pubscan_match ? @"AGREE" : @"NO",
+            z90_noise_band_hits, z90_ascii_band_hits,
+            z90_asciip_recall_ok ? @"OK" : @"NO",
+            z90_api_tests_ok, z90_API_NTESTS,
+            z90_corro_tests_ok, z90_NCORRO,
+            z90_recon_windows_match ? @"Y" : @"N",
+            z90_scanner_trustworthy]);
+        if ([z90_gate_failures count] > 0) {
+            z90_hot([NSString stringWithFormat:@"JB90-Z: GATE FAILURES: %@",
+                     [z90_gate_failures componentsJoinedByString:@", "]]);
+        }
+        if (z90_stride_control_hits > 0) {
+            z90_hot([NSString stringWithFormat:
+                @"JB90-Z: NOTE %d band hit(s) came from stride-straddled windows containing NO planted "
+                 "pointer. This is why a bare kptr count is not evidence and why the corroboration rule exists.",
+                z90_stride_control_hits]);
+        }
+        if (z90_fail_suppressed > 0) {
+            z90_hot([NSString stringWithFormat:
+                @"JB90-Z: %d IN-LOOP failure line(s) suppressed by the %d-line failure budget "
+                 "(the counters above are exact and uncapped; the budget exists so a broken classifier "
+                 "cannot watchdog-kill the run before the verdict is written)",
+                z90_fail_suppressed, z90_FAIL_CAP]);
+        }
+        if (z90_suppressed > 0) {
+            z90_hot([NSString stringWithFormat:@"JB90-Z: %d routine detail line(s) suppressed by the %d-line cap",
+                     z90_suppressed, z90_DETAIL_CAP]);
+        }
+        z90_hot([NSString stringWithFormat:@"JB90-Z: %@", z90_void_notice]);
+        z90_hot([NSString stringWithFormat:@"JB90-Z: VERDICT %@ (precedence rank 0 — outranks every other vector)", z90_verdict]);
+
+        isr_append_log(@"JB90-vectors.log",
+                       [NSString stringWithFormat:@"JB90-Z VERDICT %@ trustworthy=%d voids_negatives=%@",
+                        z90_verdict, z90_scanner_trustworthy,
+                        (z90_scanner_trustworthy == 1) ? @"NO" : @"YES"]);
+        isr_checkpoint(@"JB90-Z-checkpoint.json", results);
+        // ═══════════════════════════════════════════════════════════════════
+        // JB90 — VECTOR A: CONNECTION IDENTITY.
+        //        "JB89-C opened 14 connections" — 14 WHAT, exactly?
+        //
+        // WHAT WENT WRONG LAST TIME. JB89-C reported opened=14 and the number was
+        // read downstream as "14 attack surfaces". It is not. JB89-C called
+        // IOObjectGetClass on the io_service_t (the PROVIDER) and never once on
+        // the io_connect_t (the USER CLIENT). The provider class is the thing we
+        // typed into IOServiceMatching; learning it back is a tautology. The user
+        // client class — the object whose externalMethod() dispatch table is the
+        // actual reachable kernel code — was never read. Six successful opens
+        // against AppleM2ScalerCSCDriver types 0..5 are six connections; whether
+        // they are six DIFFERENT user-client classes or one class instantiated
+        // six times is the entire question, and JB89-C's number cannot answer it.
+        //
+        // THE PREMISE IS A HYPOTHESIS UNDER TEST, NOT A FACT (audit-2 A90-09).
+        // io_connect_t and io_object_t are both mach_port_t under the typedefs,
+        // so the CALL is well-formed C. Whether the KERNEL answers is a separate
+        // question: xnu's device.defs gives io_object_t the in-translator
+        // iokit_lookup_object_port(), which matches kobject type IKOT_IOKIT_OBJECT,
+        // while a connection port is IKOT_IOKIT_CONNECT. If that translator is
+        // strict, io_object_get_class returns an error for every connection on
+        // this OS. That is a REAL possible outcome and it gets its own verdict,
+        // discriminated by an in-run POSITIVE CONTROL: the provider-side class
+        // read, which uses the SAME resolved symbol on a handle the kernel
+        // certainly accepts. "The API rejects connect handles" and "the symbol or
+        // the probe is broken" are then distinguishable instead of both landing
+        // in one UC_CLASS_UNREADABLE bucket.
+        //
+        // ───────────────────────────────────────────────────────────────────
+        // EXPECTED OUTCOME, WRITTEN BEFORE THE MEASUREMENT, so that a small
+        // number is read as THE ANSWER and not as a broken loop:
+        //
+        //   We expect roughly 4 DISTINCT user-client classes behind the 14 opens,
+        //   not 14. The most likely shape is
+        //       IOSurfaceRoot          t0     -> IOSurfaceRootUserClient
+        //       IOGPU (AGXAcceleratorG14P)
+        //                              t1     -> some AGX/IOGPU device user client
+        //       AppleM2ScalerCSCDriver t0..t5 -> ONE scaler user client, x6
+        //       IOMobileFramebuffer / AppleCLCD2
+        //                              t0..t5 -> ONE display-controller user client, x6
+        //   i.e. distinct == 4 while opens == 14. THAT DEFLATION IS THE DELIVERABLE.
+        //   A result of distinct == 14 would be the surprise and would mean the
+        //   type argument really does select different classes on this device.
+        //   A result of distinct == 0 with opens > 0 means IOObjectGetClass does
+        //   not answer for connection handles here — INCONCLUSIVE for the class
+        //   census, CONCLUSIVE about the API, and never folded into "4".
+        //
+        // THE QUESTION THE BRIEF ACTUALLY ASKS IS PER-PROVIDER (audit-2 A90-06):
+        // do six opens on AppleM2ScalerCSCDriver types 0..5 give six classes or
+        // one? A single GLOBAL distinct-vs-opened comparison cannot answer that.
+        // With this target table (two providers contributing six types each),
+        // distinct < opened is true unless all fourteen types yield unique
+        // classes, so "DEFLATION_CONFIRMED" would be close to a restatement of
+        // the table rather than a fact about the device; and a device where the
+        // scaler returned six classes while the framebuffer returned one would
+        // ALSO print DEFLATION_CONFIRMED, burying the surprise. So the
+        // per-provider distinct count is computed separately and published as
+        // vecA_type_selects_class. That is the field that answers the brief.
+        //
+        // NEGATIVE-CAPABLE BY CONSTRUCTION. vecA_verdict can come back
+        // NO_CONNECTIONS_OPENED, UC_CLASS_UNREADABLE_API_REJECTS_CONNECT_HANDLES,
+        // UC_CLASS_UNREADABLE_CAUSE_UNKNOWN_CONTROL_ALSO_FAILED,
+        // PARTIAL_UC_CLASS_UNREADABLE, MEASUREMENT_SUSPECT_UC_EQUALS_PROVIDER,
+        // MEASUREMENT_SUSPECT_X3_NOT_EVALUATED, IDENTITY_MISMATCH,
+        // BOOKKEEPING_BROKEN, PARTIAL_STOPPED, STOPPED_BEFORE_START or
+        // DLSYM_FAIL. None of those is a defect report; each is a different
+        // negative and they are NOT interchangeable.
+        //
+        // MISSING MEASUREMENT IS NEVER POSITIVE EVIDENCE. The distinct-class count
+        // is published together with vecA_distinct_state, which is MEASURED only
+        // when every successful open yielded a readable class AND the run was not
+        // cut short. Otherwise it is LOWER_BOUND or NOT_EVALUATED, and the numeric
+        // field is -1 in the NOT_EVALUATED case so that no reader can mistake an
+        // unrun probe for "zero classes".
+        //
+        // AND THE MIRROR-IMAGE ERROR IS ALSO GUARDED (audit-1 A1). The old
+        // trailing `if (isr_stopped()) a90_aborted = YES;` fired for a run that
+        // completed all fourteen opens and only then saw a stop, which demoted a
+        // COMPLETE census to LOWER_BOUND/PARTIAL_STOPPED — a measurement that was
+        // actually taken, thrown away and reported as not taken. The guard now
+        // requires an independent witness that work was left undone
+        // (attempted < planned).
+        //
+        // CROSS-CHECKS THAT CAN ACTUALLY FAIL (hard requirement; a prior vector
+        // shipped a sum-equals-total line built from the same counters as the
+        // total, which could not say NO). NOTE ON NUMBERING: the two audits
+        // numbered their new checks differently (one called the connection-ID
+        // check X4, the other called it X6 and used X4 for the open/close
+        // reconciliation). Both checks are carried; the numbering below is the
+        // merged one and is stated here so no reader has to guess.
+        //   X1  planned opens, computed from the target table, versus opens
+        //       actually attempted, incremented in the loop. These diverge for
+        //       real whenever a provider class fails to match or enumerates zero
+        //       services — exactly what AGXAcceleratorG13X and IOAccelerator did
+        //       in JB89-C. FOUR-VALUED (audit-2 A90-13): AGREE,
+        //       DISAGREE_PROVIDER_ABSENT_OR_LOOKUP_FAILED (a fact about this
+        //       DEVICE), DISAGREE_ABORTED (an artefact of this RUN), and
+        //       NOT_EVALUATED when the loop was never entered — because "0 == 0
+        //       so match=YES" is a check that passes precisely because nothing
+        //       was measured.
+        //   X2  IOConnectGetService(conn) must map back to the io_service_t we
+        //       passed to IOServiceOpen. The two handles come from genuinely
+        //       independent paths — one from the matching iterator, one from the
+        //       kernel's connection->provider link — and are compared by registry
+        //       entry ID, a global 64-bit identity, not by mach port name (port
+        //       names are per-task and may legitimately differ for the same
+        //       object). A mismatch is recordable and is recorded.
+        //   X3  the user-client class read from the CONNECTION must not equal the
+        //       provider class read from the SERVICE. If it did, IOObjectGetClass
+        //       would be answering about the provider and this vector would be
+        //       measuring the tautology JB89-C measured. AUDIT FIX (A2 / A90-16):
+        //       when the provider's own class could not be read, a90_svc_class is
+        //       the sentinel @"<unread>", the comparison can never match, and the
+        //       old code stamped the record @NO — publishing "the connection did
+        //       NOT report the provider's class" from a check that never ran.
+        //       X3 is now tri-state and a run where X3 never evaluated gets its
+        //       own verdict instead of a clean deflation result.
+        //   X4  every connection counted as opened must also appear in the report
+        //       as interrogated AND as closed (audit-2 A90-11). a90_opened is
+        //       incremented immediately after IOServiceOpen; the outcome and
+        //       close_kr fields are written at the END of the loop body, after
+        //       four queries. Any path that opens a connection and then leaves
+        //       the body early makes them disagree, so X4 is the leaked-port
+        //       detector and it CAN say NO. It replaces the old
+        //       BOOKKEEPING_BROKEN branch, which was structurally dead: one class
+        //       name is added per readable open, so distinct <= ucclass_ok <=
+        //       opened always, and the branch above it had already excluded the
+        //       only case where ucclass_ok < opened.
+        //   X5  conformance answers are bracketed by controls (audit-2 A90-01).
+        //       IOKitLib's IOObjectConformsTo is
+        //         boolean_t IOObjectConformsTo(io_object_t o, const io_name_t c)
+        //         { boolean_t conforms; if (kIOReturnSuccess !=
+        //           io_object_conforms_to(o,c,&conforms)) conforms = 0;
+        //           return conforms; }
+        //       — it DISCARDS the kern_return_t and returns 0 on failure, so a
+        //       call the kernel refused is bit-identical to a genuine "does not
+        //       conform". Given that this vector's own premise is that the kernel
+        //       MAY reject connect handles, an uncontrolled run would have
+        //       printed "IOUserClient=NO" fourteen times and published
+        //       conforms_neither=14, i.e. "we measured that none of these are
+        //       IOUserClients" — false and unfalsifiable from the output.
+        //       POSITIVE control: conformsTo(conn,"OSObject") — every
+        //       OSObject-derived IOKit object metaCasts to OSObject, so 0 there
+        //       means the CALL failed. NEGATIVE control: a class name that cannot
+        //       exist, which must answer 0. Answers failing either control are
+        //       recorded "UNRELIABLE" and excluded from the YES/NO tallies.
+        //   X6  the registry entry IDs of the CONNECTIONS must be mutually
+        //       distinct (audit-1 A3 / audit-2 A90-05). The old comment asserted
+        //       "distinct IDs with one class name means one class instantiated
+        //       many times" and the code never compared two IDs — narrative where
+        //       a measurement should be. If the kernel handed back the SAME entry
+        //       ID for all six scaler connections, the old code printed the same
+        //       hex six times, raised no counter, and still reported
+        //       DEFLATION_CONFIRMED: the one outcome that would overturn the
+        //       headline reading was invisible. X6 can say NO and drags the
+        //       verdict to BOOKKEEPING_BROKEN when it does.
+        //
+        // NOT A CROSS-CHECK, DELIBERATELY: "sum of the per-class census counts
+        // equals ucclass_ok" is NOT asserted anywhere below, because both sides
+        // are incremented on adjacent lines from the same event and the line
+        // could not say NO. That is the exact shape of check this project has
+        // already shipped once and it is not repeated here.
+        //
+        // SAFETY. This is exactly what JB89-C already did successfully, plus four
+        // read-only queries on handles we already hold. Every connection is closed
+        // immediately after its identity is read; every io_service_t from the
+        // iterator and every io_service_t handed back by IOConnectGetService is
+        // released. IOServiceClose deallocates the connect port on every path, so
+        // it is never followed by IOObjectRelease (that would be a double
+        // deallocate); IOObjectRelease is used ONLY as the fallback when
+        // IOServiceClose itself failed to resolve. No IOConnectCallMethod, no
+        // mapping, no external method is invoked, so no driver dispatch table is
+        // entered. Risk: none beyond JB89-C.
+        //
+        // PART 2, IN THE SAME VECTOR AND DELIBERATELY SO: a privilege snapshot of
+        // this process. Every sentence of the form "a third-party sandboxed iOS
+        // app can do X" is unfounded until somebody writes down what this process
+        // actually holds. Requesting an entitlement in a plist is not being
+        // granted it, so the entitlements are read back from the kernel's own
+        // copy (csops CS_OPS_ENTITLEMENTS_BLOB) and from SecTask, not from the
+        // bundle. All csops ops used here are READ-ONLY: 0 (CS_OPS_STATUS),
+        // 7 (CS_OPS_ENTITLEMENTS_BLOB), 14 (CS_OPS_TEAMID). The mutating ops
+        // (MARKINVALID=1, MARKHARD=2, MARKKILL=3, MARKRESTRICT=8, SET_STATUS=9,
+        // CLEARINSTALLER=12, CLEARPLATFORM=13, CLEAR_LV=15) are NOT called.
+        // AUDIT FIX (A5 / A90-03): the entitlement sweep now FEEDS the privilege
+        // summary. The previous draft measured entitlements, logged them, and
+        // then summarised the process as UNPRIVILEGED regardless of what it
+        // found — and said UNPRIVILEGED even when SecTask was unavailable and
+        // nothing had been checked at all. The summary now (a) counts only
+        // ESCALATING keys, because application-identifier and get-task-allow are
+        // present on every ordinary development build, and (b) refuses to assert
+        // anything when any of its inputs is missing.
+        // AUDIT FIX (A90-02): xnu's csops_copy_token copies out an ALL-ZERO
+        // eight-byte header and returns 0 when the process has no entitlement
+        // blob at all. That is the kernel affirmatively answering "no
+        // entitlements" — the single most informative result this section can
+        // produce — and the old code filed it as NOT_EVALUATED.
+        //
+        // Every identifier below carries the a90_ prefix, loop counters included,
+        // because all six JB90 vectors are pasted into ONE function scope.
+        // ═══════════════════════════════════════════════════════════════════
+
+        NSMutableArray      *a90_report      = [NSMutableArray array];      // per (service,type) record
+        NSMutableDictionary *a90_uc_map      = [NSMutableDictionary dictionary]; // "Svc/typeN" -> uc class
+        NSMutableSet        *a90_uc_set      = [NSMutableSet set];          // distinct uc class names
+        NSCountedSet        *a90_uc_counts   = [NSCountedSet set];          // uc class -> how many opens
+        NSCountedSet        *a90_connregid_counts = [NSCountedSet set];     // X6 input: conn regid -> opens
+        NSMutableArray      *a90_mismatches  = [NSMutableArray array];      // X2 failures, verbatim
+        NSMutableDictionary *a90_pp_classes  = [NSMutableDictionary dictionary]; // provider -> NSMutableSet of uc classes
+        NSMutableDictionary *a90_pp_reads    = [NSMutableDictionary dictionary]; // provider -> readable-class count
+        NSMutableDictionary *a90_snapshot    = [NSMutableDictionary dictionary];
+
+        int  a90_planned          = 0;   // X1 left side, from the target table
+        int  a90_attempted        = 0;   // X1 right side, from the loop
+        int  a90_opened           = 0;   // IOServiceOpen == KERN_SUCCESS
+        int  a90_open_failed      = 0;
+        int  a90_targets_absent   = 0;   // provider class matched zero services
+        int  a90_targets_lookupfail = 0; // IOServiceMatching/GetMatchingServices failed
+        int  a90_enum_truncated   = 0;   // providers whose enumeration hit a90_max_svcs
+        int  a90_svcclass_ok      = 0;   // IOObjectGetClass(SERVICE) ok -- the X-control
+        int  a90_svcclass_fail    = 0;
+        int  a90_ucclass_ok       = 0;   // IOObjectGetClass(CONNECTION) == KERN_SUCCESS
+        int  a90_ucclass_fail     = 0;
+        int  a90_ucclass_eq_svc   = 0;   // X3 violations
+        int  a90_x3_not_evaluated = 0;   // X3 could not run (provider class unread)
+        int  a90_connsvc_ok       = 0;   // IOConnectGetService returned a non-null handle
+        int  a90_connsvc_fail     = 0;   // IOConnectGetService returned an ERROR
+        int  a90_connsvc_null     = 0;   // it returned KERN_SUCCESS with a NULL handle
+        int  a90_id_by_regid      = 0;   // X2 confirmed on the strong 64-bit identity
+        int  a90_id_by_class_only = 0;   // X2 confirmed only on the class name (weak)
+        int  a90_id_mismatch      = 0;   // X2 said NO
+        int  a90_id_not_evaluated = 0;   // X2 could not be run at all
+        int  a90_conf_answered    = 0;   // conformance calls whose X5 controls BOTH passed
+        int  a90_conf_unreliable  = 0;   // X5 positive control returned 0 -> the call is failing
+        int  a90_conf_negctrl_bad = 0;   // X5 negative control returned nonzero -> answers are garbage
+        int  a90_conf_uc          = 0;   // conforms to IOUserClient      (controlled answers only)
+        int  a90_conf_uc2022      = 0;   // conforms to IOUserClient2022  (controlled answers only)
+        int  a90_conf_neither     = 0;   // controlled answers that were NO to both
+        int  a90_connregid_ok     = 0;
+        int  a90_connregid_fail   = 0;
+        int  a90_connregid_dupes  = 0;   // X6 said NO at the point of insertion
+        int  a90_close_fail       = 0;
+        BOOL a90_aborted          = NO;  // a stop was requested AND LEFT WORK UNDONE
+        BOOL a90_started          = NO;  // the probe loop was entered at all
+
+        NSString *a90_verdict           = @"NOT_RUN";
+        NSString *a90_distinct_state    = @"NOT_EVALUATED";
+        NSString *a90_snapshot_verdict  = @"NOT_RUN";
+        NSString *a90_privilege_summary = @"NOT_EVALUATED";
+
+        // Emitters. log() drives a SwiftUI @State append plus a scrollTo on the
+        // MAIN thread and isr_append_log is an open/write/fsync/close, so routine
+        // bookkeeping is capped. The HUNTED results — every successful open with
+        // its user-client class, every identity verdict, the class census, the
+        // privilege verdicts and the final answer — go through a90_always and are
+        // NEVER capped. JB88 lost 62 of 102 directory entries to a blanket cap.
+        // What is explicitly NOT hunted, and therefore capped (audit A9 / A90-10):
+        // per-key entitlement ABSENCES, and the raw ASCII-run census of the
+        // entitlement blob, which the code's own comment admits mixes keys with
+        // values and which can run to 64 lines of noise next to a SecTask block
+        // that answers the same question authoritatively, key by key.
+        __block int a90_lines = 0;
+        __block int a90_suppressed = 0;
+        const int a90_line_cap = 40;
+        void (^a90_always)(NSString *) = ^(NSString *a90_l) {
+            if (a90_l == nil) { return; }
+            log(a90_l);
+            isr_append_log(@"JB90-A.log", a90_l);
+        };
+        void (^a90_emit)(NSString *) = ^(NSString *a90_l) {
+            if (a90_l == nil) { return; }
+            if (a90_lines < a90_line_cap) {
+                a90_lines++;
+                log(a90_l);
+                isr_append_log(@"JB90-A.log", a90_l);
+            } else {
+                a90_suppressed++;
+            }
+        };
+
+        // Return-code decoder. Values from xnu osfmk/mach/kern_return.h and
+        // iokit/IOKit/IOReturn.h, NOT from the informal table in our notes, which
+        // is wrong in four places (0xE00002BD is NoMemory not NoDevice;
+        // 0xE00002D9 is NotAttached not NotPrivileged; 0x5 is KERN_FAILURE not
+        // INVALID_ARGUMENT; NotPermitted's low bits are 0x2e2, not 0x2c2).
+        // sys_iokit = 0x38<<26 = 0xE0000000, sub_iokit_common = 0.
+        // A switch, not a captured C array (house rule 6).
+        NSString *(^a90_decode)(unsigned int) = ^NSString *(unsigned int a90_kr) {
+            switch (a90_kr) {
+                case 0x00000000u: return @"KERN_SUCCESS";
+                case 0x00000001u: return @"KERN_INVALID_ADDRESS";
+                case 0x00000002u: return @"KERN_PROTECTION_FAILURE";
+                case 0x00000003u: return @"KERN_NO_SPACE";
+                case 0x00000004u: return @"KERN_INVALID_ARGUMENT";
+                case 0x00000005u: return @"KERN_FAILURE";
+                case 0x00000006u: return @"KERN_RESOURCE_SHORTAGE";
+                case 0x00000008u: return @"KERN_NO_ACCESS";
+                case 0x0000000Fu: return @"KERN_INVALID_NAME";
+                case 0x00000010u: return @"KERN_INVALID_TASK";
+                case 0x00000011u: return @"KERN_INVALID_RIGHT";
+                case 0x00000012u: return @"KERN_INVALID_VALUE";
+                case 0x0000002Eu: return @"KERN_NOT_SUPPORTED";
+                case 0x00000035u: return @"KERN_DENIED";
+                case 0xE0000001u: return @"kIOReturnInvalid";
+                case 0xE00002BCu: return @"kIOReturnError";
+                case 0xE00002BDu: return @"kIOReturnNoMemory";
+                case 0xE00002BEu: return @"kIOReturnNoResources";
+                case 0xE00002C0u: return @"kIOReturnNoDevice";
+                case 0xE00002C1u: return @"kIOReturnNotPrivileged";
+                case 0xE00002C2u: return @"kIOReturnBadArgument";
+                case 0xE00002C5u: return @"kIOReturnExclusiveAccess";
+                case 0xE00002C7u: return @"kIOReturnUnsupported";
+                case 0xE00002C9u: return @"kIOReturnInternalError";
+                case 0xE00002D5u: return @"kIOReturnBusy";
+                case 0xE00002D9u: return @"kIOReturnNotAttached";
+                case 0xE00002E2u: return @"kIOReturnNotPermitted";
+                case 0xE00002EBu: return @"kIOReturnAborted";
+                case 0xE00002F0u: return @"kIOReturnNotFound";
+                default: break;
+            }
+            if (((a90_kr >> 26) & 0x3Fu) == 0x38u) {
+                return [NSString stringWithFormat:@"iokit_err(sub=0x%x,code=0x%x)",
+                        (unsigned int)((a90_kr >> 14) & 0xFFFu), (unsigned int)(a90_kr & 0x3FFFu)];
+            }
+            return @"UNKNOWN";
+        };
+
+        a90_always(@"JB90-A: === VECTOR A: connection identity -- are 14 opens 14 surfaces or 4? ===");
+        a90_always(@"JB90-A: method: open, then IOObjectGetClass/IOConnectGetService/IOObjectConformsTo ON THE CONNECTION, then close");
+        a90_always(@"JB90-A: EXPECTED ~4 distinct user-client classes behind ~14 opens; a small number is the ANSWER, not a bug");
+        a90_always(@"JB90-A: the premise 'io_connect_t answers io_object_get_class' is TESTED here, not assumed; the provider-side read is the control");
+
+        // IOKit is not statically linked here and this file never includes
+        // IOKitLib.h, so every entry point is resolved by hand. None of them is
+        // variadic, so a fixed-arity typedef is correct for every one. Types
+        // follow IOKitLib.h EXACTLY; io_object_t / io_connect_t / io_service_t /
+        // io_iterator_t / io_registry_entry_t / mach_port_t are all unsigned int,
+        // never int. io_name_t is char[128], which decays to char * as a
+        // parameter; IOObjectConformsTo takes const io_name_t, i.e. const char *.
+        //
+        // AUDIT FIX A7 (and the one place the two audits disagreed on a
+        // signature): IOObjectConformsTo returns boolean_t, NOT kern_return_t.
+        // On arm64 Darwin boolean_t is `typedef int boolean_t;`
+        // (mach/arm/boolean.h); `unsigned int` is the i386 spelling. The ABI is
+        // identical either way — one 32-bit value in w0, and every use here is a
+        // != 0 test — but in a repo carrying nine commits that exist only to fix
+        // a signature, a comment asserting the wrong header fact is the seed of
+        // the tenth, so the typedef follows the arm64 header. The fact that this
+        // function CANNOT report an error is exactly why X5 brackets it.
+        //   CFMutableDictionaryRef IOServiceMatching(const char *name);  CF_RETURNS_RETAINED
+        //   kern_return_t IOServiceGetMatchingServices(mach_port_t, CFDictionaryRef, io_iterator_t *);
+        //   io_object_t   IOIteratorNext(io_iterator_t);
+        //   kern_return_t IOServiceOpen(io_service_t, task_port_t, uint32_t, io_connect_t *);
+        //   kern_return_t IOServiceClose(io_connect_t);
+        //   kern_return_t IOObjectRelease(io_object_t);
+        //   kern_return_t IOObjectGetClass(io_object_t, io_name_t);
+        //   kern_return_t IOConnectGetService(io_connect_t, io_service_t *);
+        //   boolean_t     IOObjectConformsTo(io_object_t, const io_name_t);
+        //   kern_return_t IORegistryEntryGetName(io_registry_entry_t, io_name_t);
+        //   kern_return_t IORegistryEntryGetRegistryEntryID(io_registry_entry_t, uint64_t *);
+        typedef CFMutableDictionaryRef (*a90_match_fn)(const char *);
+        typedef kern_return_t (*a90_getsvcs_fn)(unsigned int, CFDictionaryRef, unsigned int *);
+        typedef unsigned int  (*a90_iternext_fn)(unsigned int);
+        typedef kern_return_t (*a90_open_fn)(unsigned int, unsigned int, uint32_t, unsigned int *);
+        typedef kern_return_t (*a90_close_fn)(unsigned int);
+        typedef kern_return_t (*a90_release_fn)(unsigned int);
+        typedef kern_return_t (*a90_name_fn)(unsigned int, char *);
+        typedef kern_return_t (*a90_connsvc_fn)(unsigned int, unsigned int *);
+        typedef int           (*a90_conforms_fn)(unsigned int, const char *);
+        typedef kern_return_t (*a90_regid_fn)(unsigned int, uint64_t *);
+
+        // RTLD_LOCAL handle, deliberately never dlclose'd: IOKit is already
+        // resident (UIKit links it), so closing frees nothing and would invalidate
+        // pointers other vectors hold. Resolution does NOT depend on the dlopen
+        // succeeding — IOKit being resident is exactly why RTLD_DEFAULT works, so
+        // a NULL handle must not zero the whole vector.
+        void *a90_iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+        void *a90_h = (a90_iokit != NULL) ? a90_iokit : RTLD_DEFAULT;
+        NSString *a90_symsrc = (a90_iokit != NULL) ? @"dlopen-handle" : @"RTLD_DEFAULT-fallback";
+
+        a90_match_fn     a90_f_match    = (a90_match_fn)dlsym(a90_h, "IOServiceMatching");
+        a90_getsvcs_fn   a90_f_getsvcs  = (a90_getsvcs_fn)dlsym(a90_h, "IOServiceGetMatchingServices");
+        a90_iternext_fn  a90_f_next     = (a90_iternext_fn)dlsym(a90_h, "IOIteratorNext");
+        a90_open_fn      a90_f_open     = (a90_open_fn)dlsym(a90_h, "IOServiceOpen");
+        a90_close_fn     a90_f_close    = (a90_close_fn)dlsym(a90_h, "IOServiceClose");
+        a90_release_fn   a90_f_release  = (a90_release_fn)dlsym(a90_h, "IOObjectRelease");
+        a90_name_fn      a90_f_objclass = (a90_name_fn)dlsym(a90_h, "IOObjectGetClass");
+        a90_name_fn      a90_f_regname  = (a90_name_fn)dlsym(a90_h, "IORegistryEntryGetName");
+        a90_connsvc_fn   a90_f_connsvc  = (a90_connsvc_fn)dlsym(a90_h, "IOConnectGetService");
+        a90_conforms_fn  a90_f_conforms = (a90_conforms_fn)dlsym(a90_h, "IOObjectConformsTo");
+        a90_regid_fn     a90_f_regid    = (a90_regid_fn)dlsym(a90_h, "IORegistryEntryGetRegistryEntryID");
+
+        // IOObjectGetClass is REQUIRED here, unlike in JB89-C where it was
+        // decorative: without it this vector has no measurement at all and must
+        // say DLSYM_FAIL rather than report a class count of zero.
+        BOOL a90_ready = (a90_f_match != NULL && a90_f_getsvcs != NULL && a90_f_next != NULL &&
+                          a90_f_open != NULL && a90_f_release != NULL && a90_f_objclass != NULL);
+        if (!a90_ready) {
+            a90_verdict = @"DLSYM_FAIL";
+            a90_always([NSString stringWithFormat:@"JB90-A: FATAL dlsym gate failed src=%@ match=%p getsvcs=%p next=%p open=%p release=%p objclass=%p",
+                        a90_symsrc, (void *)a90_f_match, (void *)a90_f_getsvcs, (void *)a90_f_next,
+                        (void *)a90_f_open, (void *)a90_f_release, (void *)a90_f_objclass]);
+        }
+        a90_always([NSString stringWithFormat:@"JB90-A: symsrc=%@ optional close=%p connsvc=%p conforms=%p regid=%p regname=%p",
+                    a90_symsrc, (void *)a90_f_close, (void *)a90_f_connsvc, (void *)a90_f_conforms,
+                    (void *)a90_f_regid, (void *)a90_f_regname]);
+        if (a90_f_connsvc == NULL) {
+            a90_always(@"JB90-A: NOTE IOConnectGetService unresolved -- cross-check X2 will report NOT_EVALUATED for every open, which is NOT a pass");
+        }
+        if (a90_f_conforms == NULL) {
+            a90_always(@"JB90-A: NOTE IOObjectConformsTo unresolved -- IOUserClient/IOUserClient2022 conformance will be UNAVAILABLE, not 'no'; X5 cannot run");
+        }
+        if (a90_f_regid == NULL) {
+            a90_always(@"JB90-A: NOTE IORegistryEntryGetRegistryEntryID unresolved -- X2 falls back to class-name comparison (WEAKER, labelled as such) and X6 cannot run at all");
+        }
+
+        if (a90_ready && !isr_stopped()) {
+            a90_started = YES;
+
+            // kIOMainPortDefault is documented in IOKitLib.h as a synonym for
+            // NULL, so MACH_PORT_NULL is the portable spelling and sidesteps the
+            // kIOMasterPortDefault -> kIOMainPortDefault rename entirely.
+            const unsigned int a90_mainport = (unsigned int)MACH_PORT_NULL;
+
+            // The target table is exactly JB89-C's fourteen successful opens:
+            // IOSurfaceRoot t0, IOGPU t1, AppleM2ScalerCSCDriver t0..5,
+            // IOMobileFramebuffer t0..5. We re-open the SAME set so the distinct
+            // count is directly comparable to JB89-C's opened=14. Classes that
+            // matched zero services in JB89-C (AGXAcceleratorG13X, IOAccelerator,
+            // AGXDeviceUserClient, IOSurfaceRootUserClient) are deliberately NOT
+            // here: re-measuring their absence is JB89-C's result, not ours.
+            // CONSEQUENCE FOR SCOPE, STATED HERE SO IT CANNOT BE FORGOTTEN AT THE
+            // CONCLUSION (audit-2 A90-07): this table is four provider classes and
+            // the FIRST matching node of each. Nothing measured below licenses a
+            // statement about the device's whole IOKit attack surface.
+            typedef struct {
+                const char *a90_svc_name;  // provider class fed to IOServiceMatching
+                uint32_t    a90_tlo;       // first user-client type to open
+                uint32_t    a90_thi;       // last user-client type to open, inclusive
+            } a90_target_t;
+            a90_target_t a90_targets[] = {
+                { "IOSurfaceRoot",          0, 0 },
+                { "IOGPU",                  1, 1 },
+                { "AppleM2ScalerCSCDriver", 0, 5 },
+                { "IOMobileFramebuffer",    0, 5 },
+            };
+            const int a90_ntargets = (int)(sizeof(a90_targets) / sizeof(a90_targets[0]));
+
+            // X1 left side, computed from the table and NOT from the loop, so the
+            // two numbers have independent provenance and can genuinely disagree.
+            for (int a90_pi = 0; a90_pi < a90_ntargets; a90_pi++) {
+                a90_planned += (int)(a90_targets[a90_pi].a90_thi - a90_targets[a90_pi].a90_tlo) + 1;
+            }
+            a90_always([NSString stringWithFormat:@"JB90-A: target table: %d provider classes, %d opens planned (first matching node of each provider only)",
+                        a90_ntargets, a90_planned]);
+
+            // Bound on enumeration per provider. Real counts are single digits;
+            // this only stops a pathological iterator from spinning the watchdog.
+            // AUDIT FIX A6 / A90-08: hitting this bound is now RECORDED, because
+            // a capped count published as an exact count is a fabricated
+            // measurement — "(first of 64 matched)" would state the cap as the
+            // total, and the caveat the count exists to support ("a verdict about
+            // one node is not a verdict about the class") would rest on a floor
+            // dressed as a figure.
+            const int a90_max_svcs = 64;
+
+            for (int a90_ti = 0; a90_ti < a90_ntargets; a90_ti++) {
+                // Hoisted out of the loop header so a stop is RECORDED, not merely
+                // obeyed: a truncated run must not read as a completed one.
+                if (isr_stopped()) { a90_aborted = YES; break; }
+
+                NSString *a90_svcname = [NSString stringWithUTF8String:a90_targets[a90_ti].a90_svc_name];
+                if (a90_svcname == nil) { a90_svcname = @"<non-utf8>"; }
+
+                // ---- match the provider class.
+                CFMutableDictionaryRef a90_dict = a90_f_match(a90_targets[a90_ti].a90_svc_name);
+                if (a90_dict == NULL) {
+                    a90_targets_lookupfail++;
+                    a90_always([NSString stringWithFormat:@"JB90-A: %@ IOServiceMatching=NULL -- %d planned opens for this provider NOT attempted",
+                                a90_svcname, (int)(a90_targets[a90_ti].a90_thi - a90_targets[a90_ti].a90_tlo) + 1]);
+                    usleep(2000);
+                    continue;
+                }
+
+                // IOServiceGetMatchingServices is CF_RELEASES_ARGUMENT: it consumes
+                // one reference to the dictionary on EVERY path, success or
+                // failure. CFRelease here would be an over-release, so the pointer
+                // is dropped and never touched again.
+                unsigned int a90_iter = 0;
+                kern_return_t a90_krm = a90_f_getsvcs(a90_mainport, (CFDictionaryRef)a90_dict, &a90_iter);
+                a90_dict = NULL;
+                if (a90_krm != KERN_SUCCESS) {
+                    a90_targets_lookupfail++;
+                    a90_always([NSString stringWithFormat:@"JB90-A: %@ GetMatchingServices FAIL 0x%08X (%@) -- opens NOT attempted",
+                                a90_svcname, (unsigned int)a90_krm, a90_decode((unsigned int)a90_krm)]);
+                    usleep(2000);
+                    continue;
+                }
+
+                // ---- take the FIRST matching service, exactly as JB89-C did, and
+                // drain the rest so the iterator's references do not leak. The
+                // match count is carried into the record because a verdict about
+                // one node is not a verdict about the class.
+                unsigned int a90_svc = 0;
+                int a90_nmatched = 0;
+                int a90_enum_cut = 0;      // stop requested mid-enumeration
+                int a90_enum_capped = 0;   // a90_max_svcs reached: nmatched is a FLOOR
+                unsigned int a90_one = 0;
+                while ((a90_one = a90_f_next(a90_iter)) != 0) {
+                    if (isr_stopped()) { a90_aborted = YES; a90_enum_cut = 1; a90_f_release(a90_one); break; }
+                    a90_nmatched++;
+                    if (a90_svc == 0) { a90_svc = a90_one; } else { a90_f_release(a90_one); }
+                    if (a90_nmatched >= a90_max_svcs) { a90_enum_capped = 1; a90_enum_truncated++; break; }
+                }
+                a90_f_release(a90_iter);
+                a90_iter = 0;
+
+                // AUDIT FIX A90-14. A stop that arrived AFTER the first service was
+                // captured used to fall through this guard (a90_svc != 0) and the
+                // code then did a full provider interrogation — three registry
+                // round-trips and several uncapped fsync+main-thread log lines —
+                // for data the inner loop would discard on its very first
+                // iteration. isr_stopped() is the mechanism that avoids a watchdog
+                // kill; taking further exposure after it has fired is exposure for
+                // nothing, and it also left a provider record that LOOKS measured.
+                if (a90_enum_cut && a90_svc != 0) {
+                    a90_f_release(a90_svc);
+                    a90_svc = 0;
+                    a90_always([NSString stringWithFormat:@"JB90-A: %@ ENUM_ABORTED after %d matches -- stop requested; this provider's opens are NOT attempted and its presence is NOT a result",
+                                a90_svcname, a90_nmatched]);
+                    break;
+                }
+
+                if (a90_svc == 0) {
+                    // Two different causes, and only one of them is a measurement.
+                    if (a90_enum_cut || isr_stopped()) {
+                        a90_aborted = YES;
+                        a90_always([NSString stringWithFormat:@"JB90-A: %@ ENUM_ABORTED -- stop requested before any service was seen; presence UNKNOWN, not absent", a90_svcname]);
+                    } else {
+                        a90_targets_absent++;
+                        a90_always([NSString stringWithFormat:@"JB90-A: %@ ABSENT -- 0 services matched this provider class; its %d planned opens are NOT attempted",
+                                    a90_svcname, (int)(a90_targets[a90_ti].a90_thi - a90_targets[a90_ti].a90_tlo) + 1]);
+                    }
+                    usleep(2000);
+                    continue;
+                }
+
+                // ---- provider-side identity, read ONCE per provider. This is the
+                // tautological half (we asked for this class by name); it exists
+                // as the comparison basis for X2 and X3 AND as the positive
+                // control for the premise test (audit-2 A90-09): same resolved
+                // symbol, handle type the kernel certainly accepts.
+                char a90_sbuf[128];
+                memset(a90_sbuf, 0, sizeof(a90_sbuf));
+                NSString *a90_svc_class = @"<unread>";
+                kern_return_t a90_krsc = a90_f_objclass(a90_svc, a90_sbuf);
+                a90_sbuf[sizeof(a90_sbuf) - 1] = '\0';
+                if (a90_krsc == KERN_SUCCESS) {
+                    a90_svcclass_ok++;
+                    NSString *a90_t = [NSString stringWithUTF8String:a90_sbuf];
+                    if (a90_t != nil) { a90_svc_class = a90_t; }
+                } else {
+                    a90_svcclass_fail++;
+                }
+                NSString *a90_svc_regname = @"<unread>";
+                if (a90_f_regname != NULL) {
+                    char a90_rbuf[128];
+                    memset(a90_rbuf, 0, sizeof(a90_rbuf));
+                    if (a90_f_regname(a90_svc, a90_rbuf) == KERN_SUCCESS) {
+                        a90_rbuf[sizeof(a90_rbuf) - 1] = '\0';
+                        NSString *a90_t2 = [NSString stringWithUTF8String:a90_rbuf];
+                        if (a90_t2 != nil) { a90_svc_regname = a90_t2; }
+                    }
+                }
+                uint64_t a90_svc_regid = 0;
+                BOOL a90_svc_regid_ok = NO;
+                if (a90_f_regid != NULL) {
+                    if (a90_f_regid(a90_svc, &a90_svc_regid) == KERN_SUCCESS) { a90_svc_regid_ok = YES; }
+                }
+                a90_always([NSString stringWithFormat:@"JB90-A: %@ PROVIDER obj=0x%x realclass=%@ regname=%@ regid=%@ (first of %d%@ matched)",
+                            a90_svcname, a90_svc, a90_svc_class, a90_svc_regname,
+                            a90_svc_regid_ok ? [NSString stringWithFormat:@"0x%llx", (unsigned long long)a90_svc_regid] : @"<unavailable>",
+                            a90_nmatched, a90_enum_capped ? @"+ (ENUM CAPPED, this is a FLOOR)" : @""]);
+                if ([a90_svc_class isEqualToString:@"<unread>"]) {
+                    a90_always([NSString stringWithFormat:@"JB90-A: %@ CONTROL FAILED provider-side IOObjectGetClass 0x%08X (%@) -- X3 CANNOT run for this provider's opens and is recorded NOT_EVALUATED, never 'NO'",
+                                a90_svcname, (unsigned int)a90_krsc, a90_decode((unsigned int)a90_krsc)]);
+                }
+
+                // ---- open each requested user-client type and interrogate the
+                // CONNECTION. This is the whole point of the vector.
+                for (uint32_t a90_ty = a90_targets[a90_ti].a90_tlo; a90_ty <= a90_targets[a90_ti].a90_thi; a90_ty++) {
+                    if (isr_stopped()) { a90_aborted = YES; break; }
+
+                    a90_attempted++;   // X1 right side
+                    NSMutableDictionary *a90_rec = [NSMutableDictionary dictionary];
+                    a90_rec[@"requested_class"]  = a90_svcname;
+                    a90_rec[@"provider_class"]   = a90_svc_class;
+                    a90_rec[@"provider_regname"] = a90_svc_regname;
+                    a90_rec[@"provider_regid"]   = a90_svc_regid_ok ? [NSString stringWithFormat:@"0x%llx", (unsigned long long)a90_svc_regid] : @"NOT_EVALUATED";
+                    a90_rec[@"provider_match_count"] = @(a90_nmatched);
+                    a90_rec[@"provider_match_count_is_floor"] = a90_enum_capped ? @"YES" : @"NO";
+                    a90_rec[@"type"] = @((unsigned int)a90_ty);
+
+                    NSString *a90_mapkey = [NSString stringWithFormat:@"%@/type%u", a90_svcname, (unsigned int)a90_ty];
+
+                    unsigned int a90_conn = 0;
+                    kern_return_t a90_kro = a90_f_open(a90_svc, mach_task_self(), a90_ty, &a90_conn);
+                    unsigned int a90_u = (unsigned int)a90_kro;
+                    a90_rec[@"open_kr"] = [NSString stringWithFormat:@"0x%08X", a90_u];
+                    a90_rec[@"open_kr_name"] = a90_decode(a90_u);
+
+                    if (a90_kro != KERN_SUCCESS) {
+                        a90_open_failed++;
+                        a90_rec[@"outcome"] = @"OPEN_FAILED";
+                        a90_rec[@"uc_class"] = @"NOT_EVALUATED";
+                        a90_rec[@"identity_check"] = @"NOT_EVALUATED";
+                        a90_rec[@"x3_uc_equals_provider"] = @"NOT_EVALUATED";
+                        a90_rec[@"conforms_IOUserClient"] = @"NOT_EVALUATED";
+                        a90_rec[@"conforms_IOUserClient2022"] = @"NOT_EVALUATED";
+                        a90_rec[@"conn_regid"] = @"NOT_EVALUATED";
+                        // AUDIT FIX A10: the map gets ONE ENTRY PER ATTEMPT, so a
+                        // (service,type) pair that was attempted and refused is
+                        // never indistinguishable from one that was never reached.
+                        // Without this, vecA_uc_class_map had an entry count equal
+                        // to neither the open count nor the attempt count and a
+                        // reader could not tell a hole from an absence.
+                        a90_uc_map[a90_mapkey] = [NSString stringWithFormat:@"OPEN_FAILED_0x%08X", a90_u];
+                        [a90_report addObject:a90_rec];
+                        a90_emit([NSString stringWithFormat:@"JB90-A: %@ t%u open FAILED 0x%08X (%@) -- no connection to interrogate",
+                                  a90_svcname, (unsigned int)a90_ty, a90_u, a90_decode(a90_u)]);
+                        usleep(1000);
+                        continue;
+                    }
+
+                    a90_opened++;
+                    a90_rec[@"conn_handle"] = [NSString stringWithFormat:@"0x%x", a90_conn];
+
+                    // --- (1) THE MEASUREMENT JB89-C NEVER MADE: the class of the
+                    //     connection object itself.
+                    char a90_cbuf[128];
+                    memset(a90_cbuf, 0, sizeof(a90_cbuf));
+                    NSString *a90_uc_class = nil;
+                    kern_return_t a90_kruc = a90_f_objclass(a90_conn, a90_cbuf);
+                    a90_cbuf[sizeof(a90_cbuf) - 1] = '\0';
+                    if (a90_kruc == KERN_SUCCESS) {
+                        NSString *a90_t3 = [NSString stringWithUTF8String:a90_cbuf];
+                        a90_uc_class = (a90_t3 != nil) ? a90_t3 : @"<non-utf8>";
+                        a90_ucclass_ok++;
+                        a90_rec[@"uc_class"] = a90_uc_class;
+                        [a90_uc_set addObject:a90_uc_class];
+                        [a90_uc_counts addObject:a90_uc_class];
+                        a90_uc_map[a90_mapkey] = a90_uc_class;
+
+                        // PER-PROVIDER accumulation (audit-2 A90-06): this, not the
+                        // global distinct count, is what answers "six classes or
+                        // one?" for a single provider across its type arguments.
+                        NSMutableSet *a90_ppset = a90_pp_classes[a90_svcname];
+                        if (a90_ppset == nil) { a90_ppset = [NSMutableSet set]; a90_pp_classes[a90_svcname] = a90_ppset; }
+                        [a90_ppset addObject:a90_uc_class];
+                        a90_pp_reads[a90_svcname] = @([a90_pp_reads[a90_svcname] intValue] + 1);
+
+                        // X3, TRI-STATE (audit-1 A2; audit-2 A90-16 found the same
+                        // defect but its fix collapsed the unread case back into
+                        // "NO", which is the bug, so A2's three-valued form is the
+                        // one taken).
+                        if ([a90_svc_class isEqualToString:@"<unread>"]) {
+                            a90_x3_not_evaluated++;
+                            a90_rec[@"x3_uc_equals_provider"] = @"NOT_EVALUATED";
+                        } else if ([a90_uc_class isEqualToString:a90_svc_class]) {
+                            a90_ucclass_eq_svc++;
+                            a90_rec[@"x3_uc_equals_provider"] = @"YES";
+                            a90_always([NSString stringWithFormat:@"JB90-A: X3 VIOLATION %@ t%u -- connection class == provider class (%@); this measurement is SUSPECT",
+                                        a90_svcname, (unsigned int)a90_ty, a90_uc_class]);
+                        } else {
+                            a90_rec[@"x3_uc_equals_provider"] = @"NO";
+                        }
+                    } else {
+                        a90_ucclass_fail++;
+                        a90_rec[@"uc_class"] = [NSString stringWithFormat:@"UNREADABLE_kr=0x%08X", (unsigned int)a90_kruc];
+                        a90_rec[@"x3_uc_equals_provider"] = @"NOT_EVALUATED";
+                        a90_uc_map[a90_mapkey] = @"UNREADABLE";
+                        a90_always([NSString stringWithFormat:@"JB90-A: %@ t%u conn=0x%x IOObjectGetClass FAILED 0x%08X (%@) -- this open contributes NOTHING to the distinct count (provider-side control so far: ok=%d fail=%d)",
+                                    a90_svcname, (unsigned int)a90_ty, a90_conn, (unsigned int)a90_kruc,
+                                    a90_decode((unsigned int)a90_kruc), a90_svcclass_ok, a90_svcclass_fail]);
+                    }
+
+                    // --- (2) X2: does the connection map back to the service we
+                    //     opened? Compared by registry entry ID (a global 64-bit
+                    //     identity), NOT by mach port name: port names are
+                    //     per-task and two names for the same object are normal,
+                    //     so a port-name comparison would manufacture mismatches.
+                    NSString *a90_idcheck = @"NOT_EVALUATED";
+                    if (a90_f_connsvc != NULL) {
+                        unsigned int a90_back = 0;
+                        kern_return_t a90_krb = a90_f_connsvc(a90_conn, &a90_back);
+                        a90_rec[@"conngetservice_kr"] = [NSString stringWithFormat:@"0x%08X", (unsigned int)a90_krb];
+                        a90_rec[@"conngetservice_kr_name"] = a90_decode((unsigned int)a90_krb);
+                        if (a90_krb == KERN_SUCCESS && a90_back != 0) {
+                            a90_connsvc_ok++;
+                            a90_rec[@"conngetservice_handle"] = [NSString stringWithFormat:@"0x%x", a90_back];
+                            uint64_t a90_bregid = 0;
+                            BOOL a90_bregid_ok = NO;
+                            if (a90_f_regid != NULL && a90_f_regid(a90_back, &a90_bregid) == KERN_SUCCESS) { a90_bregid_ok = YES; }
+                            char a90_bbuf[128];
+                            memset(a90_bbuf, 0, sizeof(a90_bbuf));
+                            NSString *a90_bclass = @"<unread>";
+                            if (a90_f_objclass(a90_back, a90_bbuf) == KERN_SUCCESS) {
+                                a90_bbuf[sizeof(a90_bbuf) - 1] = '\0';
+                                NSString *a90_t4 = [NSString stringWithUTF8String:a90_bbuf];
+                                if (a90_t4 != nil) { a90_bclass = a90_t4; }
+                            }
+                            a90_rec[@"conngetservice_class"] = a90_bclass;
+                            a90_rec[@"conngetservice_regid"] = a90_bregid_ok ? [NSString stringWithFormat:@"0x%llx", (unsigned long long)a90_bregid] : @"NOT_EVALUATED";
+
+                            if (a90_svc_regid_ok && a90_bregid_ok) {
+                                if (a90_bregid == a90_svc_regid) {
+                                    a90_id_by_regid++;
+                                    a90_idcheck = @"CONFIRMED_BY_REGID";
+                                } else {
+                                    a90_id_mismatch++;
+                                    a90_idcheck = @"MISMATCH_REGID";
+                                    NSString *a90_mm = [NSString stringWithFormat:@"%@/type%u opened regid=0x%llx but connection maps to regid=0x%llx (%@)",
+                                                        a90_svcname, (unsigned int)a90_ty,
+                                                        (unsigned long long)a90_svc_regid,
+                                                        (unsigned long long)a90_bregid, a90_bclass];
+                                    [a90_mismatches addObject:a90_mm];
+                                    a90_always([NSString stringWithFormat:@"JB90-A: X2 SAYS NO -- %@", a90_mm]);
+                                }
+                            } else if (![a90_bclass isEqualToString:@"<unread>"] && ![a90_svc_class isEqualToString:@"<unread>"]) {
+                                // Weaker fallback, and labelled weaker: equal class
+                                // names do NOT prove equal objects.
+                                if ([a90_bclass isEqualToString:a90_svc_class]) {
+                                    a90_id_by_class_only++;
+                                    a90_idcheck = @"CONFIRMED_BY_CLASSNAME_ONLY";
+                                } else {
+                                    a90_id_mismatch++;
+                                    a90_idcheck = @"MISMATCH_CLASSNAME";
+                                    NSString *a90_mm2 = [NSString stringWithFormat:@"%@/type%u opened class=%@ but connection maps to class=%@ (regid unavailable)",
+                                                         a90_svcname, (unsigned int)a90_ty, a90_svc_class, a90_bclass];
+                                    [a90_mismatches addObject:a90_mm2];
+                                    a90_always([NSString stringWithFormat:@"JB90-A: X2 SAYS NO -- %@", a90_mm2]);
+                                }
+                            } else {
+                                a90_id_not_evaluated++;
+                                a90_idcheck = @"NOT_EVALUATED_NO_IDENTITY_SOURCE";
+                            }
+                            // IOConnectGetService hands back a reference we own.
+                            a90_f_release(a90_back);
+                        } else if (a90_krb == KERN_SUCCESS) {
+                            // AUDIT FIX A4: the call SUCCEEDED and handed back a
+                            // null service handle. The old else counted that in
+                            // a90_connsvc_fail ("IOConnectGetService failed") and
+                            // published the string
+                            // "NOT_EVALUATED_CALL_FAILED_0x00000000" — a failure
+                            // label carrying the success code, and a counter whose
+                            // name did not match what it counted.
+                            a90_connsvc_null++;
+                            a90_id_not_evaluated++;
+                            a90_idcheck = @"NOT_EVALUATED_NULL_SERVICE_HANDLE";
+                        } else {
+                            a90_connsvc_fail++;
+                            a90_id_not_evaluated++;
+                            a90_idcheck = [NSString stringWithFormat:@"NOT_EVALUATED_CALL_FAILED_0x%08X (%@)",
+                                           (unsigned int)a90_krb, a90_decode((unsigned int)a90_krb)];
+                        }
+                    } else {
+                        a90_id_not_evaluated++;
+                        a90_idcheck = @"NOT_EVALUATED_SYMBOL_MISSING";
+                    }
+                    a90_rec[@"identity_check"] = a90_idcheck;
+
+                    // --- (3) conformance, BRACKETED BY CONTROLS (X5, audit-2
+                    //     A90-01). IOObjectConformsTo swallows the kern_return_t
+                    //     and returns 0 on failure, so an uncontrolled "NO" is
+                    //     indistinguishable from a refused call. UNAVAILABLE
+                    //     (symbol unresolved), UNRELIABLE (controls failed), YES
+                    //     and NO are FOUR distinct states, and only YES/NO reach
+                    //     the tallies.
+                    //     AUDIT FIX A8: the record values are ONE TYPE (NSString)
+                    //     with those states, never an NSNumber on one path and a
+                    //     string on the other — a consumer calling -boolValue on
+                    //     @"UNAVAILABLE" would get 0 and silently read "symbol
+                    //     unresolved" as "does not conform", the very three-state
+                    //     collapse the log line avoids.
+                    NSString *a90_confstr = @"UNAVAILABLE";
+                    if (a90_f_conforms != NULL) {
+                        int a90_cpos = a90_f_conforms(a90_conn, "OSObject");
+                        int a90_cneg = a90_f_conforms(a90_conn, "a90_NoSuchClass_JB90A");
+                        int a90_c1   = a90_f_conforms(a90_conn, "IOUserClient");
+                        int a90_c2   = a90_f_conforms(a90_conn, "IOUserClient2022");
+                        if (a90_cpos == 0 || a90_cneg != 0) {
+                            if (a90_cpos == 0) { a90_conf_unreliable++; }
+                            if (a90_cneg != 0) { a90_conf_negctrl_bad++; }
+                            a90_rec[@"conforms_IOUserClient"] = @"UNRELIABLE";
+                            a90_rec[@"conforms_IOUserClient2022"] = @"UNRELIABLE";
+                            a90_confstr = [NSString stringWithFormat:@"UNRELIABLE(poscontrol_OSObject=%d negcontrol=%d)", a90_cpos, a90_cneg];
+                            a90_always([NSString stringWithFormat:@"JB90-A: X5 CONTROL FAILED %@ t%u -- OSObject=%d nonsense-class=%d; conformance answers for this connection are NOT negatives, they are unmeasured",
+                                        a90_svcname, (unsigned int)a90_ty, a90_cpos, a90_cneg]);
+                        } else {
+                            a90_conf_answered++;
+                            if (a90_c1 != 0) { a90_conf_uc++; }
+                            if (a90_c2 != 0) { a90_conf_uc2022++; }
+                            if (a90_c1 == 0 && a90_c2 == 0) { a90_conf_neither++; }
+                            a90_rec[@"conforms_IOUserClient"]     = (a90_c1 != 0) ? @"YES" : @"NO";
+                            a90_rec[@"conforms_IOUserClient2022"] = (a90_c2 != 0) ? @"YES" : @"NO";
+                            a90_confstr = [NSString stringWithFormat:@"IOUserClient=%@ IOUserClient2022=%@ (controls OK)",
+                                           (a90_c1 != 0) ? @"YES" : @"NO", (a90_c2 != 0) ? @"YES" : @"NO"];
+                        }
+                    } else {
+                        a90_rec[@"conforms_IOUserClient"] = @"UNAVAILABLE";
+                        a90_rec[@"conforms_IOUserClient2022"] = @"UNAVAILABLE";
+                    }
+
+                    // --- (4) registry entry ID of the CONNECTION object itself,
+                    //     AND THE COMPARISON THE OLD COMMENT ONLY PROMISED
+                    //     (X6, audit-1 A3 / audit-2 A90-05). IOUserClient derives
+                    //     from IORegistryEntry, so an ID is assigned at init even
+                    //     for a client never attached to a visible plane. Two
+                    //     connections sharing one ID would mean ONE object, which
+                    //     would overturn the "one class, many instances" reading
+                    //     the headline depends on — so the IDs are accumulated and
+                    //     compared, not merely formatted into a string.
+                    NSString *a90_connregid_s = @"NOT_EVALUATED";
+                    if (a90_f_regid != NULL) {
+                        uint64_t a90_cid = 0;
+                        kern_return_t a90_krc2 = a90_f_regid(a90_conn, &a90_cid);
+                        if (a90_krc2 == KERN_SUCCESS) {
+                            a90_connregid_ok++;
+                            a90_connregid_s = [NSString stringWithFormat:@"0x%llx", (unsigned long long)a90_cid];
+                            if ([a90_connregid_counts countForObject:a90_connregid_s] > 0) {
+                                a90_connregid_dupes++;
+                                a90_rec[@"conn_regid_duplicate"] = @"YES";
+                                a90_always([NSString stringWithFormat:@"JB90-A: X6 SAYS NO -- %@ t%u connection regid %@ was ALREADY seen; these opens are the SAME kernel object, not two instances",
+                                            a90_svcname, (unsigned int)a90_ty, a90_connregid_s]);
+                            } else {
+                                a90_rec[@"conn_regid_duplicate"] = @"NO";
+                            }
+                            [a90_connregid_counts addObject:a90_connregid_s];
+                        } else {
+                            a90_connregid_fail++;
+                            a90_connregid_s = [NSString stringWithFormat:@"FAILED_0x%08X", (unsigned int)a90_krc2];
+                            a90_rec[@"conn_regid_duplicate"] = @"NOT_EVALUATED";
+                        }
+                    } else {
+                        a90_rec[@"conn_regid_duplicate"] = @"NOT_EVALUATED";
+                    }
+                    a90_rec[@"conn_regid"] = a90_connregid_s;
+
+                    // HUNTED, never capped: this line IS the deliverable, one per
+                    // successful open.
+                    a90_always([NSString stringWithFormat:@"JB90-A: *** UC *** %@ t%u conn=0x%x ucclass=%@ | %@ | id=%@ | connregid=%@",
+                                a90_svcname, (unsigned int)a90_ty, a90_conn,
+                                (a90_uc_class != nil) ? a90_uc_class : @"<unreadable>",
+                                a90_confstr, a90_idcheck, a90_connregid_s]);
+
+                    // --- close immediately. IOServiceClose deallocates the connect
+                    //     port on EVERY path, so it must NOT also be
+                    //     IOObjectRelease'd -- that would be a double deallocate.
+                    if (a90_f_close != NULL) {
+                        kern_return_t a90_krx = a90_f_close(a90_conn);
+                        if (a90_krx != KERN_SUCCESS) {
+                            a90_close_fail++;
+                            a90_always([NSString stringWithFormat:@"JB90-A: %@ t%u IOServiceClose FAILED 0x%08X (%@)",
+                                        a90_svcname, (unsigned int)a90_ty, (unsigned int)a90_krx, a90_decode((unsigned int)a90_krx)]);
+                        }
+                        a90_rec[@"close_kr"] = [NSString stringWithFormat:@"0x%08X", (unsigned int)a90_krx];
+                    } else {
+                        // Fallback ONLY when IOServiceClose did not resolve:
+                        // io_connect_t is an io_object_t, so releasing it drops our
+                        // port right rather than leaking.
+                        a90_f_release(a90_conn);
+                        a90_rec[@"close_kr"] = @"VIA_IOObjectRelease";
+                    }
+                    a90_conn = 0;
+
+                    a90_rec[@"outcome"] = @"OPENED_AND_INTERROGATED";
+                    [a90_report addObject:a90_rec];
+                    usleep(1000);
+                }
+
+                a90_f_release(a90_svc);
+                a90_svc = 0;
+                usleep(2000);
+            }
+
+            // AUDIT FIX A1. Only a stop that actually LEFT WORK UNDONE truncates
+            // this vector. Every break above already sets a90_aborted, so this
+            // guard exists solely to catch a stop that arrives after the loop body
+            // finished — the user tapping Stop as Part 2 begins, or isr_stopped()
+            // flipping between the last IOServiceClose and this line. Such a stop
+            // must NOT downgrade a complete census to LOWER_BOUND/PARTIAL_STOPPED:
+            // that is the mirror image of the error the brief forbids, a
+            // measurement that WAS taken thrown away and reported as not taken.
+            // attempted < planned is the independent witness that work remained.
+            if (isr_stopped() && a90_attempted < a90_planned) { a90_aborted = YES; }
+        } else if (a90_ready) {
+            // A stop was requested before this vector did any work at all. Nothing
+            // was measured; the distinct count must stay NOT_EVALUATED.
+            a90_aborted = YES;
+            a90_verdict = @"STOPPED_BEFORE_START";
+        }
+
+        // ───────────────────────────────────────────────────────────────────
+        // THE ANSWER: distinct user-client classes, not opens.
+        // ───────────────────────────────────────────────────────────────────
+        int a90_distinct = (int)[a90_uc_set count];
+        int a90_distinct_published = -1;    // -1 means NOT_EVALUATED, never "zero"
+
+        if (!a90_started) {
+            a90_distinct_state = @"NOT_EVALUATED";
+        } else if (a90_ucclass_ok == 0) {
+            // No open yielded a readable class. Zero distinct classes is NOT a
+            // finding here; it is an absence of measurement.
+            a90_distinct_state = @"NOT_EVALUATED";
+        } else if (a90_aborted || a90_ucclass_fail > 0 || a90_attempted < a90_planned) {
+            // Some opens were never made or never read back, so the true number of
+            // distinct classes can only be >= what we counted.
+            a90_distinct_state = @"LOWER_BOUND";
+            a90_distinct_published = a90_distinct;
+        } else {
+            a90_distinct_state = @"MEASURED";
+            a90_distinct_published = a90_distinct;
+        }
+
+        // PER-PROVIDER discrimination (audit-2 A90-06): the field that actually
+        // answers the brief's question. A provider contributes a verdict only if
+        // at least TWO of its opens yielded a readable class — one sample cannot
+        // tell you whether the type argument selects anything.
+        int a90_pp_evaluable = 0;
+        int a90_pp_multi = 0;
+        int a90_pp_single = 0;
+        NSMutableArray *a90_pp_lines = [NSMutableArray array];
+        for (NSString *a90_pk in a90_pp_classes) {
+            int a90_preads = [a90_pp_reads[a90_pk] intValue];
+            NSUInteger a90_pdist = [((NSSet *)a90_pp_classes[a90_pk]) count];
+            NSString *a90_pstate = @"NOT_EVALUATED_SINGLE_READABLE_OPEN";
+            if (a90_preads >= 2) {
+                a90_pp_evaluable++;
+                if (a90_pdist >= 2) { a90_pp_multi++; a90_pstate = @"TYPE_SELECTS_DIFFERENT_CLASSES"; }
+                else { a90_pp_single++; a90_pstate = @"ONE_CLASS_ACROSS_TYPES"; }
+            }
+            NSString *a90_pline = [NSString stringWithFormat:@"%@ readable_opens=%d distinct_uc_classes=%lu -> %@",
+                                   a90_pk, a90_preads, (unsigned long)a90_pdist, a90_pstate];
+            [a90_pp_lines addObject:a90_pline];
+            a90_always([NSString stringWithFormat:@"JB90-A: PER-PROVIDER %@", a90_pline]);
+        }
+        NSString *a90_type_selects = @"NOT_EVALUATED_NO_PROVIDER_WITH_TWO_READABLE_OPENS";
+        if (a90_pp_evaluable > 0) {
+            if (a90_pp_multi == 0)       { a90_type_selects = @"NO_ONE_CLASS_PER_PROVIDER_ACROSS_TYPES"; }
+            else if (a90_pp_single == 0) { a90_type_selects = @"YES_TYPE_SELECTS_DIFFERENT_CLASSES"; }
+            else                         { a90_type_selects = @"MIXED_SOME_PROVIDERS_ONLY"; }
+        }
+
+        // X1, FOUR-VALUED (audit-2 A90-13). planned comes from the target table,
+        // attempted from the loop body, so the two have independent provenance and
+        // can genuinely disagree. The unrun case gets its own value and is never
+        // counted as agreement: if the probe loop was never entered, planned and
+        // attempted are both 0 and "0 == 0 so match=YES" would be a check that
+        // passes precisely because nothing was measured — the exact failure mode
+        // this project has already shipped once. And a shortfall because this
+        // iPhone lacks a driver (a fact about the DEVICE, and the expected one
+        // given JB89-C) is not the same fact as a shortfall because we were
+        // stopped (an artefact of the RUN), so they do not share a value.
+        // The diagnostic counters print ALWAYS, not only on disagreement.
+        NSString *a90_x1_state = @"NOT_EVALUATED";
+        if (a90_started) {
+            if (a90_planned == a90_attempted)  { a90_x1_state = @"AGREE"; }
+            else if (a90_aborted)              { a90_x1_state = @"DISAGREE_ABORTED"; }
+            else                               { a90_x1_state = @"DISAGREE_PROVIDER_ABSENT_OR_LOOKUP_FAILED"; }
+        }
+        NSString *a90_x1_line = [NSString stringWithFormat:@"JB90-A: X1 planned_opens=%d attempted_opens=%d -> %@ (absent_providers=%d lookup_failures=%d enum_truncated=%d aborted=%@)",
+                                 a90_planned, a90_attempted, a90_x1_state,
+                                 a90_targets_absent, a90_targets_lookupfail, a90_enum_truncated,
+                                 a90_aborted ? @"YES" : @"NO"];
+
+        // X4 (audit-2 A90-11): every connection counted as opened must appear in
+        // the report as interrogated AND as closed. a90_opened is incremented
+        // immediately after IOServiceOpen; these two fields are written at the end
+        // of the body after four queries, so the provenance is independent and any
+        // early exit after an open makes them disagree. This REPLACES the old
+        // "distinct > opened is impossible" branch, which could never fire — one
+        // class name is added per readable open, so distinct <= ucclass_ok <=
+        // opened always, and the preceding branch had already excluded the only
+        // case where ucclass_ok < opened. A self-check that cannot say NO is the
+        // pattern the brief names; this one can, and it detects the bookkeeping
+        // error that genuinely could occur: a leaked connect port right.
+        int a90_rec_interrogated = 0;
+        int a90_rec_closed = 0;
+        for (NSDictionary *a90_r in a90_report) {
+            NSString *a90_oc = a90_r[@"outcome"];
+            if (a90_oc != nil && [a90_oc isEqualToString:@"OPENED_AND_INTERROGATED"]) { a90_rec_interrogated++; }
+            if (a90_r[@"close_kr"] != nil) { a90_rec_closed++; }
+        }
+        NSString *a90_x4_state = @"NOT_EVALUATED";
+        if (a90_started) {
+            a90_x4_state = (a90_opened == a90_rec_interrogated && a90_opened == a90_rec_closed) ? @"AGREE" : @"DISAGREE";
+        }
+        NSString *a90_x4_line = [NSString stringWithFormat:@"JB90-A: X4 opened=%d report_interrogated=%d report_closed=%d -> %@ (unclosed=%d)",
+                                 a90_opened, a90_rec_interrogated, a90_rec_closed, a90_x4_state,
+                                 a90_opened - a90_rec_closed];
+
+        // X5 aggregate. "No controlled answer exists" is NOT the same as "the
+        // controls passed", and neither is the same as an unresolved symbol.
+        NSString *a90_x5_state = @"NOT_EVALUATED";
+        if (a90_f_conforms == NULL) {
+            a90_x5_state = @"NOT_EVALUATED_SYMBOL_MISSING";
+        } else if (a90_opened > 0) {
+            if (a90_conf_answered == 0)                                   { a90_x5_state = @"NONE_CONTROLLED"; }
+            else if (a90_conf_unreliable == 0 && a90_conf_negctrl_bad == 0) { a90_x5_state = @"ALL_CONTROLLED"; }
+            else                                                          { a90_x5_state = @"SOME_UNCONTROLLED"; }
+        }
+
+        // X6 aggregate. One sample cannot establish distinctness, so it gets its
+        // own value rather than reading as a pass.
+        NSString *a90_x6_state = @"NOT_EVALUATED";
+        if (a90_connregid_ok == 1) {
+            a90_x6_state = @"NOT_EVALUATED_SINGLE_SAMPLE";
+        } else if (a90_connregid_ok >= 2) {
+            a90_x6_state = (a90_connregid_dupes == 0) ? @"ALL_DISTINCT" : @"SHARED_IDS_PRESENT";
+        }
+
+        // Verdict precedence. AUDIT FIX A90-04: VALIDITY FACTS OUTRANK QUANTITY
+        // FACTS. The old ladder put a90_aborted above X3 and X2, so a watchdog or
+        // user stop arriving after a cross-check had fired silently demoted the
+        // verdict to PARTIAL_STOPPED, which reads as "incomplete but sound". X3
+        // firing means the probe is reading the provider's class back and is
+        // measuring JB89-C's tautology under a new name; X2 firing means a
+        // connection did not map back to the service we opened; X4/X6 firing mean
+        // the bookkeeping or the object identity is wrong. Those are statements
+        // that the data is WRONG, not that there is less of it, and a reader who
+        // sees PARTIAL_STOPPED has no reason to open vecA_identity_mismatch_detail.
+        // Partiality is carried as a suffix so neither fact is lost.
+        if ([a90_verdict isEqualToString:@"DLSYM_FAIL"] ||
+            [a90_verdict isEqualToString:@"STOPPED_BEFORE_START"]) {
+            // keep it
+        } else if (a90_ucclass_eq_svc > 0) {
+            a90_verdict = a90_aborted ? @"MEASUREMENT_SUSPECT_UC_EQUALS_PROVIDER_PARTIAL"
+                                      : @"MEASUREMENT_SUSPECT_UC_EQUALS_PROVIDER";
+        } else if (a90_ucclass_ok > 0 && a90_x3_not_evaluated == a90_ucclass_ok) {
+            // X3 never ran for a single readable open, because the provider-side
+            // class was unreadable everywhere. The guard against repeating
+            // JB89-C's tautology was disarmed, so a clean deflation result must
+            // not be claimed on its strength (audit-1 A2).
+            a90_verdict = @"MEASUREMENT_SUSPECT_X3_NOT_EVALUATED";
+        } else if (a90_id_mismatch > 0) {
+            a90_verdict = a90_aborted ? @"IDENTITY_MISMATCH_PARTIAL" : @"IDENTITY_MISMATCH";
+        } else if ([a90_x4_state isEqualToString:@"DISAGREE"] ||
+                   [a90_x6_state isEqualToString:@"SHARED_IDS_PRESENT"]) {
+            a90_verdict = @"BOOKKEEPING_BROKEN";
+        } else if (a90_aborted) {
+            a90_verdict = @"PARTIAL_STOPPED";
+        } else if (a90_opened == 0) {
+            a90_verdict = @"NO_CONNECTIONS_OPENED";
+        } else if (a90_ucclass_ok == 0) {
+            // AUDIT FIX A90-09: split on the in-run control. The provider-side
+            // IOObjectGetClass uses the SAME resolved symbol on a handle the
+            // kernel certainly accepts, so its success turns "we got nothing" into
+            // the publishable result "this OS rejects connect handles in the
+            // io_object_t MIG in-translator", and its failure says only that the
+            // cause is unknown. The old single bucket could not tell them apart.
+            a90_verdict = (a90_svcclass_ok > 0)
+                ? @"UC_CLASS_UNREADABLE_API_REJECTS_CONNECT_HANDLES"
+                : @"UC_CLASS_UNREADABLE_CAUSE_UNKNOWN_CONTROL_ALSO_FAILED";
+        } else if (a90_ucclass_fail > 0) {
+            // Some opens succeeded but their class could not be read. distinct is
+            // then necessarily smaller than opened for a reason that has nothing
+            // to do with class sharing, so DEFLATION_CONFIRMED would be a false
+            // positive manufactured out of a missing measurement.
+            a90_verdict = @"PARTIAL_UC_CLASS_UNREADABLE";
+        } else if (a90_distinct < a90_opened) {
+            a90_verdict = @"DEFLATION_CONFIRMED";
+        } else if (a90_distinct == a90_opened) {
+            a90_verdict = @"NO_DEFLATION_ONE_CLASS_PER_OPEN";
+        } else {
+            // distinct > opened is arithmetically impossible by construction. It
+            // keeps its own value rather than borrowing BOOKKEEPING_BROKEN, which
+            // now names a check that CAN fire (X4/X6).
+            a90_verdict = @"DISTINCT_EXCEEDS_OPENED_IMPOSSIBLE";
+        }
+
+        // ═══════════════════════════════════════════════════════════════════
+        // PART 2 — PRIVILEGE SNAPSHOT OF THIS PROCESS.
+        //
+        // EXPECTED OUTCOME, WRITTEN FIRST: an ordinary third-party development
+        // build. uid 501 (mobile), CS_VALID|CS_SIGNED set, CS_PLATFORM_BINARY
+        // CLEAR, get-task-allow probably TRUE (a debug build), no ESCALATING
+        // entitlement of any kind, container under
+        // /var/mobile/Containers/Data/Application/<UUID>, and /private/var/mobile
+        // NOT listable (sandbox denies readdir on the home directory even though
+        // the container lives beneath it). Anything stronger than that would be a
+        // finding in its own right and gets its own summary value — and, unlike
+        // the previous draft, the entitlement measurement is actually WIRED INTO
+        // that decision, so it can produce it.
+        // All csops operations used here are READ-ONLY.
+        // ═══════════════════════════════════════════════════════════════════
+        if (isr_stopped()) {
+            a90_snapshot_verdict = @"SNAPSHOT_NOT_EVALUATED";
+            a90_privilege_summary = @"NOT_EVALUATED";
+            a90_always(@"JB90-A: PART2 snapshot NOT EVALUATED -- stop requested; no privilege claim may be made from this run");
+        } else {
+            a90_always(@"JB90-A: === PART 2: what does THIS process actually hold? ===");
+
+            // Part 2 keeps its OWN abort flag. A stop during the path probes says
+            // nothing about whether part 1's connection census completed, and
+            // folding the two together would downgrade a finished part-1 result to
+            // PARTIAL for an unrelated reason.
+            BOOL a90_p2_aborted = NO;
+            // AUDIT FIX A90-15: "parts" named nothing a reader could check, and the
+            // vagueness is what let a SUCCESSFUL section go uncredited (A90-02).
+            // These count SECTIONS of the snapshot that produced a usable
+            // measurement, versus sections attempted.
+            int a90_p2_sections_measured = 0;
+            int a90_p2_sections_attempted = 0;
+
+            BOOL a90_ent_blob_measured = NO;    // the kernel answered about entitlements, either way
+            BOOL a90_sectask_queried   = NO;    // SecTask was actually interrogated
+            BOOL a90_varmobile_probed  = NO;    // the /private/var/mobile probe actually ran
+            int  a90_ent_escalating_present = 0;
+            NSMutableArray *a90_ent_escalating_list = [NSMutableArray array];
+
+            // --- ids.
+            pid_t a90_pid = getpid();
+            uid_t a90_uid = getuid();
+            uid_t a90_euid = geteuid();
+            gid_t a90_gid = getgid();
+            a90_snapshot[@"pid"] = @((int)a90_pid);
+            a90_snapshot[@"uid"] = @((int)a90_uid);
+            a90_snapshot[@"euid"] = @((int)a90_euid);
+            a90_snapshot[@"gid"] = @((int)a90_gid);
+            a90_always([NSString stringWithFormat:@"JB90-A: P2 ids pid=%d uid=%d euid=%d gid=%d",
+                        (int)a90_pid, (int)a90_uid, (int)a90_euid, (int)a90_gid]);
+
+            // --- SECTION 1: csops CS_OPS_STATUS (op 0). Signature is exactly
+            //     int csops(pid_t, unsigned int, void *, size_t) -- not variadic,
+            //     so a fixed-arity typedef is correct.
+            typedef int (*a90_csops_fn)(pid_t, unsigned int, void *, size_t);
+            a90_csops_fn a90_f_csops = (a90_csops_fn)dlsym(RTLD_DEFAULT, "csops");
+            unsigned int a90_csflags = 0;
+            BOOL a90_csflags_ok = NO;
+            a90_p2_sections_attempted++;
+            if (a90_f_csops != NULL) {
+                errno = 0;
+                int a90_csrc = a90_f_csops(a90_pid, 0u, &a90_csflags, sizeof(a90_csflags));
+                int a90_cserr = errno;
+                if (a90_csrc == 0) {
+                    a90_csflags_ok = YES;
+                    a90_p2_sections_measured++;
+                    a90_snapshot[@"csops_status_flags"] = [NSString stringWithFormat:@"0x%08X", a90_csflags];
+                    // Bit names from xnu bsd/sys/codesign.h.
+                    NSMutableArray *a90_bits = [NSMutableArray array];
+                    if (a90_csflags & 0x00000001u) { [a90_bits addObject:@"CS_VALID"]; }
+                    if (a90_csflags & 0x00000002u) { [a90_bits addObject:@"CS_ADHOC"]; }
+                    if (a90_csflags & 0x00000004u) { [a90_bits addObject:@"CS_GET_TASK_ALLOW"]; }
+                    if (a90_csflags & 0x00000008u) { [a90_bits addObject:@"CS_INSTALLER"]; }
+                    if (a90_csflags & 0x00000010u) { [a90_bits addObject:@"CS_FORCED_LV"]; }
+                    if (a90_csflags & 0x00000020u) { [a90_bits addObject:@"CS_INVALID_ALLOWED"]; }
+                    if (a90_csflags & 0x00000100u) { [a90_bits addObject:@"CS_HARD"]; }
+                    if (a90_csflags & 0x00000200u) { [a90_bits addObject:@"CS_KILL"]; }
+                    if (a90_csflags & 0x00000400u) { [a90_bits addObject:@"CS_CHECK_EXPIRATION"]; }
+                    if (a90_csflags & 0x00000800u) { [a90_bits addObject:@"CS_RESTRICT"]; }
+                    if (a90_csflags & 0x00001000u) { [a90_bits addObject:@"CS_ENFORCEMENT"]; }
+                    if (a90_csflags & 0x00002000u) { [a90_bits addObject:@"CS_REQUIRE_LV"]; }
+                    if (a90_csflags & 0x00004000u) { [a90_bits addObject:@"CS_ENTITLEMENTS_VALIDATED"]; }
+                    if (a90_csflags & 0x00008000u) { [a90_bits addObject:@"CS_NVRAM_UNRESTRICTED"]; }
+                    if (a90_csflags & 0x00010000u) { [a90_bits addObject:@"CS_RUNTIME"]; }
+                    if (a90_csflags & 0x00020000u) { [a90_bits addObject:@"CS_LINKER_SIGNED"]; }
+                    if (a90_csflags & 0x01000000u) { [a90_bits addObject:@"CS_KILLED"]; }
+                    if (a90_csflags & 0x02000000u) { [a90_bits addObject:@"CS_DYLD_PLATFORM"]; }
+                    if (a90_csflags & 0x04000000u) { [a90_bits addObject:@"CS_PLATFORM_BINARY"]; }
+                    if (a90_csflags & 0x08000000u) { [a90_bits addObject:@"CS_PLATFORM_PATH"]; }
+                    if (a90_csflags & 0x10000000u) { [a90_bits addObject:@"CS_DEBUGGED"]; }
+                    if (a90_csflags & 0x20000000u) { [a90_bits addObject:@"CS_SIGNED"]; }
+                    if (a90_csflags & 0x40000000u) { [a90_bits addObject:@"CS_DEV_CODE"]; }
+                    a90_snapshot[@"csops_status_bits"] = a90_bits;
+                    a90_always([NSString stringWithFormat:@"JB90-A: P2 csops(CS_OPS_STATUS)=0 flags=0x%08X [%@]",
+                                a90_csflags, [a90_bits componentsJoinedByString:@"|"]]);
+                } else {
+                    a90_snapshot[@"csops_status_flags"] = [NSString stringWithFormat:@"FAILED rc=%d errno=%d", a90_csrc, a90_cserr];
+                    a90_always([NSString stringWithFormat:@"JB90-A: P2 csops(CS_OPS_STATUS) FAILED rc=%d errno=%d -- CS flags NOT measured", a90_csrc, a90_cserr]);
+                }
+            } else {
+                a90_snapshot[@"csops_status_flags"] = @"NOT_EVALUATED_SYMBOL_MISSING";
+                a90_always(@"JB90-A: P2 csops unresolved via dlsym -- CS flags NOT measured (this is not 'no flags set')");
+            }
+
+            // --- SECTION 2: csops CS_OPS_ENTITLEMENTS_BLOB (op 7): the kernel's
+            //     OWN copy of this binary's entitlements. This is the measurement
+            //     that distinguishes "requested in a plist" from "granted".
+            //     Protocol: a short first call returns ERANGE and leaves the
+            //     CS_GenericBlob header (BE magic 0xfade7171, BE length) in the
+            //     caller's buffer; the second call reads the whole blob.
+            //
+            //     AUDIT FIX A90-02, THE THIRD OUTCOME. xnu's csops_copy_token,
+            //     which serves this op, does
+            //         if (NULL == start) { start = fakeheader; length = sizeof(fakeheader); }
+            //     with an ALL-ZERO eight-byte header, and returns 0, when the
+            //     process has no entitlements blob at all. rc==0, magic==0, len==0
+            //     therefore means the kernel affirmatively answered "this binary
+            //     carries NO entitlement blob" — for a vector whose whole purpose
+            //     is to separate requested from granted, the single most
+            //     informative result available. The previous draft filed it under
+            //     "header not recognised / NOT measured", i.e. threw away a
+            //     measured negative as a never-evaluated, cost itself a measured
+            //     section, and left the privilege summary without an input.
+            a90_p2_sections_attempted++;
+            NSString *a90_ent_blob_state = @"NOT_EVALUATED";
+            int a90_ent_keylike_runs = 0;   // NAME SAYS WHAT IT COUNTS: runs of ASCII
+                                            // in the blob that LOOK like reverse-DNS
+                                            // keys. Entitlement VALUES look like that
+                                            // too, so this is a string census, not a
+                                            // key list, and it is NOT a count of
+                                            // entitlements.
+            NSMutableArray *a90_ent_strings = [NSMutableArray array];
+            if (a90_f_csops != NULL) {
+                unsigned char a90_ehdr[32];
+                memset(a90_ehdr, 0, sizeof(a90_ehdr));
+                errno = 0;
+                int a90_erc = a90_f_csops(a90_pid, 7u, a90_ehdr, sizeof(a90_ehdr));
+                int a90_eerr = errno;
+                unsigned int a90_emagic = ((unsigned int)a90_ehdr[0] << 24) | ((unsigned int)a90_ehdr[1] << 16) |
+                                          ((unsigned int)a90_ehdr[2] << 8)  |  (unsigned int)a90_ehdr[3];
+                unsigned int a90_elen   = ((unsigned int)a90_ehdr[4] << 24) | ((unsigned int)a90_ehdr[5] << 16) |
+                                          ((unsigned int)a90_ehdr[6] << 8)  |  (unsigned int)a90_ehdr[7];
+                a90_snapshot[@"ent_blob_probe_rc"] = [NSString stringWithFormat:@"rc=%d errno=%d magic=0x%08X len=%u",
+                                                      a90_erc, a90_eerr, a90_emagic, a90_elen];
+                a90_always([NSString stringWithFormat:@"JB90-A: P2 csops(CS_OPS_ENTITLEMENTS_BLOB) probe rc=%d errno=%d magic=0x%08X len=%u",
+                            a90_erc, a90_eerr, a90_emagic, a90_elen]);
+
+                if (a90_erc == 0 && a90_emagic == 0u && a90_elen == 0u) {
+                    a90_ent_blob_measured = YES;
+                    a90_p2_sections_measured++;
+                    a90_ent_blob_state = @"MEASURED_NO_ENTITLEMENT_BLOB";
+                    a90_snapshot[@"ent_blob_bytes"] = @0;
+                    a90_snapshot[@"ent_blob_form"] = @"NONE";
+                    a90_always(@"JB90-A: P2 MEASURED: kernel returned an all-zero blob header with rc=0 -- this process carries NO entitlement blob at all");
+                } else if ((a90_emagic == 0xfade7171u || a90_emagic == 0xfade7172u) &&
+                           a90_elen > 8u && a90_elen <= (1u << 20)) {
+                    // 0xfade7171 is CSMAGIC_EMBEDDED_ENTITLEMENTS; 0xfade7172 is
+                    // the DER form used from iOS 15 onward. Anything else is
+                    // rejected rather than parsed as noise.
+                    unsigned char *a90_ebuf = (unsigned char *)malloc((size_t)a90_elen);
+                    if (a90_ebuf != NULL) {
+                        memset(a90_ebuf, 0, (size_t)a90_elen);
+                        errno = 0;
+                        int a90_erc2 = a90_f_csops(a90_pid, 7u, a90_ebuf, (size_t)a90_elen);
+                        int a90_eerr2 = errno;
+                        if (a90_erc2 == 0) {
+                            a90_ent_blob_measured = YES;
+                            a90_p2_sections_measured++;
+                            a90_ent_blob_state = @"MEASURED_BLOB_PRESENT";
+                            a90_snapshot[@"ent_blob_bytes"] = @((int)a90_elen);
+                            a90_snapshot[@"ent_blob_form"] = (a90_emagic == 0xfade7172u) ? @"DER" : @"XML_OR_PLIST";
+                            // String census. Runs of [A-Za-z0-9._-] of length >= 8
+                            // containing a '.' are recorded. Deliberately dumb and
+                            // deliberately named for what it does.
+                            char a90_run[192];
+                            int a90_rl = 0;
+                            int a90_hasdot = 0;
+                            for (unsigned int a90_bi = 8; a90_bi <= a90_elen; a90_bi++) {
+                                int a90_ch = (a90_bi < a90_elen) ? (int)a90_ebuf[a90_bi] : -1;
+                                int a90_isk = (a90_ch >= 'a' && a90_ch <= 'z') || (a90_ch >= 'A' && a90_ch <= 'Z') ||
+                                              (a90_ch >= '0' && a90_ch <= '9') || a90_ch == '.' || a90_ch == '-' || a90_ch == '_';
+                                if (a90_isk && a90_rl < (int)sizeof(a90_run) - 1) {
+                                    if (a90_ch == '.') { a90_hasdot = 1; }
+                                    a90_run[a90_rl++] = (char)a90_ch;
+                                } else {
+                                    if (a90_rl >= 8 && a90_hasdot) {
+                                        a90_run[a90_rl] = '\0';
+                                        NSString *a90_s = [NSString stringWithUTF8String:a90_run];
+                                        if (a90_s != nil) {
+                                            a90_ent_keylike_runs++;
+                                            if ([a90_ent_strings count] < 64 && ![a90_ent_strings containsObject:a90_s]) {
+                                                [a90_ent_strings addObject:a90_s];
+                                            }
+                                        }
+                                    }
+                                    a90_rl = 0;
+                                    a90_hasdot = 0;
+                                }
+                            }
+                            a90_snapshot[@"ent_blob_keylike_run_count"] = @(a90_ent_keylike_runs);
+                            a90_snapshot[@"ent_blob_keylike_strings"] = a90_ent_strings;
+                            a90_always([NSString stringWithFormat:@"JB90-A: P2 entitlement blob %u bytes form=%@ keylike_ascii_runs=%d (runs include VALUES, not only keys; this is NOT an entitlement count)",
+                                        a90_elen, (a90_emagic == 0xfade7172u) ? @"DER" : @"XML", a90_ent_keylike_runs]);
+                            // AUDIT FIX A9 / A90-10. This dump is ROUTINE DETAIL by
+                            // the code's own admission (it mixes keys and values)
+                            // and used to send up to 64 lines through the NEVER-
+                            // capped emitter, each costing a main-thread SwiftUI
+                            // append plus scrollTo AND an open/write/fsync/close.
+                            // With the 14 UC lines, 4 provider lines, the census
+                            // and the 6 path lines that pushed the vector past 100
+                            // uncapped fsync+main-thread round trips — watchdog and
+                            // jetsam exposure, and a kill here takes down the five
+                            // sibling vectors that have not run yet. It now goes
+                            // through the cap, bounded independently, with ONE
+                            // uncapped line saying where the full list lives so the
+                            // truncation is never silent.
+                            for (NSUInteger a90_si = 0; a90_si < [a90_ent_strings count] && a90_si < 24; a90_si++) {
+                                a90_emit([NSString stringWithFormat:@"JB90-A: P2 ent-string[%lu] %@",
+                                          (unsigned long)a90_si, a90_ent_strings[a90_si]]);
+                            }
+                            if ([a90_ent_strings count] > 24) {
+                                a90_always([NSString stringWithFormat:@"JB90-A: P2 %lu further entitlement-blob strings not logged; full list in results[vecA_snapshot][ent_blob_keylike_strings]",
+                                            (unsigned long)([a90_ent_strings count] - 24)]);
+                            }
+                        } else {
+                            a90_ent_blob_state = @"NOT_EVALUATED_FULL_READ_FAILED";
+                            a90_snapshot[@"ent_blob_bytes"] = [NSString stringWithFormat:@"FAILED rc=%d errno=%d", a90_erc2, a90_eerr2];
+                            a90_always([NSString stringWithFormat:@"JB90-A: P2 entitlement blob full read FAILED rc=%d errno=%d -- entitlements NOT measured via csops", a90_erc2, a90_eerr2]);
+                        }
+                        free(a90_ebuf);
+                        a90_ebuf = NULL;
+                    } else {
+                        a90_ent_blob_state = @"NOT_EVALUATED_MALLOC_FAILED";
+                        a90_snapshot[@"ent_blob_bytes"] = @"MALLOC_FAILED";
+                    }
+                } else {
+                    a90_ent_blob_state = @"NOT_EVALUATED_NO_VALID_HEADER";
+                    a90_snapshot[@"ent_blob_bytes"] = @"NOT_EVALUATED_NO_VALID_HEADER";
+                    a90_always(@"JB90-A: P2 entitlement blob header not recognised -- entitlements NOT measured via csops (this is not 'no entitlements')");
+                }
+            } else {
+                a90_ent_blob_state = @"NOT_EVALUATED_SYMBOL_MISSING";
+                a90_snapshot[@"ent_blob_bytes"] = @"NOT_EVALUATED_SYMBOL_MISSING";
+            }
+            a90_snapshot[@"ent_blob_state"] = a90_ent_blob_state;
+
+            // --- csops CS_OPS_TEAMID (op 14), read-only. Ancillary, not a section.
+            if (a90_f_csops != NULL) {
+                char a90_tid[128];
+                memset(a90_tid, 0, sizeof(a90_tid));
+                errno = 0;
+                int a90_trc = a90_f_csops(a90_pid, 14u, a90_tid, sizeof(a90_tid));
+                int a90_terr = errno;
+                a90_tid[sizeof(a90_tid) - 1] = '\0';
+                if (a90_trc == 0) {
+                    // The reply is a CS_GenericBlob: magic+length then the team id.
+                    // The buffer was zeroed and its last byte forced to NUL, so the
+                    // read at +8 is in bounds and terminated whatever came back.
+                    NSString *a90_tstr = [NSString stringWithUTF8String:(a90_tid + 8)];
+                    a90_snapshot[@"csops_teamid"] = (a90_tstr != nil) ? a90_tstr : @"<non-utf8>";
+                    a90_always([NSString stringWithFormat:@"JB90-A: P2 csops(CS_OPS_TEAMID)=0 teamid=%@",
+                                (a90_tstr != nil) ? a90_tstr : @"<non-utf8>"]);
+                } else {
+                    a90_snapshot[@"csops_teamid"] = [NSString stringWithFormat:@"FAILED rc=%d errno=%d", a90_trc, a90_terr];
+                    a90_always([NSString stringWithFormat:@"JB90-A: P2 csops(CS_OPS_TEAMID) FAILED rc=%d errno=%d", a90_trc, a90_terr]);
+                }
+            } else {
+                a90_snapshot[@"csops_teamid"] = @"NOT_EVALUATED_SYMBOL_MISSING";
+            }
+
+            // --- SECTION 3: SecTaskCopyValueForEntitlement. Security.framework is
+            //     not #included by this file, so SecTaskRef is carried as void *
+            //     and the two entry points are resolved by hand:
+            //       SecTaskRef SecTaskCreateFromSelf(CFAllocatorRef);
+            //       CFTypeRef  SecTaskCopyValueForEntitlement(SecTaskRef, CFStringRef, CFErrorRef *);
+            //     The error out-parameter is passed as NULL, which is documented
+            //     as allowed and avoids leaking a CFErrorRef we would never read.
+            //     A NULL return means "this process does not carry that
+            //     entitlement" and is recorded as ABSENT -- the expected answer for
+            //     every escalating key below.
+            //
+            //     THE KEYS ARE SPLIT (audit-1 A5 refined by audit-2 A90-03).
+            //     application-identifier, team-identifier and get-task-allow are
+            //     present on EVERY ordinary development build, so a naive
+            //     "any entitlement present" test would flag every run. Only the
+            //     ESCALATING subset feeds the privilege summary.
+            a90_p2_sections_attempted++;
+            typedef void *a90_sectask_t;
+            typedef a90_sectask_t (*a90_sectask_self_fn)(CFAllocatorRef);
+            typedef CFTypeRef (*a90_sectask_ent_fn)(a90_sectask_t, CFStringRef, CFErrorRef *);
+            void *a90_sec = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY | RTLD_LOCAL);
+            void *a90_sech = (a90_sec != NULL) ? a90_sec : RTLD_DEFAULT;
+            a90_sectask_self_fn a90_f_sectask = (a90_sectask_self_fn)dlsym(a90_sech, "SecTaskCreateFromSelf");
+            a90_sectask_ent_fn  a90_f_secent  = (a90_sectask_ent_fn)dlsym(a90_sech, "SecTaskCopyValueForEntitlement");
+            NSMutableDictionary *a90_ents = [NSMutableDictionary dictionary];
+            int a90_ent_present = 0;
+            int a90_ent_absent = 0;
+            NSSet *a90_escalating_keys = [NSSet setWithObjects:
+                                          @"platform-application",
+                                          @"com.apple.private.security.no-sandbox",
+                                          @"com.apple.private.security.container-required",
+                                          @"task_for_pid-allow",
+                                          @"com.apple.system-task-ports",
+                                          @"dynamic-codesigning",
+                                          @"com.apple.security.exception.iokit-user-client-class",
+                                          @"com.apple.private.iokit.IOSurfaceRoot",
+                                          @"com.apple.private.iokit.user-access",
+                                          @"com.apple.private.memorystatus", nil];
+            if (a90_f_sectask != NULL && a90_f_secent != NULL) {
+                a90_sectask_t a90_task = a90_f_sectask(NULL);
+                if (a90_task != NULL) {
+                    a90_sectask_queried = YES;
+                    a90_p2_sections_measured++;
+                    // Keys chosen because each one, if present, would change what
+                    // this probe is allowed to conclude. Ordinary first, then the
+                    // escalating ones whose absence is the point.
+                    NSArray *a90_keys = @[@"application-identifier",
+                                          @"com.apple.developer.team-identifier",
+                                          @"get-task-allow",
+                                          @"com.apple.security.application-groups",
+                                          @"keychain-access-groups",
+                                          @"com.apple.developer.kernel.increased-memory-limit",
+                                          @"platform-application",
+                                          @"com.apple.private.security.no-sandbox",
+                                          @"com.apple.private.security.container-required",
+                                          @"task_for_pid-allow",
+                                          @"com.apple.system-task-ports",
+                                          @"dynamic-codesigning",
+                                          @"com.apple.security.exception.iokit-user-client-class",
+                                          @"com.apple.private.iokit.IOSurfaceRoot",
+                                          @"com.apple.private.iokit.user-access",
+                                          @"com.apple.private.memorystatus"];
+                    for (NSUInteger a90_ki = 0; a90_ki < [a90_keys count]; a90_ki++) {
+                        NSString *a90_key = a90_keys[a90_ki];
+                        CFTypeRef a90_val = a90_f_secent(a90_task, (__bridge CFStringRef)a90_key, NULL);
+                        if (a90_val != NULL) {
+                            a90_ent_present++;
+                            CFStringRef a90_desc = CFCopyDescription(a90_val);
+                            NSString *a90_dstr = (a90_desc != NULL) ? [NSString stringWithString:(__bridge NSString *)a90_desc] : @"<no-description>";
+                            if (a90_desc != NULL) { CFRelease(a90_desc); }
+                            a90_ents[a90_key] = a90_dstr;
+                            if ([a90_escalating_keys containsObject:a90_key]) {
+                                a90_ent_escalating_present++;
+                                [a90_ent_escalating_list addObject:a90_key];
+                                a90_always([NSString stringWithFormat:@"JB90-A: P2 ESCALATING ENTITLEMENT PRESENT %@ = %@", a90_key, a90_dstr]);
+                            } else {
+                                // Present entitlements are decisive: never capped.
+                                a90_always([NSString stringWithFormat:@"JB90-A: P2 ENTITLEMENT PRESENT %@ = %@", a90_key, a90_dstr]);
+                            }
+                            CFRelease(a90_val);
+                        } else {
+                            a90_ent_absent++;
+                            a90_ents[a90_key] = @"ABSENT";
+                            a90_emit([NSString stringWithFormat:@"JB90-A: P2 entitlement absent: %@", a90_key]);
+                        }
+                    }
+                    CFRelease((CFTypeRef)a90_task);
+                    a90_always([NSString stringWithFormat:@"JB90-A: P2 SecTask queried %lu keys: present=%d absent=%d escalating_present=%d",
+                                (unsigned long)[a90_keys count], a90_ent_present, a90_ent_absent, a90_ent_escalating_present]);
+                } else {
+                    a90_always(@"JB90-A: P2 SecTaskCreateFromSelf returned NULL -- entitlements NOT measured via SecTask; this is not evidence of absence");
+                }
+            } else {
+                // The brief asks explicitly: if SecTask is unavailable, SAY SO.
+                a90_always([NSString stringWithFormat:@"JB90-A: P2 SecTask UNAVAILABLE (SecTaskCreateFromSelf=%p SecTaskCopyValueForEntitlement=%p) -- entitlements NOT measured via SecTask; this is not evidence of absence",
+                            (void *)a90_f_sectask, (void *)a90_f_secent]);
+            }
+            a90_snapshot[@"sectask_available"] = (a90_f_sectask != NULL && a90_f_secent != NULL) ? @"YES" : @"NO";
+            a90_snapshot[@"sectask_queried"] = a90_sectask_queried ? @"YES" : @"NO";
+            a90_snapshot[@"sectask_entitlements"] = a90_ents;
+            a90_snapshot[@"sectask_present_count"] = @(a90_ent_present);
+            a90_snapshot[@"sectask_absent_count"] = @(a90_ent_absent);
+            a90_snapshot[@"sectask_escalating_present_count"] = @(a90_ent_escalating_present);
+            a90_snapshot[@"sectask_escalating_present"] = a90_ent_escalating_list;
+
+            // --- SECTION 4: container and bundle paths.
+            //     AUDIT FIX A90-12: +[NSString stringWithUTF8String:] returns nil
+            //     for bytes that are not valid UTF-8, and setObject:forKeyedSubscript:
+            //     with a nil value REMOVES the key. A non-UTF8 HOME therefore used
+            //     to delete the field from the snapshot while the log line printed
+            //     "(null)" — a missing measurement presented as a measured blank.
+            //     "unset", "set but unreadable" and "set and readable" are three
+            //     distinct recorded values here.
+            a90_p2_sections_attempted++;
+            NSString *a90_home = NSHomeDirectory();
+            NSString *a90_tmp  = NSTemporaryDirectory();
+            NSString *a90_bund = [[NSBundle mainBundle] bundlePath];
+            const char *a90_envhome = getenv("HOME");
+            const char *a90_envcffix = getenv("CFFIXED_USER_HOME");
+            NSString *a90_envhome_s  = (a90_envhome != NULL) ? [NSString stringWithUTF8String:a90_envhome] : nil;
+            NSString *a90_envcffix_s = (a90_envcffix != NULL) ? [NSString stringWithUTF8String:a90_envcffix] : nil;
+            a90_snapshot[@"home"] = (a90_home != nil) ? a90_home : @"<nil>";
+            a90_snapshot[@"tmp"] = (a90_tmp != nil) ? a90_tmp : @"<nil>";
+            a90_snapshot[@"bundle"] = (a90_bund != nil) ? a90_bund : @"<nil>";
+            a90_snapshot[@"env_HOME"] = (a90_envhome == NULL) ? @"<unset>"
+                                        : ((a90_envhome_s != nil) ? a90_envhome_s : @"<non-utf8>");
+            a90_snapshot[@"env_CFFIXED_USER_HOME"] = (a90_envcffix == NULL) ? @"<unset>"
+                                        : ((a90_envcffix_s != nil) ? a90_envcffix_s : @"<non-utf8>");
+            if (a90_home != nil) { a90_p2_sections_measured++; }
+            a90_always([NSString stringWithFormat:@"JB90-A: P2 container home=%@", (a90_home != nil) ? a90_home : @"<nil>"]);
+            a90_always([NSString stringWithFormat:@"JB90-A: P2 bundle=%@", (a90_bund != nil) ? a90_bund : @"<nil>"]);
+            a90_always([NSString stringWithFormat:@"JB90-A: P2 env HOME=%@ CFFIXED_USER_HOME=%@",
+                        a90_snapshot[@"env_HOME"], a90_snapshot[@"env_CFFIXED_USER_HOME"]]);
+
+            // --- SECTION 5: is /private/var/mobile reachable? "Reachable" is three
+            //     separate questions and they are answered separately, because a
+            //     probe that reports only access() would call a stat-able-but-
+            //     unlistable directory "reachable".
+            a90_p2_sections_attempted++;
+            NSMutableArray *a90_paths = [NSMutableArray array];
+            BOOL a90_varmobile_listable = NO;
+            NSArray *a90_probe_paths = @[@"/private/var/mobile",
+                                         @"/private/var/mobile/Library",
+                                         @"/private/var/mobile/Containers",
+                                         @"/private/var/root",
+                                         @"/private/var/db",
+                                         @"/"];
+            for (NSUInteger a90_pi2 = 0; a90_pi2 < [a90_probe_paths count]; a90_pi2++) {
+                if (isr_stopped()) { a90_p2_aborted = YES; break; }
+                NSString *a90_p = a90_probe_paths[a90_pi2];
+                const char *a90_cp = [a90_p fileSystemRepresentation];
+                errno = 0;
+                int a90_ar = access(a90_cp, R_OK);
+                int a90_aerr = errno;
+                errno = 0;
+                int a90_ax = access(a90_cp, X_OK);
+                int a90_axerr = errno;
+                struct stat a90_st;
+                memset(&a90_st, 0, sizeof(a90_st));
+                errno = 0;
+                int a90_sr = stat(a90_cp, &a90_st);
+                int a90_serr = errno;
+                // The decisive test: can we actually enumerate it?
+                int a90_entries = 0;
+                int a90_derr = 0;
+                errno = 0;
+                DIR *a90_d = opendir(a90_cp);
+                if (a90_d != NULL) {
+                    struct dirent *a90_de = NULL;
+                    while (a90_entries < 512 && (a90_de = readdir(a90_d)) != NULL) { a90_entries++; }
+                    closedir(a90_d);
+                    if ([a90_p isEqualToString:@"/private/var/mobile"]) { a90_varmobile_listable = YES; }
+                } else {
+                    a90_derr = errno;
+                    a90_entries = -1;   // -1 means NOT LISTED, never "empty directory"
+                }
+                if ([a90_p isEqualToString:@"/private/var/mobile"]) { a90_varmobile_probed = YES; }
+                NSString *a90_pl = [NSString stringWithFormat:@"%@ access_r=%d(errno=%d) access_x=%d(errno=%d) stat=%d(errno=%d,mode=0%o) opendir=%@ entries=%@",
+                                    a90_p, a90_ar, (a90_ar == 0) ? 0 : a90_aerr, a90_ax, (a90_ax == 0) ? 0 : a90_axerr,
+                                    a90_sr, (a90_sr == 0) ? 0 : a90_serr, (unsigned int)(a90_st.st_mode & 07777),
+                                    (a90_d != NULL) ? @"OK" : [NSString stringWithFormat:@"FAIL(errno=%d)", a90_derr],
+                                    (a90_entries >= 0) ? [NSString stringWithFormat:@"%d%@", a90_entries, (a90_entries >= 512) ? @"+" : @""] : @"NOT_LISTED"];
+                [a90_paths addObject:a90_pl];
+                a90_always([NSString stringWithFormat:@"JB90-A: P2 path %@", a90_pl]);
+            }
+            a90_snapshot[@"path_probes"] = a90_paths;
+            a90_snapshot[@"var_mobile_probed"] = a90_varmobile_probed ? @"YES" : @"NO";
+            a90_snapshot[@"var_mobile_listable"] = a90_varmobile_listable ? @"YES" : @"NO";
+            if ([a90_paths count] == [a90_probe_paths count]) { a90_p2_sections_measured++; }
+
+            if (a90_p2_aborted) {
+                a90_snapshot_verdict = @"SNAPSHOT_PARTIAL_STOPPED";
+            } else {
+                a90_snapshot_verdict = (a90_p2_sections_measured == a90_p2_sections_attempted) ? @"SNAPSHOT_FULL" : @"SNAPSHOT_PARTIAL";
+            }
+            a90_snapshot[@"p2_stopped_mid"] = a90_p2_aborted ? @"YES" : @"NO";
+            a90_snapshot[@"p2_sections_measured"] = @(a90_p2_sections_measured);
+            a90_snapshot[@"p2_sections_attempted"] = @(a90_p2_sections_attempted);
+
+            // DERIVED PRIVILEGE SUMMARY. AUDIT FIX A5 / A90-03, and this is the
+            // sentence the whole of Part 2 exists to produce, so it is wired to
+            // every input it claims to rest on:
+            //  (a) an ESCALATING entitlement flips it. The old code computed the
+            //      SecTask sweep and then discarded it, so a build carrying
+            //      task_for_pid-allow or com.apple.private.security.no-sandbox
+            //      would print ENTITLEMENT PRESENT in the log and still be
+            //      published, in the machine-readable field downstream vectors
+            //      quote, as UNPRIVILEGED_SANDBOXED_THIRD_PARTY — a decision rule
+            //      that could not return the outcome the data called for.
+            //  (b) it REFUSES to say "unprivileged" when any input is missing. The
+            //      old guard tested only the CS flags, so with SecTask unavailable
+            //      and the blob unreadable it still asserted UNPRIVILEGED on the
+            //      strength of three bits with the entitlement evidence entirely
+            //      absent — an unmeasured input producing a positive "this process
+            //      holds nothing" claim.
+            //  (c) NOT_EVALUATED_INCOMPLETE names WHICH input was missing, so the
+            //      negative is diagnosable rather than mute.
+            BOOL a90_ent_evidence = (a90_ent_blob_measured || a90_sectask_queried);
+            if (!a90_csflags_ok || !a90_ent_evidence || !a90_varmobile_probed || a90_p2_aborted) {
+                a90_privilege_summary = [NSString stringWithFormat:@"NOT_EVALUATED_INCOMPLETE(csflags=%@,entitlement_evidence=%@,varmobile_probed=%@,stopped=%@)",
+                                         a90_csflags_ok ? @"YES" : @"NO",
+                                         a90_ent_evidence ? @"YES" : @"NO",
+                                         a90_varmobile_probed ? @"YES" : @"NO",
+                                         a90_p2_aborted ? @"YES" : @"NO"];
+            } else {
+                BOOL a90_platform = ((a90_csflags & 0x04000000u) != 0);
+                BOOL a90_root = (a90_uid == 0 || a90_euid == 0);
+                if (a90_root || a90_platform || a90_varmobile_listable || a90_ent_escalating_present > 0) {
+                    a90_privilege_summary = [NSString stringWithFormat:@"UNEXPECTED_PRIVILEGE(root=%@,platform=%@,varmobile_listable=%@,escalating_entitlements=%d)",
+                                             a90_root ? @"YES" : @"NO", a90_platform ? @"YES" : @"NO",
+                                             a90_varmobile_listable ? @"YES" : @"NO", a90_ent_escalating_present];
+                } else if (!a90_sectask_queried) {
+                    // The kernel's blob answered, but the per-key sweep did not run,
+                    // so "no escalating entitlement" rests on the blob alone. Say so
+                    // rather than borrow the stronger claim's wording.
+                    a90_privilege_summary = @"UNPRIVILEGED_SANDBOXED_THIRD_PARTY_SECTASK_KEYS_UNCHECKED";
+                } else {
+                    a90_privilege_summary = @"UNPRIVILEGED_SANDBOXED_THIRD_PARTY";
+                }
+            }
+            a90_always([NSString stringWithFormat:@"JB90-A: P2 PRIVILEGE SUMMARY %@ (%@, %d/%d sections measured)",
+                        a90_privilege_summary, a90_snapshot_verdict,
+                        a90_p2_sections_measured, a90_p2_sections_attempted]);
+        }
+
+        // ───────────────────────────────────────────────────────────────────
+        // RESULTS AND SUMMARY.
+        // ───────────────────────────────────────────────────────────────────
+        results[@"vecA_symbol_source"]        = a90_symsrc;
+        results[@"vecA_planned_opens"]        = @(a90_planned);
+        results[@"vecA_attempted_opens"]      = @(a90_attempted);
+        results[@"vecA_opened"]               = @(a90_opened);
+        results[@"vecA_open_failed"]          = @(a90_open_failed);
+        results[@"vecA_providers_absent"]     = @(a90_targets_absent);
+        results[@"vecA_providers_lookupfail"] = @(a90_targets_lookupfail);
+        results[@"vecA_providers_enum_truncated"] = @(a90_enum_truncated);
+        results[@"vecA_svcclass_read_ok"]     = @(a90_svcclass_ok);     // the premise control
+        results[@"vecA_svcclass_read_fail"]   = @(a90_svcclass_fail);
+        results[@"vecA_ucclass_read_ok"]      = @(a90_ucclass_ok);
+        results[@"vecA_ucclass_read_fail"]    = @(a90_ucclass_fail);
+        results[@"vecA_x3_uc_equals_provider"] = @(a90_ucclass_eq_svc);
+        results[@"vecA_x3_not_evaluated"]     = @(a90_x3_not_evaluated);
+        results[@"vecA_conngetservice_ok"]    = @(a90_connsvc_ok);
+        results[@"vecA_conngetservice_fail"]  = @(a90_connsvc_fail);
+        results[@"vecA_conngetservice_null_handle"] = @(a90_connsvc_null);
+        results[@"vecA_identity_by_regid"]    = @(a90_id_by_regid);
+        results[@"vecA_identity_by_classname_only"] = @(a90_id_by_class_only);
+        results[@"vecA_identity_mismatch"]    = @(a90_id_mismatch);
+        results[@"vecA_identity_not_evaluated"] = @(a90_id_not_evaluated);
+        results[@"vecA_identity_mismatch_detail"] = a90_mismatches;
+        results[@"vecA_conforms_answered_controlled"] = @(a90_conf_answered);
+        results[@"vecA_conforms_unreliable_poscontrol_failed"] = @(a90_conf_unreliable);
+        results[@"vecA_conforms_negcontrol_bad"] = @(a90_conf_negctrl_bad);
+        results[@"vecA_conforms_IOUserClient"] = @(a90_conf_uc);
+        results[@"vecA_conforms_IOUserClient2022"] = @(a90_conf_uc2022);
+        results[@"vecA_conforms_neither"]     = @(a90_conf_neither);
+        results[@"vecA_conn_regid_ok"]        = @(a90_connregid_ok);
+        results[@"vecA_conn_regid_fail"]      = @(a90_connregid_fail);
+        results[@"vecA_conn_regid_distinct"]  = (a90_connregid_ok > 0) ? @((int)[a90_connregid_counts count]) : @(-1);
+        results[@"vecA_conn_regid_duplicates"] = @(a90_connregid_dupes);
+        results[@"vecA_close_failures"]       = @(a90_close_fail);
+        results[@"vecA_connections_unclosed"] = @(a90_opened - a90_rec_closed);
+        results[@"vecA_aborted"]              = a90_aborted ? @"YES" : @"NO";
+        results[@"vecA_started"]              = a90_started ? @"YES" : @"NO";
+        results[@"vecA_uc_class_map"]         = a90_uc_map;             // one entry PER ATTEMPT
+        results[@"vecA_report"]               = a90_report;
+        results[@"vecA_distinct_uc_classes"]  = @(a90_distinct_published);   // -1 == not evaluated
+        results[@"vecA_distinct_state"]       = a90_distinct_state;
+        results[@"vecA_per_provider"]         = a90_pp_lines;
+        results[@"vecA_type_selects_class"]   = a90_type_selects;       // answers the brief
+        results[@"vecA_x1_planned_vs_attempted"] = a90_x1_state;
+        results[@"vecA_x4_open_vs_interrogated_vs_closed"] = a90_x4_state;
+        results[@"vecA_x5_conformance_controls"] = a90_x5_state;
+        results[@"vecA_x6_conn_regid_identity"] = a90_x6_state;
+        results[@"vecA_verdict"]              = a90_verdict;
+        results[@"vecA_snapshot"]             = a90_snapshot;
+        results[@"vecA_snapshot_verdict"]     = a90_snapshot_verdict;
+        results[@"vecA_privilege_summary"]    = a90_privilege_summary;
+        results[@"vecA_suppressed_lines"]     = @(a90_suppressed);
+        // SCOPE, published as a field and not only as prose, because the previous
+        // draft's headline sentence ("the distinct count IS the number of attack
+        // surfaces") would have replaced JB89-C's error with a smaller number.
+        results[@"vecA_scope"] = @"4 provider classes, first matching node of each, 14 planned user-client types; no external method was invoked, so no externalMethod dispatch table was enumerated and no selector count was measured";
+
+        // Class census: one line per DISTINCT user-client class with how many of
+        // the opens landed on it. This is the table that replaces "opened=14".
+        {
+            NSArray *a90_census = [a90_uc_set allObjects];
+            NSMutableArray *a90_census_out = [NSMutableArray array];
+            for (NSUInteger a90_ci = 0; a90_ci < [a90_census count]; a90_ci++) {
+                NSString *a90_cn = a90_census[a90_ci];
+                NSUInteger a90_n = [a90_uc_counts countForObject:a90_cn];
+                [a90_census_out addObject:[NSString stringWithFormat:@"%@ x%lu", a90_cn, (unsigned long)a90_n]];
+                a90_always([NSString stringWithFormat:@"JB90-A: CENSUS user-client class %@ reached by %lu of %d successful opens",
+                            a90_cn, (unsigned long)a90_n, a90_opened]);
+            }
+            results[@"vecA_uc_class_census"] = a90_census_out;
+        }
+
+        a90_always(a90_x1_line);
+        a90_always(a90_x4_line);
+        a90_always([NSString stringWithFormat:@"JB90-A: X5 conformance controls -> %@ (controlled=%d poscontrol_failed=%d negcontrol_bad=%d)",
+                    a90_x5_state, a90_conf_answered, a90_conf_unreliable, a90_conf_negctrl_bad]);
+        a90_always([NSString stringWithFormat:@"JB90-A: X6 connection registry IDs -> %@ (readable=%d distinct=%d duplicates=%d)",
+                    a90_x6_state, a90_connregid_ok, (int)[a90_connregid_counts count], a90_connregid_dupes]);
+        a90_always([NSString stringWithFormat:@"JB90-A: SUMMARY opened=%d open_failed=%d ucclass_ok=%d ucclass_fail=%d svcclass_control_ok=%d/%d providers_absent=%d lookupfail=%d enum_truncated=%d close_fail=%d",
+                    a90_opened, a90_open_failed, a90_ucclass_ok, a90_ucclass_fail,
+                    a90_svcclass_ok, a90_svcclass_ok + a90_svcclass_fail,
+                    a90_targets_absent, a90_targets_lookupfail, a90_enum_truncated, a90_close_fail]);
+        a90_always([NSString stringWithFormat:@"JB90-A: SUMMARY identity regid=%d classname_only=%d MISMATCH=%d not_evaluated=%d (connsvc ok=%d null=%d fail=%d) | conforms UC=%d UC2022=%d neither=%d unreliable=%d | connregid ok=%d fail=%d | X3 violations=%d not_evaluated=%d",
+                    a90_id_by_regid, a90_id_by_class_only, a90_id_mismatch, a90_id_not_evaluated,
+                    a90_connsvc_ok, a90_connsvc_null, a90_connsvc_fail,
+                    a90_conf_uc, a90_conf_uc2022, a90_conf_neither, a90_conf_unreliable,
+                    a90_connregid_ok, a90_connregid_fail,
+                    a90_ucclass_eq_svc, a90_x3_not_evaluated]);
+        if (a90_aborted) {
+            a90_always(@"JB90-A: RUN WAS CUT SHORT -- the counters above are partial and are NOT measurements");
+        }
+        // THE ANSWER LINE. It never prints a bare number without its state, so a
+        // count obtained from a truncated run cannot be quoted as the result, and
+        // it no longer equates a class count with an attack-surface count.
+        a90_always([NSString stringWithFormat:@"JB90-A: ANSWER %d successful opens -> %@ distinct user-client classes [%@] across this 4-provider table. Per-provider type discrimination: %@.",
+                    a90_opened,
+                    (a90_distinct_published >= 0) ? [NSString stringWithFormat:@"%d", a90_distinct_published] : @"NOT_EVALUATED",
+                    a90_distinct_state, a90_type_selects]);
+        a90_always(@"JB90-A: SCOPE the open count is not a surface count, and neither is this class count: no externalMethod dispatch table was enumerated and only the first matching node of four provider classes was touched");
+        a90_always([NSString stringWithFormat:@"JB90-A: VERDICT %@ | snapshot %@ | privilege %@ | suppressed %d routine lines",
+                    a90_verdict, a90_snapshot_verdict, a90_privilege_summary, a90_suppressed]);
+
+        isr_checkpoint(@"JB90-A", @{ @"verdict": a90_verdict,
+                                     @"opened": @(a90_opened),
+                                     @"distinct_uc_classes": @(a90_distinct_published),
+                                     @"distinct_state": a90_distinct_state,
+                                     @"type_selects_class": a90_type_selects,
+                                     @"x1_planned_vs_attempted": a90_x1_state,
+                                     @"x4_open_vs_closed": a90_x4_state,
+                                     @"x5_conformance_controls": a90_x5_state,
+                                     @"x6_conn_regid_identity": a90_x6_state,
+                                     @"identity_mismatch": @(a90_id_mismatch),
+                                     @"x3_violations": @(a90_ucclass_eq_svc),
+                                     @"x3_not_evaluated": @(a90_x3_not_evaluated),
+                                     @"snapshot_verdict": a90_snapshot_verdict,
+                                     @"privilege_summary": a90_privilege_summary });
+        // ===================== END JB90 VECTOR A =====================
+        // ════════════════════════════════════════════════════════════════════
+        // JB90 VECTOR B -- Sandbox controls: the two that were never run.
+        //
+        // WHY THIS VECTOR EXISTS.
+        // JB89-A reported FILTER13_ARTIFACT. That verdict cannot be trusted,
+        // for two structural reasons that have nothing to do with the device:
+        //
+        //   (i)  Its RULE 2 (the only path to FILTER13_REAL) required that a
+        //        NONSENSE class name be DENIED under filter 13. For an
+        //        operation whose profile rule is permissive, a nonsense
+        //        argument is allowed just like a real one -- there is no rule
+        //        to match, so nothing denies. RULE 2 was therefore unsatisfiable
+        //        by construction, and RULE 1 (nonsense ALLOWed -> ARTIFACT) was
+        //        the only reachable outcome. The verdict restated its own input.
+        //
+        //   (ii) Its a89_oracle_can_deny was computed only from filter-1 and
+        //        filter-2 rows. Nothing in JB89-A ever established that the
+        //        filter-13 COLUMN is capable of returning 1 at all. An oracle
+        //        that is mute in a column cannot be used to draw a negative
+        //        conclusion about that column.
+        //
+        // So this vector runs the controls that settle it. It does NOT re-run
+        // JB89-A's matrix and it does NOT inherit JB89-A's rule set.
+        //
+        // THE FOUR CONTROLS.
+        //   C1 BOGUS OPERATION. sandbox_check has never been called here with an
+        //      operation name that does not exist in any profile. If
+        //      sandbox_check(pid, "ZZZZnotanoperation", 13, "IOSurfaceRoot")
+        //      returns 0, then rc=0 is what this process gets for an operation
+        //      that CANNOT have a rule, and rc=0 for "iokit-open" says nothing
+        //      about iokit-open. That single measurement either preserves or
+        //      destroys the whole JB89-A reading, so it is logged outside the
+        //      UI detail cap and fsynced to disk.
+        //   C2 PER-COLUMN DENY CERTIFICATION. Hunt for ANY (REAL operation,
+        //      filter 13, argument) triple that returns 1 in the PLAIN column.
+        //      If none is found anywhere in this vector,
+        //      b90_f13_realop_can_deny = 0 and the only honest verdict is
+        //      INCONCLUSIVE -- NOT "artifact".
+        //   C3 SPLIT-OPERATION SWEEP. Filters 0..15 plus {99,255,1000} against
+        //      "iokit-open", "iokit-open-service" and "iokit-open-user-client",
+        //      each with a real and a nonsense argument. JB89 swept only
+        //      "iokit-open", so it could not distinguish "filter 13 is the type
+        //      the rule graph is keyed on" from "filter 13 is operation-blind".
+        //   C4 EINVAL BOUNDARY. Where does libsandbox's filter table end? If
+        //      filter 40 is as "recognised" as filter 13, then "13 is recognised"
+        //      is not evidence of anything.
+        //
+        // EXPECTED OUTCOME, WRITTEN DOWN BEFORE THE MEASUREMENT so that a
+        // negative result is read as the answer and not as a bug in this code:
+        //
+        //   C1: EXPECT rc=0 (allow) for the bogus operation at every filter,
+        //       including 13. Reason: sandbox_check resolves an operation name
+        //       to an index in the profile's operation table; a name with no
+        //       entry has no rule to evaluate, and libsandbox's default for an
+        //       unmatched operation in a container profile is the profile's
+        //       default, which for a non-"deny default" app profile is allow.
+        //       If that is what happens, THE CORRECT CONCLUSION IS NEGATIVE:
+        //       JB89-A measured nothing about iokit-open. That is a finding.
+        //   C2: EXPECT most or all filter-13 rows to return 0, including rows
+        //       for classes an app plainly cannot open. If NOT ONE PLAIN
+        //       filter-13 call on a REAL operation in this entire vector
+        //       returns 1, the f13 column is mute and the vector says
+        //       INCONCLUSIVE, loudly.
+        //   C3: EXPECT the three operations to be INDISTINGUISHABLE (identical
+        //       return codes cell for cell), both in the aggregate and in the
+        //       filter-13 column taken alone. That would mean filter 13 is not
+        //       keyed on the operation at all.
+        //   C4: EXPECT a boundary somewhere in 16..99 -- libsandbox validates
+        //       the filter type against a table and returns -1/EINVAL past its
+        //       end. JB89-A already saw 15 accepted and 99 rejected. If the
+        //       boundary turns out to be at, say, 16 or 17, then 13 being
+        //       "recognised" is unremarkable: every value below the table size
+        //       is recognised.
+        //
+        // NONE OF THESE EXPECTATIONS IS ALLOWED TO SUBSTITUTE FOR A
+        // MEASUREMENT. Every derived field below starts at a sentinel that means
+        // "not evaluated" and is distinct from every substantive value, and no
+        // conclusion is drawn from a cell that still holds the sentinel. In
+        // particular an ERROR return (rc neither 0 nor 1) is NOT read as "not
+        // allowed": a control that errored measured nothing, and the verdict
+        // chain below says so with its own value rather than falling through
+        // into a substantive branch.
+        //
+        // ── DEFECTS FIXED IN THIS MERGED REVISION (both adversarial audits) ──
+        //  D1  vecB_c2_rows_run exported the table CAPACITY (always 29), under a
+        //      name that says "rows run", and the abort caveat pointed the
+        //      reader at exactly that key. A real completion counter
+        //      (b90_c2_rows_done) is incremented only after a row's modes have
+        //      all been stored, and the caveat names it.           [both audits]
+        //  D2  C1 read "not ALLOW" as "DENIED", so a column of four ERRORs
+        //      became positive evidence that operation names are resolved. C1
+        //      now has four reachable, separately named outcomes (allowed /
+        //      denied / argument-sensitive / errored) and the all-ERROR case
+        //      falls through to C2-C3 instead of to a substantive branch.
+        //                                                           [both audits]
+        //  D3  The binary search published b90_lo as a boundary even when it was
+        //      cut short by isr_stopped(), by an UNSET return or by the probe
+        //      cap. It now publishes only on convergence (lo == hi, no break),
+        //      so a non-answer can never "agree" with the linear sweep.
+        //                                                           [both audits]
+        //  D4  b90_anyfilter_can_deny was derived from b90_deny, which counts
+        //      filter-13 calls too, so "this column is mute" and "the oracle is
+        //      mute" shared a counter -- the exact conflation this vector
+        //      exists to correct. Replaced by b90_otherfilter_can_deny, fed
+        //      structurally by PLAIN calls whose BASE filter is not 13, plus a
+        //      narrower b90_grp4_can_deny fed by the declared control rows.
+        //                                                             [audit 1]
+        //  D5  The C4 verdict was named EINVAL_BOUNDARY_FOUND without ever
+        //      requiring the negatives to carry EINVAL, and its sentence
+        //      claimed "accepts 0..X and rejects X and above" from a sweep that
+        //      only covered 16..99. Both corrected; the truncation test is
+        //      ordered BEFORE the errno test so an unswept range is reported as
+        //      unevaluated rather than characterised.                [both audits]
+        //  D6  "if (!isr_stopped()) { ... }" silently skipped the binary search
+        //      and the stability re-measurement without setting b90_aborted and
+        //      without a log line, so a run cut there published a substantive
+        //      verdict with vecB_aborted=NO.                          [both audits]
+        //  D7  b90_f13_deny_count was fed by the C1 BOGUS-operation rows, so a
+        //      DENY for an operation that does not exist could certify that the
+        //      f13 column "resolves operation names and can refuse". The
+        //      certification now runs off b90_f13_realop_deny, which excludes
+        //      every bogus-operation call.                            [audit 1]
+        //  D8  The certification also counted FLAGGED (NO_REPORT) rows, so a
+        //      single flagged DENY could drive the headline verdict even in the
+        //      run where the vector had just printed that the flag is
+        //      UNVALIDATED. Certification is now PLAIN-only; the flagged column
+        //      is reported and never votes.                           [audit 2]
+        //  D9  OPS_INDISTINGUISHABLE was an average over 19 filters including
+        //      99/255/1000 (where all three operations are expected to error
+        //      identically) and filter 14 (an argument-TYPE mismatch), and
+        //      nothing isolated filter 13 -- the only column JB90 is about.
+        //      Aggregate, substantive-subset and filter-13-only counters are now
+        //      kept separately, each with its own verdict and a _PARTIAL
+        //      variant when fewer cells ran than the sweep plans. [audits 1 + 2]
+        //  D10 The plain-vs-flagged survey ran over C3 only while the exported
+        //      key read as global, and the four C1 filter-13 cells the headline
+        //      verdict is computed from were never compared at all. The survey
+        //      now covers C1, C2 and C3 with per-control counters, the C1
+        //      filter-13 cells have their own counter, and a disagreement there
+        //      downgrades the verdict.                            [audits 1 + 2]
+        //  D11 ~430 sandbox_check calls ran with no yield anywhere, and each
+        //      PLAIN deny also emits a sandbox violation report to sandboxd.
+        //      b90_do now yields every 24 calls, so no loop can forget to.
+        //                                                             [audit 2]
+        //  D12 Filters 16..98 have NEVER been called on this device and C4 was
+        //      the one control with no fsynced breadcrumb, so a fault there
+        //      would have been attributed to the C3 header. Every C4 call,
+        //      linear and binary, now writes a pre-call breadcrumb naming the
+        //      exact filter.                                          [audit 2]
+        //  D13 b90_c4_lin_err[] could pair a sentinel rc with a live errno
+        //      carried over from an earlier row. errno is now zeroed whenever
+        //      the rc is the sentinel.                                [audit 1]
+        //  D14 b90_storage_ok / b90_cells_filled could downgrade the verdict but
+        //      were declared inside the else-branch and never exported, so a
+        //      consumer of results[] could not see whether the arrays
+        //      reconciled. Both hoisted, initialised to the sentinel, exported.
+        //                                                         [audits 1 + 2]
+        //  D15 A sandbox_check return equal to a sentinel would have been read
+        //      downstream as "no call was made". B90_COLLIDED plus a counted,
+        //      exported, verdict-downgrading remap.                   [audit 2]
+        //  D16 b90_c2_table_overflow compared two compile-time constants and was
+        //      presented as a runtime check it can never be. Relabelled as a
+        //      static clamp with an enum capacity.                    [audit 2]
+        //  D17 The 40-line cap applied to the DISK log as well as the UI log,
+        //      dropping ~39 measured rows from the only sink that survives a
+        //      watchdog or jetsam kill. The budgets are split: disk is never
+        //      capped, the counter is renamed b90_ui_suppressed to match what it
+        //      counts, and C1's filter 0..3 control rows go through the capped
+        //      path so ~45 lines stop hitting the main thread.        [audit 2]
+        //  D18 Filter 14 is SANDBOX_FILTER_SYSCALL_NUMBER and takes an INTEGER
+        //      in the variadic slot. Its cells are recorded but excluded from
+        //      the substantive comparison AND flagged as non-reproducible across
+        //      runs (libsandbox evaluates the low 32 bits of a string-literal
+        //      address, which moves with ASLR).                   [audits 1 + 2]
+        //
+        // RAW DATA DISCIPLINE. Every return code is stored in an int array at
+        // the call site, immediately, in the same statement group as the call.
+        // No conclusion below is reconstructed from a formatted string or from
+        // an NSDictionary lookup: a prior vector did exactly that and a nil
+        // lookup (which compares equal to nothing and is falsy) silently became
+        // affirmative evidence. Dictionaries here are built FROM the int arrays
+        // for export only; they are never read back.
+        //
+        // ABI. "int sandbox_check(pid_t, const char *operation,
+        // enum sandbox_filter_type, ...);" is VARIADIC. On Apple arm64 the three
+        // NAMED arguments go in x0/x1/w2 and the variadic tail goes on the
+        // STACK. A fixed-arity typedef would put the filter argument in x3 and
+        // libsandbox would read stack garbage as the filter string. The typedef
+        // below is variadic for exactly that reason; it is the same form already
+        // used at IOSurfaceResearch.m:58023.
+        //
+        // SAFETY. sandbox_check only EVALUATES the profile. It opens no device,
+        // sends no mach message and touches no file. Risk: none. Every filter
+        // argument passed below is a valid NUL-terminated string and NEVER NULL,
+        // because for an unrecognised filter value libsandbox may still
+        // interpret the variadic slot as a char * and dereference it. A PLAIN
+        // deny additionally emits a sandbox violation report to the system log;
+        // that is the cost of measuring the real semantics, and it is part of
+        // why the run yields to the watchdog periodically.
+        //
+        // Every identifier is prefixed b90_ because all six vector blocks are
+        // pasted into ONE function scope.
+        // ════════════════════════════════════════════════════════════════════
+
+        #ifndef B90_UNSET
+        #define B90_UNSET (-999)     // "no call was made for this cell"
+        #endif
+        #ifndef B90_NOTEVAL
+        #define B90_NOTEVAL (-998)   // "derived value was never computed"
+        #endif
+        #ifndef B90_COLLIDED
+        #define B90_COLLIDED (-997)  // D15: a real return collided with a sentinel
+        #endif
+        #ifndef B90_CLS_REAL
+        #define B90_CLS_REAL  (0)    // operation name that exists (or might)
+        #endif
+        #ifndef B90_CLS_BOGUS
+        #define B90_CLS_BOGUS (1)    // operation name invented for C1
+        #endif
+        #ifndef B90_CLS_CTRL
+        #define B90_CLS_CTRL  (2)    // declared group-4 control row, other filters
+        #endif
+
+        log(@"JB90-B: === Vector B: sandbox_check controls C1 bogus-op, C2 f13 deny cert, C3 split-op sweep, C4 EINVAL boundary ===");
+        log(@"JB90-B: read-only -- sandbox_check evaluates the profile; it opens nothing");
+        isr_append_log(@"JB90-followup.log", @"JB90-B: === Vector B: sandbox_check controls C1/C2/C3/C4 ===");
+
+        typedef int (*b90_fn_sbcheck)(pid_t, const char *, int, ...);
+
+        // ---- logging: two sinks with DIFFERENT budgets (D17) -----------------
+        // log() appends to a SwiftUI @State array and scrollTo's on the MAIN
+        // thread, so it is the sink that must be capped. isr_append_log does
+        // open/write/fsync/close and is the only sink that survives a watchdog
+        // or jetsam kill, so capping it would destroy exactly the evidence the
+        // cap exists to protect. Routine rows therefore always reach disk and
+        // only ever stop reaching the UI.
+        __block int b90_ui_lines = 0;
+        __block int b90_ui_suppressed = 0;      // dropped from the UI ONLY, never from disk
+        const int b90_ui_cap = 40;
+        void (^b90_always)(NSString *) = ^(NSString *b90_l) {
+            if (b90_l == nil) { return; }
+            log(b90_l);
+            isr_append_log(@"JB90-followup.log", b90_l);
+        };
+        void (^b90_emit)(NSString *) = ^(NSString *b90_l) {
+            if (b90_l == nil) { return; }
+            isr_append_log(@"JB90-followup.log", b90_l);   // never capped
+            if (b90_ui_lines < b90_ui_cap) { b90_ui_lines++; log(b90_l); }
+            else { b90_ui_suppressed++; }
+        };
+        // Decode a sandbox_check return. 0 = allowed, 1 = denied, anything else
+        // is an error from libsandbox itself (errno carries the detail).
+        NSString *(^b90_rcname)(int) = ^NSString *(int b90_rc) {
+            if (b90_rc == B90_UNSET)    { return @"not-run"; }
+            if (b90_rc == B90_COLLIDED) { return @"SENTINEL-COLLISION"; }
+            if (b90_rc == 0) { return @"ALLOW"; }
+            if (b90_rc == 1) { return @"DENY"; }
+            return @"ERR";
+        };
+
+        // ---- accounting and state -------------------------------------------
+        __block int b90_calls = 0;              // sandbox_check invocations actually made
+        __block int b90_allow = 0;              // of those, rc == 0
+        __block int b90_deny  = 0;              // of those, rc == 1
+        __block int b90_err   = 0;              // of those, rc is neither 0 nor 1
+        __block int b90_calls_plain = 0;        // of those, PLAIN (unflagged) mode
+        __block int b90_deny_plain  = 0;
+        // PLAIN calls whose BASE filter was 13, bogus operations INCLUDED.
+        // Reported, never decisive (D7).
+        __block int b90_f13_calls_plain = 0;
+        __block int b90_f13_deny_plain  = 0;
+        // PLAIN calls whose BASE filter was 13 on an operation that is NOT one
+        // of the invented C1 names. THIS pair certifies C2 (D7 + D8).
+        __block int b90_f13_realop_calls = 0;
+        __block int b90_f13_realop_deny  = 0;
+        // FLAGGED (NO_REPORT) filter-13 calls. Reported so a flag that denies
+        // where the plain column never did is visible; it never votes (D8).
+        __block int b90_f13_calls_flag = 0;
+        __block int b90_f13_deny_flag  = 0;
+        // "Can sandbox_check deny in SOME OTHER column?" -- a DIFFERENT question
+        // from "is the f13 column mute?", and it must not share a counter with
+        // it (D4). Fed structurally by the BASE filter argument, so a row cannot
+        // be miscounted by forgetting a convention.
+        __block int b90_otherfilter_calls = 0;
+        __block int b90_otherfilter_deny  = 0;
+        // The narrower version: only the rows the C2 table DECLARES as controls.
+        __block int b90_grp4_calls = 0;
+        __block int b90_grp4_deny  = 0;
+        __block int b90_sentinel_hits = 0;      // D15
+        __block int b90_last_errno = 0;
+        __block int b90_no_report = 0;          // live operand; zeroed if not transparent
+
+        int b90_available = 0;
+        int b90_aborted = 0;                 // isr_stopped() observed mid-vector
+        int b90_nmodes = 1;                  // 1 = plain only, 2 = plain + flagged
+        int b90_no_report_value = 0;         // the value RESOLVED, kept even if dropped
+        int b90_no_report_resolved = 0;
+        int b90_no_report_validated = 0;     // 1 only if checked against a real DENY
+        int b90_flag_dropped = 0;
+        pid_t b90_pid = getpid();
+
+        NSString *b90_verdict         = @"NOT_EVALUATED_SANDBOX_CHECK_ABSENT";
+        NSString *b90_why             = @"vector did not run";
+        NSString *b90_c1_verdict      = @"C1_NOT_EVALUATED";
+        NSString *b90_ops_verdict     = @"OPS_NOT_EVALUATED";
+        NSString *b90_ops_f13_verdict = @"OPSF13_NOT_EVALUATED";
+        NSString *b90_c4_verdict      = @"EINVAL_NOT_EVALUATED";
+
+        b90_fn_sbcheck b90_sb = (b90_fn_sbcheck)dlsym(RTLD_DEFAULT, "sandbox_check");
+
+        // ---- the single call site --------------------------------------------
+        // Every sandbox_check invocation in this vector goes through this block,
+        // so the counters cannot drift from the calls. It returns B90_UNSET and
+        // counts NOTHING if it cannot call, which keeps "not evaluated" distinct
+        // from every substantive return value.
+        //
+        // b90_mode is 0 (plain) or 1 (flagged); the NO_REPORT OR happens HERE,
+        // once, instead of at thirty call sites. That removes a class of
+        // transcription error AND lets every tally key off the BASE filter,
+        // which is the thing the experiment is about. A flagged call is refused
+        // outright when the flag was dropped, so it can never silently duplicate
+        // a plain row.
+        //
+        // b90_cls is passed EXPLICITLY at each call site rather than read from
+        // an ambient __block "context" flag. Both audits proposed ambient flags
+        // (b90_ctx_bogus / b90_ctx_grp4) set around a loop and cleared after it;
+        // an argument cannot be left set by an early break or by a later edit
+        // that inserts an exit between the set and the clear, so the explicit
+        // parameter is the checkable form of the same fix.
+        //
+        // This block captures only scalars and a function pointer. It captures
+        // NO C array: every raw array is written at the call site by the caller.
+        int (^b90_do)(const char *, int, const char *, int, int) =
+            ^int(const char *b90_op, int b90_filter, const char *b90_arg, int b90_mode, int b90_cls) {
+            if (b90_sb == NULL || b90_op == NULL || b90_arg == NULL) { return B90_UNSET; }
+            if (b90_mode != 0 && b90_no_report == 0) { return B90_UNSET; }
+            int b90_eff = (b90_mode == 0) ? b90_filter : (b90_filter | b90_no_report);
+            errno = 0;
+            int b90_rc = b90_sb(b90_pid, b90_op, b90_eff, b90_arg);
+            b90_last_errno = errno;            // captured BEFORE the yield below
+            // D15: a real return equal to a sentinel would be indistinguishable
+            // from "no call was made". sandbox_check is documented to return
+            // 0, 1 or -1, so this should never fire; if it does, the cell is
+            // marked COLLIDED and counted, never silently kept.
+            if (b90_rc == B90_UNSET || b90_rc == B90_NOTEVAL || b90_rc == B90_COLLIDED) {
+                b90_sentinel_hits++;
+                b90_rc = B90_COLLIDED;
+            }
+            b90_calls++;
+            if (b90_rc == 0) { b90_allow++; }
+            else if (b90_rc == 1) { b90_deny++; }
+            else { b90_err++; }
+            if (b90_mode == 0) {
+                b90_calls_plain++;
+                if (b90_rc == 1) { b90_deny_plain++; }
+                if (b90_filter == 13) {
+                    b90_f13_calls_plain++;
+                    if (b90_rc == 1) { b90_f13_deny_plain++; }
+                    if (b90_cls != B90_CLS_BOGUS) {
+                        b90_f13_realop_calls++;
+                        if (b90_rc == 1) { b90_f13_realop_deny++; }
+                    }
+                } else {
+                    if (b90_cls != B90_CLS_BOGUS) {
+                        b90_otherfilter_calls++;
+                        if (b90_rc == 1) { b90_otherfilter_deny++; }
+                    }
+                }
+                if (b90_cls == B90_CLS_CTRL) {
+                    b90_grp4_calls++;
+                    if (b90_rc == 1) { b90_grp4_deny++; }
+                }
+            } else {
+                if (b90_filter == 13) {
+                    b90_f13_calls_flag++;
+                    if (b90_rc == 1) { b90_f13_deny_flag++; }
+                }
+            }
+            // D11: watchdog yield. ~430 calls in this vector, each a profile
+            // evaluation, and a plain DENY also emits a violation report. One
+            // yield every 24 calls costs a few milliseconds in total and the
+            // single call site means no loop can forget it.
+            if ((b90_calls % 24) == 0) { usleep(200); }
+            return b90_rc;
+        };
+
+        // ---- raw storage ------------------------------------------------------
+        // Dimensions are fixed at compile time and every cell starts at the
+        // sentinel. A cell that still holds B90_UNSET at the end means no call
+        // was made for it, and no derived field is permitted to read it as data.
+        int b90_val_rc[4];                      // NO_REPORT transparency probes
+        int b90_c1_rc[2][5][2][2];              // [bogus-op][filter][arg][mode]
+        int b90_c3_rc[3][19][2][2];             // [op][filter][arg][mode]
+        int b90_c4_lin_rc[84];                  // filters 16..99, plain only
+        int b90_c4_lin_err[84];                 // errno for the same
+        int b90_c4_bin_rc[16];                  // binary-search probes
+        int b90_c4_bin_f[16];                   // the filter each probe used
+        int b90_restab_rc[2];                   // end-of-vector re-measurement
+        for (int b90_i = 0; b90_i < 4; b90_i++) { b90_val_rc[b90_i] = B90_UNSET; }
+        for (int b90_i = 0; b90_i < 2; b90_i++) {
+            for (int b90_j = 0; b90_j < 5; b90_j++) {
+                for (int b90_k = 0; b90_k < 2; b90_k++) {
+                    for (int b90_m = 0; b90_m < 2; b90_m++) { b90_c1_rc[b90_i][b90_j][b90_k][b90_m] = B90_UNSET; }
+                }
+            }
+        }
+        for (int b90_i = 0; b90_i < 3; b90_i++) {
+            for (int b90_j = 0; b90_j < 19; b90_j++) {
+                for (int b90_k = 0; b90_k < 2; b90_k++) {
+                    for (int b90_m = 0; b90_m < 2; b90_m++) { b90_c3_rc[b90_i][b90_j][b90_k][b90_m] = B90_UNSET; }
+                }
+            }
+        }
+        for (int b90_i = 0; b90_i < 84; b90_i++) { b90_c4_lin_rc[b90_i] = B90_UNSET; b90_c4_lin_err[b90_i] = 0; }
+        for (int b90_i = 0; b90_i < 16; b90_i++) { b90_c4_bin_rc[b90_i] = B90_UNSET; b90_c4_bin_f[b90_i] = -1; }
+        for (int b90_i = 0; b90_i < 2; b90_i++) { b90_restab_rc[b90_i] = B90_UNSET; }
+
+        // ---- C2 row table -----------------------------------------------------
+        // grp 1 = iokit-open against classes an ordinary app has no business
+        //         opening; grp 2 = the other iokit-* operations that take an
+        //         IOKIT_CONNECTION filter; grp 3 = operations unrelated to IOKit
+        //         driven at filter 13 anyway (a DENY here still certifies that
+        //         the f13 column can say no, and it also probes
+        //         operation-blindness); grp 4 = control rows at OTHER filters,
+        //         which answer the SEPARATE question of whether sandbox_check
+        //         can deny anything at all in this process. Group 4 rows are
+        //         passed B90_CLS_CTRL and use filters 0/1/2, so they are
+        //         excluded from the filter-13 certification by their filter
+        //         argument, not by convention.
+        typedef struct {
+            int         b90_rgrp;
+            const char *b90_rop;
+            int         b90_rfilter;
+            const char *b90_rarg;
+            int         b90_rdecisive;   // 1 -> logged outside the UI cap
+        } b90_c2row_t;
+
+        const b90_c2row_t b90_c2[] = {
+            { 1, "iokit-open", 13, "AppleKeyStoreUserClient",            1 },
+            { 1, "iokit-open", 13, "AppleMobileFileIntegrityUserClient", 0 },
+            { 1, "iokit-open", 13, "AppleImage4UserClient",              0 },
+            { 1, "iokit-open", 13, "AppleCredentialManagerUserClient",   0 },
+            { 1, "iokit-open", 13, "AppleSEPManager",                    0 },
+            { 1, "iokit-open", 13, "RootDomainUserClient",               0 },
+            { 1, "iokit-open", 13, "IOReportUserClient",                 0 },
+            { 1, "iokit-open", 13, "IONVRAMController",                  0 },
+            { 1, "iokit-open", 13, "IOHIDLibUserClient",                 0 },
+            { 1, "iokit-open", 13, "AGXDeviceUserClient",                0 },
+            { 2, "iokit-open-service",      13, "AppleKeyStoreUserClient", 0 },
+            { 2, "iokit-open-user-client",  13, "AppleKeyStoreUserClient", 0 },
+            { 2, "iokit-get-properties",    13, "AppleKeyStoreUserClient", 0 },
+            { 2, "iokit-set-properties",    13, "AppleKeyStoreUserClient", 0 },
+            { 2, "iokit-external-method",   13, "AppleKeyStoreUserClient", 0 },
+            { 2, "iokit-async-external-method", 13, "AppleKeyStoreUserClient", 0 },
+            { 2, "iokit-external-trap",     13, "AppleKeyStoreUserClient", 0 },
+            { 3, "nvram-get",            13, "boot-args",            0 },
+            { 3, "process-exec",         13, "/bin/sh",              0 },
+            { 3, "system-privilege",     13, "IOSurfaceRoot",        0 },
+            { 3, "file-write-data",      13, "/private/var/db",      0 },
+            { 3, "mach-priv-host-port",  13, "IOSurfaceRoot",        0 },
+            { 3, "sysctl-read",          13, "kern.bootargs",        0 },
+            { 4, "file-write-data", 1, "/private/var/db/timezone",   1 },
+            { 4, "file-read-data",  1, "/private/var/root",          1 },
+            { 4, "process-exec",    1, "/bin/sh",                    1 },
+            { 4, "mach-lookup",     2, "com.apple.amfid",            1 },
+            { 4, "nvram-get",       0, "boot-args",                  0 },
+            { 4, "sysctl-read",     0, "kern.bootargs",              0 },
+        };
+        enum { B90_C2_CAP = 29 };
+        const int b90_nc2 = (int)(sizeof(b90_c2) / sizeof(b90_c2[0]));
+        int b90_c2_rc[B90_C2_CAP][2];   // [row][mode]
+        for (int b90_i = 0; b90_i < B90_C2_CAP; b90_i++) { b90_c2_rc[b90_i][0] = B90_UNSET; b90_c2_rc[b90_i][1] = B90_UNSET; }
+        // D16: this is a STATIC CLAMP, not a runtime check. Both operands are
+        // compile-time constants, so it can never report anything the source
+        // does not already determine, and it is NOT presented as a consistency
+        // check. It exists so that editing the table without resizing the array
+        // truncates instead of writing out of bounds, and so the truncation is
+        // visible in the export rather than silent.
+        const int b90_c2_rows_planned = (b90_nc2 <= B90_C2_CAP) ? b90_nc2 : B90_C2_CAP;
+        const int b90_c2_table_truncated = (b90_nc2 > B90_C2_CAP) ? 1 : 0;
+
+        // ---- derived fields, all starting at "not evaluated" ------------------
+        int b90_c2_rows_done = 0;        // D1: rows that ACTUALLY completed
+        int b90_c1_f13_cells = 0;        // bogus-op filter-13 PLAIN cells that ran
+        int b90_c1_f13_allow = 0;        // of those, rc == 0
+        int b90_c1_f13_deny  = 0;        // of those, rc == 1
+        int b90_c1_f13_err   = 0;        // of those, rc is neither
+        int b90_f13_can_deny          = B90_NOTEVAL;  // PLAIN, bogus ops included (reported only)
+        int b90_f13_realop_can_deny   = B90_NOTEVAL;  // PLAIN, real ops only (DECISIVE)
+        int b90_f13_flag_can_deny     = B90_NOTEVAL;  // FLAGGED (reported only)
+        int b90_otherfilter_can_deny  = B90_NOTEVAL;  // PLAIN, base filter != 13
+        int b90_grp4_can_deny         = B90_NOTEVAL;  // declared control rows only
+        int b90_ops_cmp_cells = 0;       // aggregate: cells where all 3 ops ran
+        int b90_ops_diff_cells = 0;
+        int b90_ops_sub_cmp_cells = 0;   // D9: substantive filters only
+        int b90_ops_sub_diff_cells = 0;
+        int b90_ops_f13_cmp_cells = 0;   // D9: the filter-13 column alone
+        int b90_ops_f13_diff_cells = 0;
+        int b90_mode_cmp_c1 = 0,  b90_mode_dis_c1 = 0;    // D10
+        int b90_mode_cmp_c2 = 0,  b90_mode_dis_c2 = 0;
+        int b90_mode_cmp_c3 = 0,  b90_mode_dis_c3 = 0;
+        int b90_mode_cmp_total = 0, b90_mode_dis_total = 0;
+        int b90_mode_dis_c1f13 = 0;      // D10: disagreement in the decisive cells
+        int b90_c4_linear_first  = B90_NOTEVAL;   // smallest filter in 16..99 with rc<0
+        int b90_c4_bsearch_first = B90_NOTEVAL;
+        int b90_c4_bin_converged = 0;    // D3: 1 only if the lower-bound search closed
+        int b90_c4_lin_cells = 0;
+        int b90_c4_neg_cells = 0;
+        int b90_c4_einval_cells = 0;     // of the negatives, errno == EINVAL
+        int b90_c4_nonmonotone = B90_NOTEVAL;  // negatives followed by a non-negative
+        int b90_c4_bin_probes = 0;
+        int b90_c4_search_agrees = B90_NOTEVAL;
+        int b90_restab_agree = B90_NOTEVAL;
+        int b90_cells_filled = B90_NOTEVAL;    // D14
+        int b90_storage_ok   = B90_NOTEVAL;    // D14
+
+        if (b90_sb == NULL) {
+            // The absence of the symbol is itself a reportable result, not a bug.
+            b90_always(@"JB90-B: sandbox_check NOT resolvable via dlsym(RTLD_DEFAULT) - vector cannot run");
+            b90_verdict = @"NOT_EVALUATED_SANDBOX_CHECK_ABSENT";
+            b90_why = @"sandbox_check not resolvable via dlsym(RTLD_DEFAULT)";
+        } else {
+            b90_available = 1;
+            b90_always([NSString stringWithFormat:@"JB90-B: sandbox_check resolved @ %p (pid=%d)", (void *)b90_sb, (int)b90_pid]);
+
+            // --- state the decision rule BEFORE collecting the evidence --------
+            // Printed first on purpose. A reader who sees the rules only after
+            // the numbers cannot tell whether the rules were chosen to fit them
+            // -- which is precisely what went wrong in JB89-A. EVERY outcome
+            // below is reachable for some shape of the data; that is the
+            // property JB89-A's rule set lacked. "Artifact" is not an available
+            // outcome of this vector at all.
+            b90_always(@"JB90-B: RULE 0: fewer than 4 C1 filter-13 PLAIN cells -> NOT_EVALUATED_ABORTED / INCONCLUSIVE_INCOHERENT. Nothing is concluded from a truncated C1.");
+            b90_always(@"JB90-B: RULE 1: bogus op ALLOWed in some f13 plain cells and DENIED in others -> F13_ARGUMENT_SENSITIVE (the column discriminates on the ARGUMENT with no operation rule)");
+            b90_always(@"JB90-B: RULE 2: bogus op ALLOWed at f13 and never denied -> RC0_MEANINGLESS_OPERATION_NAME_IGNORED (JB89-A's f13 ALLOWs measured nothing about iokit-open)");
+            b90_always(@"JB90-B: RULE 3: bogus op DENIED in all 4 f13 plain cells -> F13_ORACLE_LIVE (names resolve AND the f13 column can refuse)");
+            b90_always(@"JB90-B: RULE 4: bogus op ERRORED in all 4 f13 plain cells -> C1 measured nothing; fall through to C2/C3: a PLAIN f13 DENY on a REAL operation gives F13_ORACLE_LIVE_VIA_C2, none gives F13_NEVER_DENIED_INCONCLUSIVE");
+            b90_always(@"JB90-B: RULE 5: any other C1 mixture (deny+err, no allow) -> C1_MIXED_INCONCLUSIVE");
+            b90_always(@"JB90-B: RULE 6: a failed storage reconciliation, a failed stability re-measurement, a sentinel collision, or a plain-vs-flagged disagreement in the C1 f13 cells downgrades ANY substantive verdict to INCONCLUSIVE_INCOHERENT");
+            b90_always(@"JB90-B: certification uses PLAIN rows on REAL operations only; bogus-op rows and the flagged NO_REPORT column are reported and never vote");
+            b90_always(@"JB90-B: EXPECT C1 ALLOW at every filter incl 13; EXPECT C3 three ops indistinguishable; EXPECT C4 boundary inside 16..99. A negative here is the answer, not a bug.");
+
+            // --- SANDBOX_CHECK_NO_REPORT ---------------------------------------
+            // Declared in SandboxSPI.h as
+            //   extern const enum sandbox_filter_type SANDBOX_CHECK_NO_REPORT;
+            // a const DATA export of libsystem_sandbox.dylib, NOT a macro, so it
+            // is dereferenced as const int *. Its value appears in no public
+            // header; JB88 measured 0x40000000 on this device, which is NOT the
+            // 0x80000000 that informal notes repeat. Resolve it; the hardcoded
+            // value is only a fallback and is labelled as such.
+            const int *b90_nrp = (const int *)dlsym(RTLD_DEFAULT, "SANDBOX_CHECK_NO_REPORT");
+            if (b90_nrp != NULL) {
+                b90_no_report = *b90_nrp;
+                b90_no_report_value = b90_no_report;
+                b90_no_report_resolved = 1;
+                b90_always([NSString stringWithFormat:@"JB90-B: SANDBOX_CHECK_NO_REPORT resolved by dlsym = 0x%08x", (unsigned)b90_no_report]);
+            } else {
+                b90_no_report = 0x40000000;
+                b90_no_report_value = b90_no_report;
+                b90_no_report_resolved = 0;
+                b90_always(@"JB90-B: SANDBOX_CHECK_NO_REPORT symbol ABSENT - falling back to the 0x40000000 JB88 measured on this device");
+            }
+
+            // Transparency check. The flag must not change an answer; if it
+            // does, it is corrupting the filter field and every flagged row
+            // would be manufacturing results. Two known-answer rows that do NOT
+            // involve filter 13 are used, so a flag that breaks filter 13
+            // specifically is still caught by the f13 rows themselves rather
+            // than hidden here.
+            //
+            // AND: agreement only MEANS something if one of these rows can say
+            // no. If both plain results are ALLOW, a flag that corrupted the
+            // filter into "allow on unknown" would produce exactly the same two
+            // ALLOWs and the check could not fail. That case is recorded as
+            // UNVALIDATED, not as passing -- and because of D8 the flagged
+            // column never votes on the verdict in any case.
+            if (b90_no_report != 0) {
+                b90_val_rc[0] = b90_do("file-read-data", 1, "/private/var/root", 0, B90_CLS_REAL);
+                b90_val_rc[1] = b90_do("file-read-data", 1, "/private/var/root", 1, B90_CLS_REAL);
+                b90_val_rc[2] = b90_do("mach-lookup", 2, "com.apple.amfid", 0, B90_CLS_REAL);
+                b90_val_rc[3] = b90_do("mach-lookup", 2, "com.apple.amfid", 1, B90_CLS_REAL);
+                b90_always([NSString stringWithFormat:@"JB90-B: NO_REPORT transparency rowA plain=%d flag=%d | rowB plain=%d flag=%d",
+                            b90_val_rc[0], b90_val_rc[1], b90_val_rc[2], b90_val_rc[3]]);
+                int b90_val_have_deny = (b90_val_rc[0] == 1 || b90_val_rc[2] == 1);
+                if (b90_val_rc[0] != b90_val_rc[1] || b90_val_rc[2] != b90_val_rc[3]) {
+                    // Clear only the live operand; b90_no_report_value keeps the
+                    // measurement so the export never claims the symbol was zero.
+                    b90_no_report = 0;
+                    b90_flag_dropped = 1;
+                    b90_nmodes = 1;
+                    b90_no_report_validated = 0;
+                    b90_always(@"JB90-B: NO_REPORT is NOT transparent - dropped; every row runs unflagged only");
+                } else if (!b90_val_have_deny) {
+                    b90_nmodes = 2;
+                    b90_no_report_validated = 0;
+                    b90_always(@"JB90-B: NO_REPORT agreement is VACUOUS - neither probe returned DENY, so matching ALLOWs prove nothing; flagged column runs but is UNVALIDATED and does not vote");
+                } else {
+                    b90_nmodes = 2;
+                    b90_no_report_validated = 1;
+                    b90_always(@"JB90-B: NO_REPORT transparent and checked against a real DENY - every row runs twice, plain and flagged");
+                }
+            } else {
+                b90_always(@"JB90-B: NO_REPORT is zero - single (plain) mode only");
+            }
+
+            // ═══════════════════════════════════════════════════════════════
+            // C1 -- BOGUS OPERATION. THE DECISIVE MEASUREMENT OF JB90.
+            //
+            // Two different nonexistent operation names are used, so that a
+            // single unlucky string (one that happens to collide with a real
+            // internal operation, or one libsandbox special-cases) cannot carry
+            // the conclusion on its own. Both are run against a REAL IOKit class
+            // name and a NONSENSE one, so the argument axis is controlled too.
+            // Every argument is a valid NUL-terminated C string; none is NULL.
+            //
+            // EXPECTED: rc=0 everywhere, including filter 13. If that is what
+            // comes back, the correct reading is NEGATIVE -- rc=0 from
+            // sandbox_check in this process does not distinguish a permitted
+            // operation from an operation that does not exist, and JB89-A's
+            // filter-13 ALLOWs therefore measured nothing about iokit-open.
+            // ═══════════════════════════════════════════════════════════════
+            const char * const b90_c1_ops[2]  = { "ZZZZnotanoperation", "QQQQ-no-such-op-7391" };
+            const int          b90_c1_f[5]    = { 0, 1, 2, 3, 13 };
+            const char * const b90_c1_args[2] = { "IOSurfaceRoot", "ZZZZNotARealIOKitClassName" };
+            const char * const b90_c1_arglbl[2] = { "real:IOSurfaceRoot", "nonsense:ZZZZNotARealIOKitClassName" };
+
+            b90_always(@"JB90-B: --- C1 BOGUS OPERATION (filter-13 rows are decisive and uncapped; filters 0..3 are controls and go to disk unconditionally) ---");
+            // Breadcrumb before the first call: this is the row most likely to
+            // take libsandbox down an unhandled path, and an fsynced PRE line is
+            // what lets a fault be attributed to it after a watchdog kill.
+            isr_append_log(@"JB90-followup.log", @"JB90-B: C1 PRE first bogus-operation call about to run");
+
+            for (int b90_oi = 0; b90_oi < 2; b90_oi++) {
+                if (isr_stopped()) { b90_aborted = 1; break; }
+                for (int b90_fi = 0; b90_fi < 5; b90_fi++) {
+                    if (isr_stopped()) { b90_aborted = 1; break; }
+                    for (int b90_ai = 0; b90_ai < 2; b90_ai++) {
+                        for (int b90_mi = 0; b90_mi < b90_nmodes; b90_mi++) {
+                            b90_c1_rc[b90_oi][b90_fi][b90_ai][b90_mi] =
+                                b90_do(b90_c1_ops[b90_oi], b90_c1_f[b90_fi], b90_c1_args[b90_ai], b90_mi, B90_CLS_BOGUS);
+                        }
+                        NSString *b90_c1line = [NSString stringWithFormat:@"JB90-B: C1 op=%s filter=%d arg=%s -> plain rc=%d(%@) flagged rc=%d(%@)",
+                                    b90_c1_ops[b90_oi], b90_c1_f[b90_fi], b90_c1_arglbl[b90_ai],
+                                    b90_c1_rc[b90_oi][b90_fi][b90_ai][0], b90_rcname(b90_c1_rc[b90_oi][b90_fi][b90_ai][0]),
+                                    b90_c1_rc[b90_oi][b90_fi][b90_ai][1], b90_rcname(b90_c1_rc[b90_oi][b90_fi][b90_ai][1])];
+                        // D17: only the filter-13 cells answer JB90's question.
+                        // The filter 0..3 controls reach disk unconditionally
+                        // and the UI only while there is budget.
+                        if (b90_c1_f[b90_fi] == 13) { b90_always(b90_c1line); } else { b90_emit(b90_c1line); }
+                    }
+                }
+            }
+
+            // Tally the filter-13 PLAIN cells only. The flagged column is a
+            // consistency check on the flag, never a second vote on the finding:
+            // counting it would double the weight of each measurement.
+            for (int b90_oi = 0; b90_oi < 2; b90_oi++) {
+                for (int b90_ai = 0; b90_ai < 2; b90_ai++) {
+                    int b90_rc = b90_c1_rc[b90_oi][4][b90_ai][0];   // index 4 == filter 13
+                    if (b90_rc == B90_UNSET) { continue; }
+                    b90_c1_f13_cells++;
+                    if (b90_rc == 0) { b90_c1_f13_allow++; }
+                    else if (b90_rc == 1) { b90_c1_f13_deny++; }
+                    else { b90_c1_f13_err++; }
+                    // D10: a plain-vs-flagged disagreement in exactly these
+                    // cells would mean the flagged column is altering the answer
+                    // the whole vector turns on. It is named, counted, and it
+                    // downgrades the final verdict.
+                    int b90_fl = b90_c1_rc[b90_oi][4][b90_ai][1];
+                    if (b90_fl != B90_UNSET && b90_fl != b90_rc) { b90_mode_dis_c1f13++; }
+                }
+            }
+            b90_always([NSString stringWithFormat:@"JB90-B: C1 RESULT filter-13 plain cells run=%d of 4 -> ALLOW=%d DENY=%d ERR=%d (plain-vs-flagged disagreements in these cells=%d)",
+                        b90_c1_f13_cells, b90_c1_f13_allow, b90_c1_f13_deny, b90_c1_f13_err, b90_mode_dis_c1f13]);
+            // D2: allow / deny / error are three different findings and each
+            // gets its own value. "Not allowed" is NOT evidence that operation
+            // names are resolved. (Audit 1 proposed routing every non-ALLOW,
+            // non-4-DENY case to a value it called C1_ERRORED_INCONCLUSIVE; that
+            // name misdescribes a deny=2/err=2 column, so the all-error case
+            // keeps its own value and the leftover mixtures get another.)
+            if (b90_c1_f13_cells < 4) {
+                b90_c1_verdict = @"C1_NOT_EVALUATED";
+                b90_always([NSString stringWithFormat:@"JB90-B: C1 NOT EVALUATED - only %d of 4 filter-13 plain cells ran", b90_c1_f13_cells]);
+            } else if (b90_c1_f13_allow > 0 && b90_c1_f13_deny > 0) {
+                b90_c1_verdict = @"C1_BOGUS_ARGUMENT_SENSITIVE";
+                b90_always([NSString stringWithFormat:@"JB90-B: C1 VERDICT a NONEXISTENT operation was ALLOWED in %d f13 cells and DENIED in %d - the f13 column discriminates on the ARGUMENT even with no operation rule",
+                            b90_c1_f13_allow, b90_c1_f13_deny]);
+            } else if (b90_c1_f13_allow > 0) {
+                b90_c1_verdict = @"C1_BOGUS_ALLOWED";
+                b90_always(@"JB90-B: C1 VERDICT a NONEXISTENT operation is ALLOWED at filter 13 -> rc=0 carries no information about iokit-open");
+            } else if (b90_c1_f13_deny == 4) {
+                b90_c1_verdict = @"C1_BOGUS_DENIED";
+                b90_always(@"JB90-B: C1 VERDICT the nonexistent operation was DENIED in all 4 filter-13 plain cells -> operation names ARE resolved and the f13 column can refuse");
+            } else if (b90_c1_f13_err == 4) {
+                b90_c1_verdict = @"C1_BOGUS_ERRORED";
+                b90_always([NSString stringWithFormat:@"JB90-B: C1 VERDICT all 4 filter-13 plain cells returned an ERROR (last errno=%d) - the bogus operation neither allowed nor denied, so C1 alone settles nothing and the f13 question falls to C2/C3",
+                            b90_last_errno]);
+            } else {
+                b90_c1_verdict = @"C1_MIXED_INCONCLUSIVE";
+                b90_always([NSString stringWithFormat:@"JB90-B: C1 MIXED filter-13 cells ALLOW=%d DENY=%d ERR=%d - no single reading of the C1 column is supportable",
+                            b90_c1_f13_allow, b90_c1_f13_deny, b90_c1_f13_err]);
+            }
+            isr_checkpoint(@"JB90-B-C1", @{ @"c1_verdict": b90_c1_verdict,
+                                           @"f13_cells": @(b90_c1_f13_cells),
+                                           @"f13_allow": @(b90_c1_f13_allow),
+                                           @"f13_deny":  @(b90_c1_f13_deny),
+                                           @"f13_err":   @(b90_c1_f13_err) });
+
+            // ═══════════════════════════════════════════════════════════════
+            // C2 -- PER-COLUMN DENY CERTIFICATION.
+            //
+            // The question is narrow and must not be widened: can a PLAIN call
+            // whose BASE filter is 13, naming an operation that EXISTS, EVER
+            // return 1 in this process? If it cannot, then "filter 13 allowed
+            // it" is the only answer that column is capable of producing, and no
+            // negative conclusion about filter 13 follows from an ALLOW.
+            // b90_f13_realop_can_deny is set from b90_f13_realop_deny, which
+            // b90_do maintains over EVERY plain non-bogus call this vector makes
+            // (C2, C3 and the stability row alike), not just this table.
+            //
+            // Group 4 rows use filters 0/1/2 and answer a DIFFERENT question --
+            // whether sandbox_check can deny anything at all here. They feed
+            // b90_grp4_* and, with the rest of the non-13 plain rows,
+            // b90_otherfilter_*; they can never feed the f13 counters, because
+            // b90_do keys those off the base filter argument.
+            //
+            // EXPECTED: groups 1-3 all ALLOW (so b90_f13_realop_can_deny = 0),
+            // group 4 producing at least one DENY. That combination means the
+            // verdict must be INCONCLUSIVE for filter 13, not "artifact".
+            // ═══════════════════════════════════════════════════════════════
+            b90_always(@"JB90-B: --- C2 per-column DENY certification (grp1-3 = filter 13; grp4 = other filters, separate counters) ---");
+            if (b90_c2_table_truncated) {
+                b90_always([NSString stringWithFormat:@"JB90-B: C2 STATIC CLAMP row table has %d rows but storage holds %d - running the first %d only",
+                            b90_nc2, (int)B90_C2_CAP, b90_c2_rows_planned]);
+            }
+            for (int b90_ri = 0; b90_ri < b90_c2_rows_planned; b90_ri++) {
+                if (isr_stopped()) { b90_aborted = 1; break; }
+                int b90_rowcls = (b90_c2[b90_ri].b90_rgrp == 4) ? B90_CLS_CTRL : B90_CLS_REAL;
+                for (int b90_mi = 0; b90_mi < b90_nmodes; b90_mi++) {
+                    b90_c2_rc[b90_ri][b90_mi] = b90_do(b90_c2[b90_ri].b90_rop, b90_c2[b90_ri].b90_rfilter, b90_c2[b90_ri].b90_rarg, b90_mi, b90_rowcls);
+                }
+                b90_c2_rows_done++;      // D1: counts rows that ACTUALLY ran
+                NSString *b90_c2line = [NSString stringWithFormat:@"JB90-B: C2 g%d op=%s f=%d arg=%s -> plain=%d(%@) flagged=%d(%@)",
+                                        b90_c2[b90_ri].b90_rgrp, b90_c2[b90_ri].b90_rop, b90_c2[b90_ri].b90_rfilter, b90_c2[b90_ri].b90_rarg,
+                                        b90_c2_rc[b90_ri][0], b90_rcname(b90_c2_rc[b90_ri][0]),
+                                        b90_c2_rc[b90_ri][1], b90_rcname(b90_c2_rc[b90_ri][1])];
+                // A PLAIN DENY at filter 13 is the single thing this control is
+                // hunting, so it escapes the UI cap on its own merit. Denies at
+                // other filters are controls and stay capped -- they still reach
+                // disk, which b90_emit never skips.
+                if (b90_c2[b90_ri].b90_rdecisive || (b90_c2[b90_ri].b90_rfilter == 13 && b90_c2_rc[b90_ri][0] == 1)) { b90_always(b90_c2line); }
+                else { b90_emit(b90_c2line); }
+            }
+            b90_always([NSString stringWithFormat:@"JB90-B: C2 rows completed=%d of %d planned (table capacity %d, aborted=%d)",
+                        b90_c2_rows_done, b90_c2_rows_planned, (int)B90_C2_CAP, b90_aborted]);
+
+            // ═══════════════════════════════════════════════════════════════
+            // C3 -- SPLIT-OPERATION SWEEP.
+            //
+            // Filters 0..15 (every value with a known or plausible enumerator)
+            // plus 99, 255 and 1000 (far past every known enumerator, included
+            // to show what a definitely-bogus filter looks like) against all
+            // three iokit-open-family operation names, each with a real and a
+            // nonsense argument. JB89 swept only "iokit-open" and therefore
+            // could not tell "filter 13 is the type the rule graph is keyed on"
+            // from "filter 13 is operation-blind".
+            //
+            // D18 / VARIADIC CAVEAT, recorded here because the cells exist in
+            // the export and someone will read them. Not every filter type takes
+            // a STRING in the variadic slot: SANDBOX_FILTER_SYSCALL_NUMBER (14)
+            // is read with va_arg(ap, int). Passing a const char * there is an
+            // argument-TYPE mismatch. It is SAFE -- on arm64 the variadic tail
+            // is an 8-byte stack slot and va_arg(int) reads its low 4 bytes, so
+            // nothing is dereferenced and nothing faults; the dangerous
+            // direction would be an int read as a pointer -- but the value
+            // libsandbox evaluates is the low half of a pointer, which moves
+            // with ASLR between runs. The filter-14 cells are therefore NOT
+            // reproducible run-to-run and must not be compared across runs. They
+            // stay valid for the WITHIN-run op comparison, because all three
+            // operations are handed the SAME pointer, but they are excluded from
+            // the substantive comparison below and no conclusion in this vector
+            // rests on one.
+            //
+            // Filters 99/255/1000 are also excluded from the substantive subset:
+            // they are expected to error identically for all three operations,
+            // so counting them as "agreement" would pad the aggregate with cells
+            // that are very unlikely to disagree. "Very unlikely" is not
+            // "cannot", which is why the AGGREGATE counters are kept as well and
+            // exported: nothing is discarded, the two readings are simply
+            // reported separately.
+            //
+            // The comparison is made from the int array, cell by cell. It is NOT
+            // reconstructed from the formatted log lines or the exported
+            // dictionary.
+            //
+            // EXPECTED: the three operations return identical codes in every
+            // substantive cell, and in particular in the filter-13 column taken
+            // alone (b90_ops_f13_diff_cells == 0).
+            // ═══════════════════════════════════════════════════════════════
+            const char * const b90_c3_ops[3] = { "iokit-open", "iokit-open-service", "iokit-open-user-client" };
+            const int b90_c3_f[19] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 99, 255, 1000 };
+            const char * const b90_c3_args[2] = { "IOSurfaceRoot", "ZZZZNotARealIOKitClassName" };
+            // 0 at index 14 (filter 14 takes an int) and at 16/17/18
+            // (99/255/1000, bogus by construction).
+            const int b90_c3_substantive[19] = { 1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,1,0,0,0 };
+
+            b90_always(@"JB90-B: --- C3 split-operation sweep: 3 ops x 19 filters x {real,nonsense} x modes ---");
+            b90_always(@"JB90-B: C3 NOTE filter 14 is SANDBOX_FILTER_SYSCALL_NUMBER and takes an INTEGER; its cells are an argument-type mismatch, are excluded from the substantive comparison, and are NOT comparable across runs (ASLR)");
+            isr_append_log(@"JB90-followup.log", @"JB90-B: C3 PRE sweep incl definitely-bogus filters 99/255/1000 about to run");
+            for (int b90_oi = 0; b90_oi < 3; b90_oi++) {
+                if (isr_stopped()) { b90_aborted = 1; break; }
+                for (int b90_fi = 0; b90_fi < 19; b90_fi++) {
+                    if (isr_stopped()) { b90_aborted = 1; break; }
+                    for (int b90_ai = 0; b90_ai < 2; b90_ai++) {
+                        for (int b90_mi = 0; b90_mi < b90_nmodes; b90_mi++) {
+                            b90_c3_rc[b90_oi][b90_fi][b90_ai][b90_mi] =
+                                b90_do(b90_c3_ops[b90_oi], b90_c3_f[b90_fi], b90_c3_args[b90_ai], b90_mi, B90_CLS_REAL);
+                        }
+                    }
+                    NSString *b90_c3line = [NSString stringWithFormat:@"JB90-B: C3 op=%s f=%d -> real plain=%d flag=%d | nonsense plain=%d flag=%d",
+                                            b90_c3_ops[b90_oi], b90_c3_f[b90_fi],
+                                            b90_c3_rc[b90_oi][b90_fi][0][0], b90_c3_rc[b90_oi][b90_fi][0][1],
+                                            b90_c3_rc[b90_oi][b90_fi][1][0], b90_c3_rc[b90_oi][b90_fi][1][1]];
+                    // Filter 13 is the whole subject of JB90, so its rows are
+                    // decisive for every operation and are never capped. A plain
+                    // DENY elsewhere is interesting but is a control: it goes to
+                    // disk unconditionally through b90_emit and to the UI only
+                    // while there is budget.
+                    if (b90_c3_f[b90_fi] == 13) { b90_always(b90_c3line); }
+                    else { b90_emit(b90_c3line); }
+                }
+            }
+
+            // Operation-distinguishability, computed from the raw array. A cell
+            // counts only if ALL THREE operations produced a real value there; a
+            // sentinel disqualifies the cell instead of being read as agreement.
+            for (int b90_fi = 0; b90_fi < 19; b90_fi++) {
+                for (int b90_ai = 0; b90_ai < 2; b90_ai++) {
+                    for (int b90_mi = 0; b90_mi < 2; b90_mi++) {
+                        int b90_r0 = b90_c3_rc[0][b90_fi][b90_ai][b90_mi];
+                        int b90_r1 = b90_c3_rc[1][b90_fi][b90_ai][b90_mi];
+                        int b90_r2 = b90_c3_rc[2][b90_fi][b90_ai][b90_mi];
+                        if (b90_r0 == B90_UNSET || b90_r1 == B90_UNSET || b90_r2 == B90_UNSET) { continue; }
+                        int b90_differs = (b90_r0 != b90_r1 || b90_r1 != b90_r2) ? 1 : 0;
+                        b90_ops_cmp_cells++;
+                        if (b90_differs) { b90_ops_diff_cells++; }
+                        if (b90_c3_substantive[b90_fi]) {
+                            b90_ops_sub_cmp_cells++;
+                            if (b90_differs) { b90_ops_sub_diff_cells++; }
+                        }
+                        if (b90_fi == 13) {
+                            b90_ops_f13_cmp_cells++;
+                            if (b90_differs) { b90_ops_f13_diff_cells++; }
+                        }
+                    }
+                }
+            }
+            // The substantive subset decides OPS_*; the filter-13 column gets
+            // its own verdict, because an operation-dependence confined to
+            // filter 13 is exactly what an average over 15 filters would hide.
+            // _PARTIAL is a distinct value, so a sweep cut short can never be
+            // read as a clean "indistinguishable".
+            int b90_ops_sub_expect = 15 * 2 * b90_nmodes;   // 15 substantive filters
+            int b90_ops_f13_expect = 1  * 2 * b90_nmodes;
+            if (b90_ops_sub_cmp_cells == 0) {
+                b90_ops_verdict = @"OPS_NOT_EVALUATED";
+            } else if (b90_ops_sub_diff_cells == 0) {
+                b90_ops_verdict = (b90_ops_sub_cmp_cells < b90_ops_sub_expect) ? @"OPS_INDISTINGUISHABLE_PARTIAL" : @"OPS_INDISTINGUISHABLE";
+            } else {
+                b90_ops_verdict = (b90_ops_sub_cmp_cells < b90_ops_sub_expect) ? @"OPS_DISTINGUISHABLE_PARTIAL" : @"OPS_DISTINGUISHABLE";
+            }
+            if (b90_ops_f13_cmp_cells == 0) {
+                b90_ops_f13_verdict = @"OPSF13_NOT_EVALUATED";
+            } else if (b90_ops_f13_diff_cells == 0) {
+                b90_ops_f13_verdict = (b90_ops_f13_cmp_cells < b90_ops_f13_expect) ? @"OPSF13_INDISTINGUISHABLE_PARTIAL" : @"OPSF13_INDISTINGUISHABLE";
+            } else {
+                b90_ops_f13_verdict = (b90_ops_f13_cmp_cells < b90_ops_f13_expect) ? @"OPSF13_DISTINGUISHABLE_PARTIAL" : @"OPSF13_DISTINGUISHABLE";
+            }
+            b90_always([NSString stringWithFormat:@"JB90-B: C3 RESULT %@ substantive cells=%d of %d expected, disagreeing=%d | aggregate cells=%d disagreeing=%d (aggregate includes f14 and 99/255/1000)",
+                        b90_ops_verdict, b90_ops_sub_cmp_cells, b90_ops_sub_expect, b90_ops_sub_diff_cells,
+                        b90_ops_cmp_cells, b90_ops_diff_cells]);
+            b90_always([NSString stringWithFormat:@"JB90-B: C3 RESULT filter-13 column alone: %@ (cells=%d of %d expected, disagreeing=%d)",
+                        b90_ops_f13_verdict, b90_ops_f13_cmp_cells, b90_ops_f13_expect, b90_ops_f13_diff_cells]);
+
+            // Plain-vs-flagged disagreement survey over C1, C2 AND C3 (D10).
+            // Only cells where BOTH modes actually ran are compared, so a
+            // single-mode run reports 0 disagreements out of 0 comparisons
+            // rather than "no disagreements" out of nothing. The C1 filter-13
+            // sub-count was taken above and is reported separately, because a
+            // disagreement there is the one that invalidates the verdict.
+            for (int b90_oi = 0; b90_oi < 2; b90_oi++) {
+                for (int b90_fi = 0; b90_fi < 5; b90_fi++) {
+                    for (int b90_ai = 0; b90_ai < 2; b90_ai++) {
+                        int b90_p = b90_c1_rc[b90_oi][b90_fi][b90_ai][0];
+                        int b90_f = b90_c1_rc[b90_oi][b90_fi][b90_ai][1];
+                        if (b90_p == B90_UNSET || b90_f == B90_UNSET) { continue; }
+                        b90_mode_cmp_c1++;
+                        if (b90_p != b90_f) { b90_mode_dis_c1++; }
+                    }
+                }
+            }
+            for (int b90_ri = 0; b90_ri < B90_C2_CAP; b90_ri++) {
+                int b90_p = b90_c2_rc[b90_ri][0];
+                int b90_f = b90_c2_rc[b90_ri][1];
+                if (b90_p == B90_UNSET || b90_f == B90_UNSET) { continue; }
+                b90_mode_cmp_c2++;
+                if (b90_p != b90_f) { b90_mode_dis_c2++; }
+            }
+            for (int b90_oi = 0; b90_oi < 3; b90_oi++) {
+                for (int b90_fi = 0; b90_fi < 19; b90_fi++) {
+                    for (int b90_ai = 0; b90_ai < 2; b90_ai++) {
+                        int b90_p = b90_c3_rc[b90_oi][b90_fi][b90_ai][0];
+                        int b90_f = b90_c3_rc[b90_oi][b90_fi][b90_ai][1];
+                        if (b90_p == B90_UNSET || b90_f == B90_UNSET) { continue; }
+                        b90_mode_cmp_c3++;
+                        if (b90_p != b90_f) { b90_mode_dis_c3++; }
+                    }
+                }
+            }
+            b90_mode_cmp_total = b90_mode_cmp_c1 + b90_mode_cmp_c2 + b90_mode_cmp_c3;
+            b90_mode_dis_total = b90_mode_dis_c1 + b90_mode_dis_c2 + b90_mode_dis_c3;
+            b90_always([NSString stringWithFormat:@"JB90-B: mode survey (C1+C2+C3): %d of %d comparable cells disagree between plain and flagged | C1 %d/%d, C2 %d/%d, C3 %d/%d, C1-f13-only %d",
+                        b90_mode_dis_total, b90_mode_cmp_total,
+                        b90_mode_dis_c1, b90_mode_cmp_c1,
+                        b90_mode_dis_c2, b90_mode_cmp_c2,
+                        b90_mode_dis_c3, b90_mode_cmp_c3,
+                        b90_mode_dis_c1f13]);
+
+            // ═══════════════════════════════════════════════════════════════
+            // C4 -- EINVAL BOUNDARY.
+            //
+            // JB89 saw filters 0..15 accepted and 99/255/1000 rejected with
+            // -1/EINVAL. Somewhere in 16..99 libsandbox stops recognising the
+            // filter type. Where that boundary sits determines whether "13 is
+            // recognised" is informative: if the table runs to, say, 20, then
+            // every value below 20 is recognised and 13 being accepted says
+            // nothing about IOKIT_CONNECTION being meaningful.
+            //
+            // A binary search ASSUMES the predicate is monotone -- that once the
+            // negatives start they never stop. That assumption has never been
+            // tested here, and a binary search over a non-monotone predicate
+            // returns a confident wrong answer. So the range 16..99 is swept
+            // LINEARLY (84 calls, cheap) and the boundary derived from the
+            // sweep; the binary search is then run SEPARATELY, makes its own
+            // calls, and its answer is compared with the linear one. That
+            // comparison can genuinely fail: the two numbers come from different
+            // call sequences over different subsets of the range.
+            //
+            // D12: filters 16..98 have NEVER been called on this device. This is
+            // the one genuinely novel code path in the vector, so every call --
+            // linear and binary -- writes an fsynced pre-call breadcrumb naming
+            // the exact filter. Without it, a fault here is attributed to the C3
+            // header and the range cannot be bisected on a re-run.
+            //
+            // PLAIN MODE ONLY. OR-ing NO_REPORT into the filter turns 16 into
+            // 0x40000010, a different numeric filter value entirely, so a
+            // flagged boundary search would be measuring a different question.
+            //
+            // EXPECTED: a single transition inside 16..99, with every value at
+            // and above it returning -1 and errno EINVAL, and the binary search
+            // agreeing with the linear sweep.
+            // ═══════════════════════════════════════════════════════════════
+            b90_always(@"JB90-B: --- C4 EINVAL boundary: linear sweep of filters 16..99 (plain only), then an independent binary search ---");
+            for (int b90_i = 0; b90_i < 84; b90_i++) {
+                if (isr_stopped()) { b90_aborted = 1; break; }
+                int b90_flt = 16 + b90_i;
+                isr_append_log(@"JB90-followup.log",
+                               [NSString stringWithFormat:@"JB90-B: C4 PRE linear filter=%d (never called on this device before JB90)", b90_flt]);
+                int b90_rc = b90_do("iokit-open", b90_flt, "IOSurfaceRoot", 0, B90_CLS_REAL);
+                b90_c4_lin_rc[b90_i] = b90_rc;
+                // D13: never pair a sentinel rc with a live errno carried over
+                // from an earlier row.
+                b90_c4_lin_err[b90_i] = (b90_rc == B90_UNSET) ? 0 : b90_last_errno;
+            }
+            for (int b90_i = 0; b90_i < 84; b90_i++) {
+                if (b90_c4_lin_rc[b90_i] == B90_UNSET) { continue; }
+                b90_c4_lin_cells++;
+                if (b90_c4_lin_rc[b90_i] < 0) {
+                    b90_c4_neg_cells++;
+                    if (b90_c4_lin_err[b90_i] == EINVAL) { b90_c4_einval_cells++; }
+                    if (b90_c4_linear_first == B90_NOTEVAL) { b90_c4_linear_first = 16 + b90_i; }
+                }
+            }
+            // "Swept the whole range and found nothing" is a RESULT and must not
+            // share a value with "never swept it". -1 means the former; the
+            // sentinel B90_NOTEVAL survives only if the sweep was cut short
+            // before it could have reached a boundary.
+            if (b90_c4_linear_first == B90_NOTEVAL && b90_c4_lin_cells == 84) { b90_c4_linear_first = -1; }
+            // Non-monotonicity: a negative cell immediately followed by a cell
+            // that ran and was NOT negative. If this is non-zero the filter
+            // table is not a simple prefix and no single boundary exists.
+            if (b90_c4_lin_cells > 0) {
+                b90_c4_nonmonotone = 0;
+                for (int b90_i = 0; b90_i + 1 < 84; b90_i++) {
+                    if (b90_c4_lin_rc[b90_i] == B90_UNSET || b90_c4_lin_rc[b90_i + 1] == B90_UNSET) { continue; }
+                    if (b90_c4_lin_rc[b90_i] < 0 && b90_c4_lin_rc[b90_i + 1] >= 0) { b90_c4_nonmonotone++; }
+                }
+            }
+            b90_always([NSString stringWithFormat:@"JB90-B: C4 linear sweep: cells run=%d of 84, negative=%d, of those errno==EINVAL=%d, first negative filter=%d, non-monotone transitions=%d",
+                        b90_c4_lin_cells, b90_c4_neg_cells, b90_c4_einval_cells, b90_c4_linear_first, b90_c4_nonmonotone]);
+
+            // Independent binary search (classic lower bound on "rc < 0"). It
+            // deliberately does NOT consult b90_c4_lin_rc; it makes its own
+            // calls, so its answer is a second, independent measurement.
+            //
+            // D3: b90_lo is the answer ONLY when the search CLOSES (lo == hi
+            // with no break). All three break paths -- isr_stopped(), an UNSET
+            // probe and the probe cap -- leave b90_lo as a partial lower bound
+            // that looks exactly like a legitimate filter number, and the old
+            // guard accepted every one of them. b90_c4_bsearch_first now stays
+            // at the sentinel unless the search converged, so a non-answer can
+            // never "agree" with the linear sweep.
+            //
+            // D6: the old "if (!isr_stopped())" skipped this block in silence
+            // and without raising b90_aborted.
+            if (isr_stopped()) {
+                b90_aborted = 1;
+                b90_always(@"JB90-B: C4 binary search SKIPPED - isr_stopped() was already set; no second, independent boundary measurement exists for this run");
+            } else {
+                int b90_lo = 16, b90_hi = 100;   // hi exclusive; 100 means "not found in 16..99"
+                int b90_bin_broke = 0;
+                while (b90_lo < b90_hi && b90_c4_bin_probes < 16) {
+                    if (isr_stopped()) { b90_aborted = 1; b90_bin_broke = 1; break; }
+                    int b90_mid = b90_lo + (b90_hi - b90_lo) / 2;
+                    isr_append_log(@"JB90-followup.log",
+                                   [NSString stringWithFormat:@"JB90-B: C4 PRE bsearch filter=%d (never called on this device before JB90)", b90_mid]);
+                    int b90_rc = b90_do("iokit-open", b90_mid, "IOSurfaceRoot", 0, B90_CLS_REAL);
+                    b90_c4_bin_rc[b90_c4_bin_probes] = b90_rc;
+                    b90_c4_bin_f[b90_c4_bin_probes] = b90_mid;
+                    b90_c4_bin_probes++;
+                    if (b90_rc == B90_UNSET) { b90_bin_broke = 1; break; }
+                    if (b90_rc < 0) { b90_hi = b90_mid; } else { b90_lo = b90_mid + 1; }
+                }
+                b90_c4_bin_converged = (!b90_bin_broke && b90_lo == b90_hi) ? 1 : 0;
+                if (b90_c4_bin_converged) {
+                    b90_c4_bsearch_first = (b90_lo >= 100) ? -1 : b90_lo;
+                } else {
+                    b90_always(@"JB90-B: C4 binary search did NOT converge (stopped, sentinel return, or probe cap) - its partial lower bound is NOT published as a boundary");
+                }
+            }
+            b90_always([NSString stringWithFormat:@"JB90-B: C4 binary search: probes=%d converged=%d first-negative=%d (linear said %d)",
+                        b90_c4_bin_probes, b90_c4_bin_converged, b90_c4_bsearch_first, b90_c4_linear_first]);
+
+            // The cross-check. It CAN fail: the two values are produced by
+            // different call sequences and a non-monotone predicate separates
+            // them. It is not a restatement of one number by itself.
+            //
+            // D5: the truncation test comes BEFORE the errno test, so a range
+            // that was never swept is reported as unevaluated rather than
+            // characterised; and the clean verdict now REQUIRES every negative
+            // to carry EINVAL, because the verdict's own name asserts it.
+            // "Searches disagree" and "predicate non-monotone" are separate
+            // values, so a line that says the cross-check failed never prints
+            // two identical numbers.
+            if (b90_c4_linear_first == B90_NOTEVAL || b90_c4_bsearch_first == B90_NOTEVAL) {
+                b90_c4_search_agrees = B90_NOTEVAL;
+                b90_c4_verdict = @"EINVAL_NOT_EVALUATED";
+                b90_always([NSString stringWithFormat:@"JB90-B: C4 cross-check NOT EVALUATED - linear=%d bsearch=%d (converged=%d); one of the two searches did not complete",
+                            b90_c4_linear_first, b90_c4_bsearch_first, b90_c4_bin_converged]);
+            } else if (b90_c4_linear_first == -1 && b90_c4_bsearch_first == -1) {
+                b90_c4_search_agrees = 1;
+                b90_c4_verdict = @"EINVAL_NONE_IN_16_99";
+                b90_always(@"JB90-B: C4 no filter in 16..99 returned a negative rc in either search - libsandbox's filter table does not end inside this range");
+            } else if (b90_c4_nonmonotone != 0 && b90_c4_nonmonotone != B90_NOTEVAL) {
+                b90_c4_search_agrees = (b90_c4_linear_first == b90_c4_bsearch_first) ? 1 : 0;
+                b90_c4_verdict = @"EINVAL_BOUNDARY_NONMONOTONE";
+                b90_always([NSString stringWithFormat:@"JB90-B: C4 NON-MONOTONE %d transition(s) from a negative filter to a non-negative one; the filter table is not a prefix and NO single boundary exists (linear=%d bsearch=%d, which agree=%d and are therefore not evidence of a boundary either)",
+                            b90_c4_nonmonotone, b90_c4_linear_first, b90_c4_bsearch_first, b90_c4_search_agrees]);
+            } else if (b90_c4_linear_first != b90_c4_bsearch_first) {
+                b90_c4_search_agrees = 0;
+                b90_c4_verdict = @"EINVAL_SEARCHES_DISAGREE";
+                b90_always([NSString stringWithFormat:@"JB90-B: C4 CROSS-CHECK FAILED linear=%d bsearch=%d over a predicate the sweep found monotone - the two independent searches cannot both be right",
+                            b90_c4_linear_first, b90_c4_bsearch_first]);
+            } else if (b90_c4_lin_cells < 84) {
+                b90_c4_search_agrees = 1;
+                b90_c4_verdict = @"EINVAL_BOUNDARY_PARTIAL_SWEEP";
+                b90_always([NSString stringWithFormat:@"JB90-B: C4 boundary at filter %d, both searches agreeing, but only %d of 84 linear cells ran - filters above the cut-off were NOT evaluated and nothing is claimed about them",
+                            b90_c4_linear_first, b90_c4_lin_cells]);
+            } else if (b90_c4_neg_cells > 0 && b90_c4_einval_cells != b90_c4_neg_cells) {
+                b90_c4_search_agrees = 1;
+                b90_c4_verdict = @"BOUNDARY_FOUND_ERRNO_NOT_EINVAL";
+                b90_always([NSString stringWithFormat:@"JB90-B: C4 BOUNDARY at filter %d (both searches agree, predicate monotone over all 84 cells) but only %d of %d negatives carried EINVAL - this is NOT an EINVAL boundary; last errno seen=%d",
+                            b90_c4_linear_first, b90_c4_einval_cells, b90_c4_neg_cells, b90_last_errno]);
+            } else {
+                b90_c4_search_agrees = 1;
+                b90_c4_verdict = @"EINVAL_BOUNDARY_FOUND";
+                b90_always([NSString stringWithFormat:@"JB90-B: C4 BOUNDARY both searches agree at filter %d, predicate monotone over all 84 cells, and all %d negatives carried EINVAL -> WITHIN THE SWEPT RANGE libsandbox accepts 16..%d and rejects %d..99. Nothing is claimed about filters 0..15 (C3 covered those for three operations) or above 99.",
+                            b90_c4_linear_first, b90_c4_neg_cells, b90_c4_linear_first - 1, b90_c4_linear_first]);
+            }
+
+            // ---- end-of-vector re-measurement (stability) --------------------
+            // Re-run two rows measured near the start. If the process's sandbox
+            // state is stable these must reproduce. This check can fail on its
+            // own terms: a changed answer would mean something mutated the
+            // profile mid-run and would invalidate the cell-by-cell comparisons
+            // above. D6: the stopped path now raises b90_aborted and says so.
+            if (isr_stopped()) {
+                b90_aborted = 1;
+                b90_restab_agree = B90_NOTEVAL;
+                b90_always(@"JB90-B: stability re-measurement SKIPPED - isr_stopped() was already set; the cell comparisons above were never re-checked");
+            } else {
+                b90_restab_rc[0] = b90_do("ZZZZnotanoperation", 13, "IOSurfaceRoot", 0, B90_CLS_BOGUS);
+                b90_restab_rc[1] = b90_do("iokit-open", 13, "IOSurfaceRoot", 0, B90_CLS_REAL);
+                int b90_first0 = b90_c1_rc[0][4][0][0];     // C1 bogus op, f13, real arg, plain
+                int b90_first1 = b90_c3_rc[0][13][0][0];    // C3 iokit-open, f13, real arg, plain
+                if (b90_first0 == B90_UNSET || b90_first1 == B90_UNSET ||
+                    b90_restab_rc[0] == B90_UNSET || b90_restab_rc[1] == B90_UNSET) {
+                    b90_restab_agree = B90_NOTEVAL;
+                    b90_always(@"JB90-B: stability re-measurement NOT EVALUATED - one of the two original cells never ran");
+                } else if (b90_first0 == b90_restab_rc[0] && b90_first1 == b90_restab_rc[1]) {
+                    b90_restab_agree = 1;
+                    b90_always([NSString stringWithFormat:@"JB90-B: stability OK bogus-op f13 %d->%d, iokit-open f13 %d->%d",
+                                b90_first0, b90_restab_rc[0], b90_first1, b90_restab_rc[1]]);
+                } else {
+                    b90_restab_agree = 0;
+                    b90_always([NSString stringWithFormat:@"JB90-B: STABILITY FAILED bogus-op f13 %d->%d, iokit-open f13 %d->%d - the profile changed under us; cell comparisons above are suspect",
+                                b90_first0, b90_restab_rc[0], b90_first1, b90_restab_rc[1]]);
+                }
+            }
+
+            // ---- deny certification, now that every call has been made --------
+            // Four DIFFERENT questions, four counters, four derived values. They
+            // are not allowed to share: "the f13 column is mute for real
+            // operations", "the f13 column is mute even for invented ones",
+            // "some other column can deny" and "the declared control rows can
+            // deny" are separate findings (D4, D7, D8).
+            b90_f13_realop_can_deny  = (b90_f13_realop_calls > 0)  ? ((b90_f13_realop_deny  > 0) ? 1 : 0) : B90_NOTEVAL;
+            b90_f13_can_deny         = (b90_f13_calls_plain > 0)   ? ((b90_f13_deny_plain   > 0) ? 1 : 0) : B90_NOTEVAL;
+            b90_f13_flag_can_deny    = (b90_f13_calls_flag > 0)    ? ((b90_f13_deny_flag    > 0) ? 1 : 0) : B90_NOTEVAL;
+            b90_otherfilter_can_deny = (b90_otherfilter_calls > 0) ? ((b90_otherfilter_deny > 0) ? 1 : 0) : B90_NOTEVAL;
+            b90_grp4_can_deny        = (b90_grp4_calls > 0)        ? ((b90_grp4_deny        > 0) ? 1 : 0) : B90_NOTEVAL;
+            b90_always([NSString stringWithFormat:@"JB90-B: C2 RESULT f13 PLAIN real-op calls=%d DENY=%d -> f13_realop_can_deny=%d | f13 PLAIN all calls=%d DENY=%d -> f13_can_deny=%d | f13 FLAGGED calls=%d DENY=%d -> f13_flag_can_deny=%d",
+                        b90_f13_realop_calls, b90_f13_realop_deny, b90_f13_realop_can_deny,
+                        b90_f13_calls_plain, b90_f13_deny_plain, b90_f13_can_deny,
+                        b90_f13_calls_flag, b90_f13_deny_flag, b90_f13_flag_can_deny]);
+            b90_always([NSString stringWithFormat:@"JB90-B: C2 RESULT other-column PLAIN calls (base filter != 13, real ops)=%d DENY=%d -> otherfilter_can_deny=%d | declared grp4 control rows=%d DENY=%d -> grp4_can_deny=%d",
+                        b90_otherfilter_calls, b90_otherfilter_deny, b90_otherfilter_can_deny,
+                        b90_grp4_calls, b90_grp4_deny, b90_grp4_can_deny]);
+            if (b90_f13_realop_can_deny == 0) {
+                b90_always(@"JB90-B: NOT ONE plain filter-13 call on a REAL operation returned DENY. The f13 column is mute, so an ALLOW there cannot support a negative conclusion. INCONCLUSIVE is the ceiling for filter 13, not 'artifact'.");
+            }
+            if (b90_f13_flag_can_deny == 1 && b90_f13_can_deny == 0) {
+                b90_always(@"JB90-B: WARNING the FLAGGED column denied at filter 13 where the PLAIN column never did - the NO_REPORT flag is changing the answer; the flagged column is reported only and does NOT vote");
+            }
+
+            // ---- storage reconciliation that CAN fail -------------------------
+            // One side is b90_calls, incremented inside b90_do at the moment of
+            // each invocation. The other is a scan of every raw array for cells
+            // that no longer hold the sentinel. The two are produced by
+            // completely different mechanisms: a misindexed store, a forgotten
+            // store, or two calls landing in one cell all make them differ. This
+            // is not the "sum of the same counters equals the total" pattern
+            // that a prior vector shipped and that could never say NO.
+            b90_cells_filled = 0;
+            for (int b90_i = 0; b90_i < 4; b90_i++) { if (b90_val_rc[b90_i] != B90_UNSET) { b90_cells_filled++; } }
+            for (int b90_i = 0; b90_i < 2; b90_i++) {
+                for (int b90_j = 0; b90_j < 5; b90_j++) {
+                    for (int b90_k = 0; b90_k < 2; b90_k++) {
+                        for (int b90_m = 0; b90_m < 2; b90_m++) { if (b90_c1_rc[b90_i][b90_j][b90_k][b90_m] != B90_UNSET) { b90_cells_filled++; } }
+                    }
+                }
+            }
+            for (int b90_i = 0; b90_i < B90_C2_CAP; b90_i++) {
+                for (int b90_m = 0; b90_m < 2; b90_m++) { if (b90_c2_rc[b90_i][b90_m] != B90_UNSET) { b90_cells_filled++; } }
+            }
+            for (int b90_i = 0; b90_i < 3; b90_i++) {
+                for (int b90_j = 0; b90_j < 19; b90_j++) {
+                    for (int b90_k = 0; b90_k < 2; b90_k++) {
+                        for (int b90_m = 0; b90_m < 2; b90_m++) { if (b90_c3_rc[b90_i][b90_j][b90_k][b90_m] != B90_UNSET) { b90_cells_filled++; } }
+                    }
+                }
+            }
+            for (int b90_i = 0; b90_i < 84; b90_i++) { if (b90_c4_lin_rc[b90_i] != B90_UNSET) { b90_cells_filled++; } }
+            for (int b90_i = 0; b90_i < 16; b90_i++) { if (b90_c4_bin_rc[b90_i] != B90_UNSET) { b90_cells_filled++; } }
+            for (int b90_i = 0; b90_i < 2; b90_i++) { if (b90_restab_rc[b90_i] != B90_UNSET) { b90_cells_filled++; } }
+            b90_storage_ok = (b90_cells_filled == b90_calls) ? 1 : 0;
+            b90_always([NSString stringWithFormat:@"JB90-B: storage reconciliation: calls made=%d, raw cells filled=%d, match=%@",
+                        b90_calls, b90_cells_filled,
+                        b90_storage_ok ? @"YES" : @"NO -- a return code was lost or overwritten; treat the arrays as untrustworthy"]);
+            if (b90_sentinel_hits > 0) {
+                b90_always([NSString stringWithFormat:@"JB90-B: SENTINEL COLLISION %d sandbox_check return(s) equalled a sentinel value and were remapped to B90_COLLIDED - the raw arrays cannot be read literally",
+                            b90_sentinel_hits]);
+            }
+
+            // ---- the verdict ---------------------------------------------------
+            // Applied in the order the rules were printed, before any data was
+            // collected. A truncated run is never upgraded into a substantive
+            // answer, and an ERRORED control never becomes positive evidence.
+            if (b90_c1_f13_cells < 4) {
+                b90_verdict = b90_aborted ? @"NOT_EVALUATED_ABORTED" : @"INCONCLUSIVE_INCOHERENT";
+                b90_why = [NSString stringWithFormat:@"only %d of the 4 C1 filter-13 plain cells ran (aborted=%d)", b90_c1_f13_cells, b90_aborted];
+            } else if ([b90_c1_verdict isEqualToString:@"C1_BOGUS_ARGUMENT_SENSITIVE"]) {
+                b90_verdict = @"F13_ARGUMENT_SENSITIVE";
+                b90_why = [NSString stringWithFormat:@"a nonexistent operation was ALLOWED in %d of the 4 C1 filter-13 plain cells and DENIED in %d; the f13 column discriminates on the ARGUMENT with no operation rule to evaluate, so rc=0 is uninformative for the allowed arguments while the column is demonstrably not mute",
+                           b90_c1_f13_allow, b90_c1_f13_deny];
+            } else if ([b90_c1_verdict isEqualToString:@"C1_BOGUS_ALLOWED"]) {
+                b90_verdict = @"RC0_MEANINGLESS_OPERATION_NAME_IGNORED";
+                b90_why = [NSString stringWithFormat:@"a nonexistent operation was ALLOWED at filter 13 in %d of %d plain cells with no deny anywhere in that column; rc=0 does not distinguish a permitted operation from one that has no rule, so JB89-A's filter-13 ALLOWs measured nothing about iokit-open",
+                           b90_c1_f13_allow, b90_c1_f13_cells];
+            } else if ([b90_c1_verdict isEqualToString:@"C1_BOGUS_DENIED"]) {
+                b90_verdict = @"F13_ORACLE_LIVE";
+                b90_why = [NSString stringWithFormat:@"the nonexistent operation was DENIED in all 4 C1 filter-13 plain cells, so the f13 column resolves operation names and can refuse (real-operation f13 plain denies seen elsewhere in this vector: %d of %d calls)",
+                           b90_f13_realop_deny, b90_f13_realop_calls];
+            } else if ([b90_c1_verdict isEqualToString:@"C1_BOGUS_ERRORED"]) {
+                // The control itself did not execute, so the f13 question falls
+                // to C2/C3 -- and those are PLAIN, REAL-operation rows only.
+                if (b90_f13_realop_can_deny == 1) {
+                    b90_verdict = @"F13_ORACLE_LIVE_VIA_C2";
+                    b90_why = [NSString stringWithFormat:@"C1 errored in all 4 filter-13 plain cells so it settled nothing, but %d of %d plain filter-13 calls on REAL operations returned DENY, so the f13 column is not mute",
+                               b90_f13_realop_deny, b90_f13_realop_calls];
+                } else if (b90_f13_realop_can_deny == 0) {
+                    b90_verdict = @"F13_NEVER_DENIED_INCONCLUSIVE";
+                    b90_why = [NSString stringWithFormat:@"C1 errored in all 4 filter-13 plain cells, and not one of %d plain filter-13 calls on a REAL operation returned DENY; the column is mute, so no negative conclusion about filter 13 is supportable (other-column plain calls=%d, denies=%d)",
+                               b90_f13_realop_calls, b90_otherfilter_calls, b90_otherfilter_deny];
+                } else {
+                    b90_verdict = @"INCONCLUSIVE_INCOHERENT";
+                    b90_why = @"C1 errored in all 4 filter-13 plain cells and no plain filter-13 call on a real operation was ever made, so nothing certifies the column either way";
+                }
+            } else {
+                b90_verdict = @"C1_MIXED_INCONCLUSIVE";
+                b90_why = [NSString stringWithFormat:@"the C1 filter-13 plain column was ALLOW=%d DENY=%d ERR=%d; an ERROR return measured nothing and this mixture supports no single reading",
+                           b90_c1_f13_allow, b90_c1_f13_deny, b90_c1_f13_err];
+            }
+            // C1 is self-contained: its four cells answer the decisive question
+            // on their own, so a run stopped after C1 still carries a
+            // substantive C1 verdict. But the reader must be told that the rest
+            // of the vector did not run, or the absence of C2/C3/C4 findings
+            // reads as their having come back empty. D1: the caveat names the
+            // counters that record what ACTUALLY ran.
+            if (b90_aborted) {
+                b90_why = [NSString stringWithFormat:@"%@ [RUN WAS STOPPED EARLY: later controls may be partial or absent; check vecB_c2_rows_done, vecB_ops_sub_cmp_cells, vecB_ops_f13_cmp_cells, vecB_c4_cells_run and vecB_c4_bsearch_converged before reading any of them as negative results]", b90_why];
+            }
+            // A failed storage reconciliation, a failed stability check, a
+            // sentinel collision or a plain-vs-flagged disagreement in the
+            // decisive C1 cells all mean the cell-level comparisons the verdict
+            // rests on are no longer trustworthy. D14: the test is == 0, so the
+            // B90_NOTEVAL sentinel does not read as a failure.
+            if (b90_storage_ok == 0 || b90_restab_agree == 0 || b90_sentinel_hits > 0 || b90_mode_dis_c1f13 > 0) {
+                if (![b90_verdict isEqualToString:@"NOT_EVALUATED_ABORTED"]) {
+                    b90_why = [NSString stringWithFormat:@"downgraded: storage_ok=%d stability_agree=%d sentinel_hits=%d c1f13_mode_disagreements=%d; original reading was %@",
+                               b90_storage_ok, b90_restab_agree, b90_sentinel_hits, b90_mode_dis_c1f13, b90_why];
+                    b90_verdict = @"INCONCLUSIVE_INCOHERENT";
+                }
+            }
+        }
+
+        // ---- export ------------------------------------------------------------
+        // The dictionaries below are built FROM the int arrays for the report.
+        // Nothing above reads them back, so a missing key cannot become evidence.
+        NSMutableArray *b90_c1_dump = [NSMutableArray array];
+        for (int b90_oi = 0; b90_oi < 2; b90_oi++) {
+            for (int b90_fi = 0; b90_fi < 5; b90_fi++) {
+                for (int b90_ai = 0; b90_ai < 2; b90_ai++) {
+                    [b90_c1_dump addObject:[NSString stringWithFormat:@"op%d f%d arg%d plain=%d flag=%d",
+                                            b90_oi, b90_fi, b90_ai,
+                                            b90_c1_rc[b90_oi][b90_fi][b90_ai][0],
+                                            b90_c1_rc[b90_oi][b90_fi][b90_ai][1]]];
+                }
+            }
+        }
+        NSMutableArray *b90_c3_dump = [NSMutableArray array];
+        for (int b90_oi = 0; b90_oi < 3; b90_oi++) {
+            for (int b90_fi = 0; b90_fi < 19; b90_fi++) {
+                [b90_c3_dump addObject:[NSString stringWithFormat:@"op%d f%d realplain=%d realflag=%d nonsplain=%d nonsflag=%d",
+                                        b90_oi, b90_fi,
+                                        b90_c3_rc[b90_oi][b90_fi][0][0], b90_c3_rc[b90_oi][b90_fi][0][1],
+                                        b90_c3_rc[b90_oi][b90_fi][1][0], b90_c3_rc[b90_oi][b90_fi][1][1]]];
+            }
+        }
+        // D1: the C2 dump is built over rows that ACTUALLY completed, so a
+        // truncated run cannot present unrun rows as apparently-complete entries.
+        NSMutableArray *b90_c2_dump = [NSMutableArray array];
+        for (int b90_ri = 0; b90_ri < b90_c2_rows_done && b90_ri < B90_C2_CAP; b90_ri++) {
+            [b90_c2_dump addObject:[NSString stringWithFormat:@"g%d %s f%d %s plain=%d flag=%d",
+                                    b90_c2[b90_ri].b90_rgrp, b90_c2[b90_ri].b90_rop, b90_c2[b90_ri].b90_rfilter, b90_c2[b90_ri].b90_rarg,
+                                    b90_c2_rc[b90_ri][0], b90_c2_rc[b90_ri][1]]];
+        }
+        NSMutableArray *b90_c4_dump = [NSMutableArray array];
+        for (int b90_i = 0; b90_i < 84; b90_i++) {
+            [b90_c4_dump addObject:[NSString stringWithFormat:@"f%d rc=%d errno=%d", 16 + b90_i, b90_c4_lin_rc[b90_i], b90_c4_lin_err[b90_i]]];
+        }
+        NSMutableArray *b90_c4_bin_dump = [NSMutableArray array];
+        for (int b90_i = 0; b90_i < 16; b90_i++) {
+            if (b90_c4_bin_rc[b90_i] == B90_UNSET) { continue; }
+            [b90_c4_bin_dump addObject:[NSString stringWithFormat:@"probe%d f=%d rc=%d", b90_i, b90_c4_bin_f[b90_i], b90_c4_bin_rc[b90_i]]];
+        }
+
+        results[@"vecB_verdict"]                 = b90_verdict;
+        results[@"vecB_why"]                     = b90_why;
+        results[@"vecB_available"]               = b90_available ? @YES : @NO;
+        results[@"vecB_aborted"]                 = b90_aborted ? @YES : @NO;
+        results[@"vecB_calls"]                   = @(b90_calls);
+        results[@"vecB_allow"]                   = @(b90_allow);
+        results[@"vecB_deny"]                    = @(b90_deny);
+        results[@"vecB_err"]                     = @(b90_err);
+        results[@"vecB_calls_plain"]             = @(b90_calls_plain);
+        results[@"vecB_deny_plain"]              = @(b90_deny_plain);
+        results[@"vecB_c1_verdict"]              = b90_c1_verdict;
+        results[@"vecB_c1_f13_cells_run"]        = @(b90_c1_f13_cells);
+        results[@"vecB_c1_f13_allow"]            = @(b90_c1_f13_allow);
+        results[@"vecB_c1_f13_deny"]             = @(b90_c1_f13_deny);
+        results[@"vecB_c1_f13_err"]              = @(b90_c1_f13_err);
+        results[@"vecB_c1_rows"]                 = b90_c1_dump;
+        results[@"vecB_f13_calls_plain"]         = @(b90_f13_calls_plain);
+        results[@"vecB_f13_deny_plain"]          = @(b90_f13_deny_plain);
+        results[@"vecB_f13_can_deny"]            = @(b90_f13_can_deny);
+        results[@"vecB_f13_realop_calls"]        = @(b90_f13_realop_calls);
+        results[@"vecB_f13_realop_deny"]         = @(b90_f13_realop_deny);
+        results[@"vecB_f13_realop_can_deny"]     = @(b90_f13_realop_can_deny);
+        results[@"vecB_f13_calls_flagged"]       = @(b90_f13_calls_flag);
+        results[@"vecB_f13_deny_flagged"]        = @(b90_f13_deny_flag);
+        results[@"vecB_f13_flag_can_deny"]       = @(b90_f13_flag_can_deny);
+        results[@"vecB_otherfilter_calls"]       = @(b90_otherfilter_calls);
+        results[@"vecB_otherfilter_deny"]        = @(b90_otherfilter_deny);
+        results[@"vecB_otherfilter_can_deny"]    = @(b90_otherfilter_can_deny);
+        results[@"vecB_grp4_calls"]              = @(b90_grp4_calls);
+        results[@"vecB_grp4_deny"]               = @(b90_grp4_deny);
+        results[@"vecB_grp4_can_deny"]           = @(b90_grp4_can_deny);
+        results[@"vecB_c2_rows_done"]            = @(b90_c2_rows_done);
+        results[@"vecB_c2_rows_planned"]         = @(b90_c2_rows_planned);
+        results[@"vecB_c2_table_truncated"]      = @(b90_c2_table_truncated);
+        results[@"vecB_c2_rows"]                 = b90_c2_dump;
+        results[@"vecB_ops_verdict"]             = b90_ops_verdict;
+        results[@"vecB_ops_cmp_cells"]           = @(b90_ops_cmp_cells);
+        results[@"vecB_ops_diff_cells"]          = @(b90_ops_diff_cells);
+        results[@"vecB_ops_sub_cmp_cells"]       = @(b90_ops_sub_cmp_cells);
+        results[@"vecB_ops_sub_diff_cells"]      = @(b90_ops_sub_diff_cells);
+        results[@"vecB_ops_f13_verdict"]         = b90_ops_f13_verdict;
+        results[@"vecB_ops_f13_cmp_cells"]       = @(b90_ops_f13_cmp_cells);
+        results[@"vecB_ops_f13_diff_cells"]      = @(b90_ops_f13_diff_cells);
+        results[@"vecB_c3_rows"]                 = b90_c3_dump;
+        results[@"vecB_c3_f14_not_reproducible"] = @YES;
+        results[@"vecB_c4_verdict"]              = b90_c4_verdict;
+        results[@"vecB_c4_linear_first"]         = @(b90_c4_linear_first);
+        results[@"vecB_c4_bsearch_first"]        = @(b90_c4_bsearch_first);
+        results[@"vecB_c4_bsearch_converged"]    = @(b90_c4_bin_converged);
+        results[@"vecB_c4_cells_run"]            = @(b90_c4_lin_cells);
+        results[@"vecB_c4_negative_cells"]       = @(b90_c4_neg_cells);
+        results[@"vecB_c4_einval_cells"]         = @(b90_c4_einval_cells);
+        results[@"vecB_c4_nonmonotone"]          = @(b90_c4_nonmonotone);
+        results[@"vecB_c4_bin_probes"]           = @(b90_c4_bin_probes);
+        results[@"vecB_c4_search_agrees"]        = @(b90_c4_search_agrees);
+        results[@"vecB_c4_rows"]                 = b90_c4_dump;
+        results[@"vecB_c4_bin_rows"]             = b90_c4_bin_dump;
+        results[@"vecB_mode_cmp_cells_total"]    = @(b90_mode_cmp_total);
+        results[@"vecB_mode_disagreements_total"]= @(b90_mode_dis_total);
+        results[@"vecB_c1_mode_cmp_cells"]       = @(b90_mode_cmp_c1);
+        results[@"vecB_c1_mode_disagreements"]   = @(b90_mode_dis_c1);
+        results[@"vecB_c1f13_mode_disagreements"]= @(b90_mode_dis_c1f13);
+        results[@"vecB_c2_mode_cmp_cells"]       = @(b90_mode_cmp_c2);
+        results[@"vecB_c2_mode_disagreements"]   = @(b90_mode_dis_c2);
+        results[@"vecB_c3_mode_cmp_cells"]       = @(b90_mode_cmp_c3);
+        results[@"vecB_c3_mode_disagreements"]   = @(b90_mode_dis_c3);
+        results[@"vecB_no_report"]               = [NSString stringWithFormat:@"0x%08x", (unsigned)b90_no_report_value];
+        results[@"vecB_no_report_resolved"]      = b90_no_report_resolved ? @YES : @NO;
+        results[@"vecB_no_report_validated"]     = b90_no_report_validated ? @YES : @NO;
+        results[@"vecB_no_report_dropped"]       = b90_flag_dropped ? @YES : @NO;
+        results[@"vecB_modes_run"]               = @(b90_nmodes);
+        results[@"vecB_stability_agree"]         = @(b90_restab_agree);
+        results[@"vecB_storage_ok"]              = @(b90_storage_ok);
+        results[@"vecB_storage_cells_filled"]    = @(b90_cells_filled);
+        results[@"vecB_sentinel_hits"]           = @(b90_sentinel_hits);
+        results[@"vecB_ui_lines_suppressed"]     = @(b90_ui_suppressed);
+
+        isr_checkpoint(@"JB90-B", @{ @"verdict": b90_verdict,
+                                     @"c1": b90_c1_verdict,
+                                     @"f13_realop_can_deny": @(b90_f13_realop_can_deny),
+                                     @"otherfilter_can_deny": @(b90_otherfilter_can_deny),
+                                     @"ops": b90_ops_verdict,
+                                     @"ops_f13": b90_ops_f13_verdict,
+                                     @"c4": b90_c4_verdict,
+                                     @"calls": @(b90_calls),
+                                     @"storage_ok": @(b90_storage_ok) });
+
+        if (b90_ui_suppressed > 0) {
+            b90_always([NSString stringWithFormat:@"JB90-B: %d routine detail lines were suppressed from the in-app UI by the %d-line cap; EVERY one of them was still fsynced to JB90-followup.log and is in vecB_c2_rows / vecB_c3_rows",
+                        b90_ui_suppressed, b90_ui_cap]);
+        }
+        b90_always([NSString stringWithFormat:@"JB90-B: SUMMARY calls=%d (plain=%d) allow=%d deny=%d err=%d aborted=%d | C1 %@ f13 ALLOW=%d DENY=%d ERR=%d of %d | f13_realop_can_deny=%d (%d/%d) | otherfilter_can_deny=%d (%d/%d) | %@ sub %d/%d | f13col %@ %d/%d | %@ boundary=%d conv=%d | stability=%d storage_ok=%d",
+                    b90_calls, b90_calls_plain, b90_allow, b90_deny, b90_err, b90_aborted,
+                    b90_c1_verdict, b90_c1_f13_allow, b90_c1_f13_deny, b90_c1_f13_err, b90_c1_f13_cells,
+                    b90_f13_realop_can_deny, b90_f13_realop_deny, b90_f13_realop_calls,
+                    b90_otherfilter_can_deny, b90_otherfilter_deny, b90_otherfilter_calls,
+                    b90_ops_verdict, b90_ops_sub_diff_cells, b90_ops_sub_cmp_cells,
+                    b90_ops_f13_verdict, b90_ops_f13_diff_cells, b90_ops_f13_cmp_cells,
+                    b90_c4_verdict, b90_c4_linear_first, b90_c4_bin_converged,
+                    b90_restab_agree, b90_storage_ok]);
+        b90_always([NSString stringWithFormat:@"JB90-B: VERDICT %@ -- %@", b90_verdict, b90_why]);
+        // ══════════════════════════════════════════════════════════════════════════════
+        // JB90 VECTOR C — sysctl META NODES: the call shapes that were never tried
+        //
+        // Every identifier below carries the c90_ prefix — loop counters, block parameters
+        // and STRUCT MEMBERS included — because this block is pasted into the SHARED body
+        // of iosurface_kaslr_surface() alongside five sibling vectors. No #include, no
+        // early return from the enclosing function, no goto. (The `return` statements
+        // below are inside block literals: they return from the BLOCK and strand nothing.)
+        //
+        // ── WHY THIS VECTOR EXISTS ────────────────────────────────────────────────────
+        // JB89-B queried the five meta nodes as {0,N,<target oid...>} with namelen >= 3.
+        // Four of the five (NAME=1, NEXT=2, OIDFMT=4, OIDDESCR=5) came back EPERM; the
+        // fifth, NAME2OID=3, worked. That was written up as "a narrow deliberate
+        // allowance of {0,3}". That reading assumes the ONLY variable between the five
+        // calls was the node id. It was not. At least three variables moved at once:
+        //
+        //   V1  NAMELEN. {0,3} is called with namelen EXACTLY 2 (the target is passed as
+        //       a STRING in newp). The other four were called with namelen >= 3 (the
+        //       target is passed as OID INTEGERS in name[2..]). A different namelen means
+        //       a different walk in sysctl_root() and a different reconstructed name
+        //       handed to the MAC hook.
+        //   V2  READ vs WRITE. {0,3} passes newp != NULL, which is a sysctl WRITE in MAC
+        //       and sandbox terms (operation sysctl-write). The other four pass newp ==
+        //       NULL, a sysctl READ. A profile can deny one and allow the other.
+        //   V3  NODE FLAGS, the confound JB89-B never named. In XNU the five meta nodes
+        //       are NOT registered alike: name2oid is the only one declared writable and
+        //       the only one believed to carry CTLFLAG_ANYBODY (it has to: it consumes
+        //       newp from an unprivileged caller). name, next, oidfmt and oiddescr are
+        //       read-only nodes, and sysctl_root() refuses a write to a read-only node —
+        //       and an unprivileged write to a node without CTLFLAG_ANYBODY — with EPERM
+        //       BEFORE any policy question is asked.
+        //
+        // So there are THREE live explanations for "only {0,3} works", and they are not
+        // the same finding at all:
+        //   E1  sandbox policy names sysctl.name2oid specifically  (the JB89-B reading)
+        //   E2  sandbox policy allows sysctl-write and denies sysctl-read on this subtree
+        //   E3  it is not policy at all: it is CTLFLAG_ANYBODY plus the namelen==2 path,
+        //       i.e. a structural property of XNU with nothing to do with this app's
+        //       sandbox profile.
+        // This vector separates them. It cannot prove E3 outright from userspace, but it
+        // can kill E1 and it can distinguish a kernel-flag EPERM from a MAC EPERM by
+        // where in the sweep the error changes.
+        //
+        // ══════════════════════════════════════════════════════════════════════════════
+        // WHAT THE TWO ADVERSARIAL AUDITS CHANGED, carried at the top because these
+        // changes alter WHAT IS MEASURED, not merely how it is reported.
+        //
+        //  A. THE HEADLINE CANNOT BE PRODUCED BY A MISLABELLED PRIOR (both audits).
+        //     The first draft tagged kern.osvariant_status and kern.usrstack64 as
+        //     "expected DENIED" under a comment that defined that class as "JB89-E
+        //     measured this as EPERM". JB89-E measured exactly FOUR names. Both of those
+        //     are ordinarily readable on iOS (os_variant() reads the first in-process;
+        //     the second returns the caller's own stack base), so a perfectly normal read
+        //     would have set this vector's top-line verdict to LEAF_READ_THROUGH_ORACLE.
+        //     expect now has FOUR classes and ONLY c90_EXP_MEASURED_DENIED can reach the
+        //     breach headline.
+        //
+        //  B. THE S1 HEADLINE IS NOW A CONJUNCTION MEASURED IN THIS RUN (audit 1).
+        //     The first draft measured only namelen==2 and then named the result
+        //     META_NODE_OPENED_AT_NAMELEN2 — an assertion about namelen>=3 that it
+        //     inherited as prose from JB89-B, a different run on a possibly different
+        //     build. Exactly the defect a prior audit already fixed in JB89-E ("the
+        //     verdict asserted a CONJUNCTION the code never measured"). S1 is now a 5x3
+        //     matrix (read@2, write@2, read@>=3), fed by a new S0 that resolves the
+        //     namelen>=3 argument, and the "opened" counter is the per-node conjunction
+        //       (denied at namelen>=3) AND (PERMITTED at namelen==2).
+        //
+        //  C. THE POSITIVE TRIGGER IS PERMISSION, NOT ABSENCE OF DENIAL (audit 2).
+        //     This block states three times that ENOENT/EINVAL/EISDIR are the kernel
+        //     ANSWERING, not refusing — and the first draft then triggered its positive
+        //     on !denied, so a node answering ENOENT would have been reported as a meta
+        //     node "opened" with a "walkable tree order" recovered. Permission is now
+        //     defined once, as rc==0 or ENOMEM, and only permission is positive.
+        //
+        //  D. EVERY MEASURED CELL LANDS IN EXACTLY ONE NAMED BUCKET (both audits).
+        //     Three stages had cells that fell through every bucket: S4's true-1 probe
+        //     addresses a handler-less NODE and is answered EISDIR/ENOTDIR, which no
+        //     bucket caught; S3 had no counter at all for a readable expect==UNKNOWN
+        //     leaf, which is most of the table. Those holes let c90_*_cells exceed the
+        //     sum of everything reported, and let a verdict assert NO_LEAF_READ_AT_ALL
+        //     while thirty leaves read fine.
+        //
+        //  E. S4's REASON TO EXIST COULD NEVER FIRE (audit 2). REFUSAL_AFTER_WALK
+        //     required ENOENT or EINVAL at a bogus length. EINVAL is excluded by the
+        //     stage's own range guard, and XNU answers the bogus lengths EISDIR/ENOTDIR.
+        //     The rule now asks only "denial or not" at the bogus lengths, which the real
+        //     data can actually satisfy.
+        //
+        //  F. "NOT MEASURED" NEVER COLLIDES WITH A SUBSTANTIVE VALUE (both audits).
+        //     Several guards keyed on counters whose zero meant both "tried and failed"
+        //     and "never tried" (S3's control leaves, S4's control cell and subject mix).
+        //     Attempts are now counted separately from outcomes, and every stage verdict
+        //     is computed OUTSIDE its stage body so an abort at the stage entry cannot
+        //     skip the assignment and leave a value standing by luck.
+        //
+        //  G. ONE CROSS-CHECK THAT CAN RETURN NO (audit 2), AND NO TAUTOLOGY (audit 1).
+        //     Audit 1 deliberately refused to print "buckets sum to cells": with a single
+        //     if/else chain that is true by construction and could never say NO. That
+        //     refusal is kept. Audit 2's call accounting is a DIFFERENT check — c90_calls
+        //     is bumped at every sysctl site, the stage counters are bumped independently
+        //     at their own sites, and a future edit that adds a call on a path missing a
+        //     stage increment makes it disagree. It is weak but genuinely failable, and
+        //     its failure suppresses every downstream negative. It cannot catch a call
+        //     added together with its stage counter, and the comment at the check says so.
+        //
+        // ── EXPECTED OUTCOME, written down BEFORE the measurement code ────────────────
+        // Stated in advance so a negative is read as THE ANSWER, not as a bug here.
+        //   S0  kern.ostype resolves; the namelen>=3 argument comes from the oracle, not
+        //       from the SDK fallback.
+        //   S1  Nodes 1,2,4,5 DENIED in the READ form at BOTH namelen==2 and namelen>=3,
+        //       i.e. namelen was NOT the variable and c90_nodes_opened_by_namelen2 == 0.
+        //       Write form at namelen 2: EPERM for 1,2,4,5 REGARDLESS of policy, because
+        //       they are read-only nodes. This block CANNOT tell that kernel-flag EPERM
+        //       from a policy EPERM, so the cell is bucketed as
+        //       WRITE_RDONLY_EPERM_UNINFORMATIVE — a name that states the assumption
+        //       instead of hiding it — and is EXCLUDED from the denial accounting so the
+        //       matrix cannot manufacture four "denials" that are really node flags.
+        //   S2  The NAME2OID READ form returns ENOENT (sysctl_sysctl_name2oid refuses an
+        //       empty query itself), not EPERM. If so, {0,3} is reachable in BOTH
+        //       directions and the read/write-split story (E2) is DEAD, not confirmed. If
+        //       instead it EPERMs while the write form succeeds, E2 is confirmed. Both
+        //       outcomes are substantive; neither is a bug.
+        //   S3  NAME2OID resolves essentially every name in the 40-name SAMPLE, the four
+        //       JB89-E measured as EPERM included, and all four of THOSE leaf reads stay
+        //       EPERM. Many OTHER leaves in the table are ordinary and WILL read: that is
+        //       expected and is NOT a breach. 40 names is a KEYHOLE, not a census, and no
+        //       verdict string here may say otherwise — hence the _IN_SAMPLE_40 suffixes.
+        //   S4  The sweep comes back non-denial at true-1 (a handler-less NODE: EISDIR or
+        //       ENOTDIR) and at true+1 (a child of a leaf: ENOTDIR/ENOENT), and EPERM at
+        //       true for the denied leaves — the namespace walk answers first and the MAC
+        //       hook only fires once a real node is addressed. If instead EPERM appears at
+        //       EVERY length, the hook fires before the walk: a different, more
+        //       interesting shape.
+        //   OVERALL: expected verdict ORACLE_ONLY_AS_EXPECTED. Everything still EPERM on
+        //   the four measured-denied leaves, no slide, no kernel pointer. That is the
+        //   result, not a failure of this vector.
+        //
+        // ── WHAT WOULD MAKE THIS VECTOR POSITIVE ──────────────────────────────────────
+        //   * a leaf JB89-E ACTUALLY MEASURED as denied returning bytes through an OID
+        //     obtained from the oracle                    -> LEAF_READ_THROUGH_ORACLE
+        //   * any of nodes 1,2,4,5 DENIED in its READ form at namelen>=3 and PERMITTED in
+        //     its READ form at namelen==2, BOTH measured here
+        //                       -> META_NODE_OPENED_AT_NAMELEN2_{WITH_DATA,EMPTY}
+        //     ({0,2} NEXT answering with data would be the big one: a walkable tree order,
+        //      and JB89-B's dead end reopens.)
+        //   NOT positive, and each kept in its own field so it cannot be laundered into
+        //   the headline:
+        //     - a SUSPECTED-denied leaf reading (we never measured it; its reading refutes
+        //       a suspicion and proves nothing about the sandbox)
+        //     - an UNKNOWN leaf reading (ordinary)
+        //     - a meta node merely ANSWERING with some other errno at namelen 2
+        //       (answering is not permitting)
+        //
+        // ── SAFETY ────────────────────────────────────────────────────────────────────
+        // Every call here is sysctl(2). Nothing is written to any ordinary leaf: the only
+        // newp ever passed goes to meta nodes, where it is a QUERY STRING, not a value to
+        // store. No IOKit, no mach, no filesystem mutation. Risk: none.
+        //
+        // ── HOUSE RULES OBSERVED ──────────────────────────────────────────────────────
+        //   * oldlenp is an IN/OUT parameter and is re-initialised to the buffer capacity
+        //     before EVERY call, without exception. A stale oldlen is how a probe reads
+        //     zero bytes and calls it a denial.
+        //   * rc==0 with oldlen==0 is an EMPTY VALUE and is recorded as a SUCCESS.
+        //   * ENOMEM means "your buffer is too small", i.e. the read was PERMITTED. It
+        //     counts toward permitted in EVERY stage, S4's control included, and it is the
+        //     strongest evidence of a permitted read WITH content.
+        //   * A denial means errno EPERM or EACCES and nothing else.
+        //   * Every derived verdict starts at NOT_EVALUATED, is computed OUTSIDE its stage
+        //     body, and is only overwritten by a measurement that actually ran.
+        //   * Every counter's NAME states exactly what it counts.
+        //   * Arrays published into the shared `results` dictionary are snapshotted with
+        //     -copy, as JB89-B does, so nothing can rewrite a recorded measurement later.
+        // ══════════════════════════════════════════════════════════════════════════════
+
+        // ── constants ────────────────────────────────────────────────────────────────
+        // CTL_MAXNAME is 12 on Darwin (bsd/sys/sysctl.h), NOT FreeBSD's 24. The meta
+        // nodes consume two slots ({0,N}) so the deepest OID they can carry is 10.
+        enum {
+            c90_META_ROOT     = 0,      // CTL_UNSPEC, the magic meta parent
+            c90_META_NAME     = 1,      // oid  -> dotted name          (read-only node)
+            c90_META_NEXT     = 2,      // oid  -> next oid in order    (read-only node)
+            c90_META_NAME2OID = 3,      // name -> oid   (RW + ANYBODY: takes newp)
+            c90_META_OIDFMT   = 4,      // oid  -> kind + fmt           (read-only node)
+            c90_META_OIDDESCR = 5,      // oid  -> description          (read-only node)
+            c90_CTL_MAXNAME   = 12,
+            c90_META_ARG_MAX  = 10,     // CTL_MAXNAME - 2 ({0,N} eats two slots)
+            c90_OID_SLOTS     = 24,     // 2x headroom; the kernel is only ever told <= 12
+            c90_VAL_BUF       = 1024,   // leaf read buffer; ENOMEM past this is PERMITTED
+            c90_VAL_INTS      = c90_VAL_BUF / 4,
+            c90_NAME_BUF      = 256,    // writable newp buffer for NAME2OID
+            c90_N_NAMES       = 40,     // S3 oracle subjects
+            c90_S1_FORMS      = 3,      // read@2, write@2, read@>=3
+            c90_S1_CELLS      = 15,     // 5 nodes x 3 forms
+            c90_DETAIL_CAP    = 24      // routine lines; decisive lines bypass this
+        };
+        // expect classes. The split between MEASURED and SUSPECTED is load-bearing: ONLY a
+        // name JB89-E actually measured as EPERM may drive this vector's headline.
+        enum {
+            c90_EXP_UNKNOWN          = -1,  // may not even exist on this build
+            c90_EXP_CONTROL          = 0,   // expected READABLE by any app
+            c90_EXP_MEASURED_DENIED  = 1,   // JB89-E measured THIS NAME as EPERM
+            c90_EXP_SUSPECTED_DENIED = 2    // suspected only; never measured anywhere
+        };
+#ifdef CTL_MAXNAME
+        _Static_assert(c90_CTL_MAXNAME == CTL_MAXNAME,
+                       "VECTOR C: CTL_MAXNAME is not 12 on this SDK; every namelen bound below is wrong");
+#endif
+        _Static_assert(c90_OID_SLOTS >= c90_CTL_MAXNAME + 2,
+                       "VECTOR C: oid scratch must hold a true-length oid plus the +1 sweep element");
+        _Static_assert(c90_META_ARG_MAX == c90_CTL_MAXNAME - 2,
+                       "VECTOR C: a {0,N,<oid>} query may carry at most CTL_MAXNAME-2 oid elements");
+        _Static_assert(c90_VAL_INTS * 4 == c90_VAL_BUF,
+                       "VECTOR C: the int-aligned oldp buffer must cover exactly c90_VAL_BUF bytes");
+        _Static_assert(c90_S1_CELLS == 5 * c90_S1_FORMS,
+                       "VECTOR C: the S1 completeness gate must match the matrix it gates");
+
+        // ── emitters ─────────────────────────────────────────────────────────────────
+        // log() drives a SwiftUI @State append plus a scrollTo on the MAIN thread, and
+        // isr_append_log() is an open/write/fsync/close. The fsynced copy is what survives
+        // a watchdog or jetsam kill; the in-app log does not, and whole runs have been
+        // lost that way.
+        //
+        // The UNCAPPED budget is bounded by construction and written out here so the next
+        // editor can see the total: 4 headers + 1 S0 + 15 S1 cells + at most 4 asymmetry
+        // lines + 2 S1 summaries + 3 S2 + 12 decisive S3 rows + 2 S3 summaries + at most
+        // 7 decisive S4 cells + 1 S4 summary + 1 accounting + 1 SUMMARY = about 53. The
+        // routine cap is therefore 24, not 40: the first draft sent all fifteen S4 cells
+        // and every hunted row through the uncapped path on top of a 40-line cap, roughly
+        // 90 main-thread appends from one of six vectors sharing the run.
+        __block int c90_lines = 0;
+        __block int c90_suppressed = 0;
+        void (^c90_note)(NSString *) = ^(NSString *c90_l) {
+            if (c90_l == nil) { return; }
+            log(c90_l);
+            isr_append_log(@"JB90-followup.log", c90_l);
+        };
+        void (^c90_emit)(NSString *) = ^(NSString *c90_l) {
+            if (c90_l == nil) { return; }
+            if (c90_lines < c90_DETAIL_CAP) {
+                c90_lines++;
+                log(c90_l);
+                isr_append_log(@"JB90-followup.log", c90_l);
+            } else {
+                c90_suppressed++;
+            }
+        };
+
+        // errno decoder. Symbolic constants from errno.h, not hand-copied numbers — a
+        // prior probe mislabelled a whole run by trusting an informal number table.
+        // ENOTDIR and EISDIR are here deliberately: they are what sysctl_root() answers
+        // for a handler-less NODE, the most likely result of the S4 true-1 probe, and the
+        // first draft had no bucket for them at all.
+        NSString *(^c90_errname)(int) = ^NSString *(int c90_e) {
+            switch (c90_e) {
+                case 0:           return @"OK";
+                case EPERM:       return @"EPERM";
+                case ENOENT:      return @"ENOENT";
+                case ESRCH:       return @"ESRCH";
+                case EINTR:       return @"EINTR";
+                case EIO:         return @"EIO";
+                case ENXIO:       return @"ENXIO";
+                case E2BIG:       return @"E2BIG";
+                case EBADF:       return @"EBADF";
+                case ENOMEM:      return @"ENOMEM";
+                case EACCES:      return @"EACCES";
+                case EFAULT:      return @"EFAULT";
+                case EBUSY:       return @"EBUSY";
+                case ENODEV:      return @"ENODEV";
+                case ENOTDIR:     return @"ENOTDIR";
+                case EISDIR:      return @"EISDIR";
+                case EINVAL:      return @"EINVAL";
+                case ENOTTY:      return @"ENOTTY";
+                case ENOSPC:      return @"ENOSPC";
+                case EROFS:       return @"EROFS";
+                case ENAMETOOLONG:return @"ENAMETOOLONG";
+                case ENOSYS:      return @"ENOSYS";
+                case EOVERFLOW:   return @"EOVERFLOW";
+                case EOPNOTSUPP:  return @"EOPNOTSUPP";
+                default:          break;
+            }
+            return [NSString stringWithFormat:@"errno(%d)", c90_e];
+        };
+        // Sentinel-aware wrapper. rc == -99 means "this cell was never measured" and must
+        // NOT be rendered as though the kernel had returned errno(-99).
+        NSString *(^c90_errcell)(int, int) = ^NSString *(int c90_rc, int c90_e) {
+            if (c90_rc == -99) { return @"NOT_EVALUATED"; }
+            return c90_errname(c90_e);
+        };
+        // THE denial test, used everywhere, defined once. Only EPERM and EACCES are
+        // refusals. ENOENT, ENOTDIR, EISDIR, EINVAL, ENOMEM and friends are the kernel
+        // ANSWERING, and conflating the two is how a probe turns a missing node into a
+        // policy claim.
+        BOOL (^c90_isdenial)(int) = ^BOOL(int c90_e) {
+            return (c90_e == EPERM || c90_e == EACCES);
+        };
+        // THE permission test, defined once so no stage can quietly disagree with the
+        // house rule — the first draft's S4 did exactly that, scoring its control on
+        // rc==0 only and flipping the whole stage to CONTROL_FAILED on an ENOMEM that the
+        // same file calls a success everywhere else. "Not denied" is NOT permission.
+        BOOL (^c90_ispermitted)(int, int) = ^BOOL(int c90_rc, int c90_e) {
+            return (c90_rc == 0 || c90_e == ENOMEM);
+        };
+        // Dotted rendering of an OID. Takes a pointer parameter rather than capturing a C
+        // array, which a block cannot capture anyway. The count parameter is c90_cnt, not
+        // c90_n: in the first draft it shadowed S1's loop counter of the same name.
+        // Harmless there (no capture, disjoint scopes) but the prefix rule exists so a
+        // reader greps c90_ and sees one meaning per name.
+        NSString *(^c90_oidstr)(const int *, size_t) = ^NSString *(const int *c90_p, size_t c90_cnt) {
+            if (c90_p == NULL || c90_cnt == 0) { return @"<empty>"; }
+            if (c90_cnt > (size_t)c90_CTL_MAXNAME) { c90_cnt = (size_t)c90_CTL_MAXNAME; }
+            NSMutableString *c90_s = [NSMutableString string];
+            for (size_t c90_k = 0; c90_k < c90_cnt; c90_k++) {
+                if (c90_k > 0) { [c90_s appendString:@"."]; }
+                [c90_s appendFormat:@"%d", c90_p[c90_k]];
+            }
+            return c90_s;
+        };
+
+        // ── state ────────────────────────────────────────────────────────────────────
+        BOOL c90_aborted = NO;                       // isr_stopped() fired at or mid-sweep
+        long c90_calls = 0;                          // every sysctl() this vector issues
+        NSString *c90_verdict          = @"NOT_RUN";
+        NSString *c90_s0_verdict       = @"NOT_EVALUATED";
+        NSString *c90_s1_verdict       = @"NOT_EVALUATED";
+        NSString *c90_s2_verdict       = @"NOT_EVALUATED";
+        NSString *c90_s3_verdict       = @"NOT_EVALUATED";
+        NSString *c90_s3_leaf_verdict  = @"NOT_EVALUATED";
+        NSString *c90_s4_verdict       = @"NOT_EVALUATED";
+        NSMutableArray *c90_s1_rows = [NSMutableArray array];
+        NSMutableArray *c90_s3_rows = [NSMutableArray array];
+        NSMutableArray *c90_s4_rows = [NSMutableArray array];
+        NSMutableArray *c90_hunted  = [NSMutableArray array];
+
+        c90_note(@"JB90-C: === sysctl META NODES: namelen 2 vs >=3, read/write split, name2oid oracle ===");
+        c90_note(@"JB90-C: S0 resolve namelen>=3 argument | S1 5 nodes x {read@2,write@2,read@>=3} | S2 name2oid as a READ | S3 40-name oracle | S4 namelen shape sweep");
+        c90_note(@"JB90-C: denial == EPERM or EACCES ONLY; permitted == rc==0 or ENOMEM; every OTHER errno is the kernel ANSWERING, which is neither denial nor permission");
+        c90_note([NSString stringWithFormat:
+            @"JB90-C: CTL_MAXNAME=%d (Darwin, NOT FreeBSD 24) meta_max_oid_elems=%d valbuf=%d detail_cap=%d",
+            (int)c90_CTL_MAXNAME, (int)c90_META_ARG_MAX, (int)c90_VAL_BUF, (int)c90_DETAIL_CAP]);
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // S0 — resolve the OID that S1's namelen>=3 form will carry
+        //
+        // S1 must issue the JB89-B shape {0,N,<oid...>} in THIS run, so it needs a real
+        // OID to put after the node id. kern.ostype is used because it is the stage's own
+        // control: ordinary, unprivileged, certainly present. It is resolved through
+        // {0,3}; if that fails the SDK constants CTL_KERN/KERN_OSTYPE are used instead,
+        // and WHICH source was used is recorded, so a fallback can never be mistaken for a
+        // measurement.
+        // ══════════════════════════════════════════════════════════════════════════════
+        int    c90_argoid[c90_CTL_MAXNAME];
+        size_t c90_argn = 0;
+        int    c90_s0_calls = 0;
+        NSString *c90_argsrc = @"NOT_EVALUATED";
+        memset(c90_argoid, 0, sizeof(c90_argoid));
+        if (!isr_stopped()) {
+            @autoreleasepool {
+                int c90_q0[2];
+                c90_q0[0] = c90_META_ROOT;
+                c90_q0[1] = c90_META_NAME2OID;
+                int c90_ob[c90_OID_SLOTS];
+                memset(c90_ob, 0, sizeof(c90_ob));
+                size_t c90_oblen = (size_t)c90_CTL_MAXNAME * sizeof(int);   // IN/OUT, set here
+                char c90_nb[c90_NAME_BUF];
+                memset(c90_nb, 0, sizeof(c90_nb));
+                const char *c90_nsrc = "kern.ostype";
+                size_t c90_nlen = strlen(c90_nsrc);
+                if (c90_nlen >= sizeof(c90_nb)) { c90_nlen = sizeof(c90_nb) - 1; }
+                memcpy(c90_nb, c90_nsrc, c90_nlen);
+                errno = 0;
+                int c90_rc0 = sysctl(c90_q0, 2, c90_ob, &c90_oblen, c90_nb, c90_nlen);
+                int c90_e0 = (c90_rc0 == 0) ? 0 : errno;
+                c90_calls++; c90_s0_calls++;
+                if (c90_rc0 == 0 && c90_oblen >= sizeof(int)) {
+                    c90_argn = c90_oblen / sizeof(int);
+                    // Clamp to what a {0,N,<oid>} query can carry: namelen is 2 + argn and
+                    // must not exceed CTL_MAXNAME.
+                    if (c90_argn > (size_t)c90_META_ARG_MAX) { c90_argn = (size_t)c90_META_ARG_MAX; }
+                    for (size_t c90_k = 0; c90_k < c90_argn; c90_k++) {
+                        c90_argoid[c90_k] = c90_ob[c90_k];
+                    }
+                    c90_argsrc     = @"NAME2OID";
+                    c90_s0_verdict = @"RESOLVED_BY_ORACLE";
+                } else {
+                    c90_argoid[0] = CTL_KERN;
+                    c90_argoid[1] = KERN_OSTYPE;
+                    c90_argn      = 2;
+                    c90_argsrc    = @"SDK_CONSTANT_FALLBACK";
+                    c90_s0_verdict = @"FALLBACK_CONSTANTS";
+                }
+                c90_note([NSString stringWithFormat:
+                    @"JB90-C: S0 namelen>=3 argument oid=%@ (elems=%lu) source=%@ resolve{rc=%d errno=%@}",
+                    c90_oidstr(c90_argoid, c90_argn), (unsigned long)c90_argn, c90_argsrc,
+                    c90_rc0, c90_errname(c90_e0)]);
+            }
+        } else {
+            c90_aborted = YES;
+        }
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // S1 — the 5x3 matrix: READ@namelen2, WRITE@namelen2, READ@namelen>=3
+        //
+        // form 0  READ  @ namelen 2  (newp == NULL): informative for all five nodes.
+        // form 1  WRITE @ namelen 2  (newp != NULL): informative ONLY for node 3. For
+        //         nodes 1,2,4,5 XNU is believed to refuse the write with EPERM inside
+        //         sysctl_root() before the MAC hook has any say. This block CANNOT tell
+        //         that from a policy EPERM, so the cell is bucketed as
+        //         WRITE_RDONLY_EPERM_UNINFORMATIVE and excluded from denial accounting.
+        // form 2  READ  @ namelen 2+len(argoid) (newp == NULL): the JB89-B shape, issued
+        //         in THIS run so the namelen asymmetry is a measured conjunction rather
+        //         than inherited prose. For node 3 this form is MEANINGLESS by design
+        //         (name2oid takes its argument in newp), so its cell is recorded and then
+        //         excluded from the asymmetry accounting.
+        //
+        // Per-node state is kept in arrays indexed by node id and initialised to -1 ==
+        // NOT MEASURED, so a truncated sweep yields "unmeasured" for that node rather than
+        // a silent zero that reads as "not denied".
+        // ══════════════════════════════════════════════════════════════════════════════
+        int c90_den2[6];     // READ@2:    -1 unmeasured, 0 not-denied, 1 denied
+        int c90_perm2[6];    // READ@2:    -1 unmeasured, 0 not-permitted, 1 permitted
+        int c90_bytes2[6];   // READ@2:    -1 unmeasured, 0 no bytes, 1 bytes (or ENOMEM)
+        int c90_den3[6];     // READ@>=3:  -1 unmeasured, 0 not-denied, 1 denied
+        for (int c90_z = 0; c90_z < 6; c90_z++) {
+            c90_den2[c90_z] = -1; c90_perm2[c90_z] = -1;
+            c90_bytes2[c90_z] = -1; c90_den3[c90_z] = -1;
+        }
+
+        int c90_nodes_denied_len2             = 0;  // of {1,2,4,5}: READ@2 EPERM/EACCES
+        int c90_nodes_permitted_len2          = 0;  // of {1,2,4,5}: READ@2 rc==0 or ENOMEM
+        int c90_nodes_permitted_bytes_len2    = 0;  // ...and content came back
+        int c90_nodes_answered_nondenial_len2 = 0;  // ...neither denied nor permitted
+        int c90_nodes_not_denied_len2         = 0;  // literal name, kept for continuity only
+        int c90_nodes_denied_len3             = 0;  // of {1,2,4,5}: READ@>=3 was a denial
+        int c90_nodes_opened_by_namelen2      = 0;  // denied@>=3 AND permitted@2
+        int c90_nodes_opened_by_namelen2_bytes = 0; // ...and the open one gave bytes
+        int c90_nodes_asym_unmeasured         = 0;  // either half of the conjunction missing
+        int c90_s1_read2_denied               = 0;
+        int c90_s1_read2_permitted            = 0;
+        int c90_s1_read2_answered_nondenial   = 0;
+        int c90_s1_read3_denied               = 0;
+        int c90_s1_read3_permitted            = 0;
+        int c90_s1_read3_answered_nondenial   = 0;
+        int c90_s1_write_rdonly_eperm_uninformative = 0;
+        int c90_s1_write_permitted            = 0;
+        int c90_s1_write_denied               = 0;  // the ONE write denial we could learn from
+        int c90_s1_write_answered_nondenial   = 0;
+        int c90_s1_cells                      = 0;  // cells actually measured (max 15)
+        int c90_s1_name2oid_read2_denied      = -1; // -1 unmeasured
+        NSString *c90_s1_name2oid_oid         = @"<none>";
+
+        if (!isr_stopped()) {
+            for (int c90_n = 1; c90_n <= 5; c90_n++) {
+                if (isr_stopped()) { c90_aborted = YES; break; }
+                for (int c90_form = 0; c90_form < c90_S1_FORMS; c90_form++) {
+                    if (isr_stopped()) { c90_aborted = YES; break; }
+                    @autoreleasepool {
+                        int c90_q[c90_OID_SLOTS];
+                        memset(c90_q, 0, sizeof(c90_q));
+                        c90_q[0] = c90_META_ROOT;
+                        c90_q[1] = c90_n;
+                        u_int c90_namelen = 2;
+                        if (c90_form == 2) {
+                            for (size_t c90_k = 0; c90_k < c90_argn; c90_k++) {
+                                c90_q[2 + c90_k] = c90_argoid[c90_k];
+                            }
+                            c90_namelen = (u_int)(2 + c90_argn);
+                        }
+                        // oldp is an int array, not unsigned char[]: the meta nodes copy
+                        // out int OIDs, so an int-aligned buffer lets the node-3 cell be
+                        // DECODED instead of thrown away, and costs nothing for the
+                        // string-returning nodes.
+                        int c90_out[c90_VAL_INTS];
+                        memset(c90_out, 0, sizeof(c90_out));
+                        size_t c90_outlen = sizeof(c90_out);   // IN/OUT: capacity, every call
+                        // Writable because sysctl() takes void*, not const void*. For node
+                        // 3 this is a genuine query string; for the others it exists only
+                        // to flip the request from READ to WRITE in MAC terms.
+                        char c90_in[c90_NAME_BUF];
+                        memset(c90_in, 0, sizeof(c90_in));
+                        const char *c90_payload = "kern.ostype";
+                        size_t c90_plen = strlen(c90_payload);
+                        if (c90_plen >= sizeof(c90_in)) { c90_plen = sizeof(c90_in) - 1; }
+                        memcpy(c90_in, c90_payload, c90_plen);
+                        void  *c90_newp   = (c90_form == 1) ? (void *)c90_in : NULL;
+                        size_t c90_newlen = (c90_form == 1) ? c90_plen : (size_t)0;
+
+                        errno = 0;
+                        int c90_rc  = sysctl(c90_q, c90_namelen, c90_out, &c90_outlen, c90_newp, c90_newlen);
+                        int c90_err = (c90_rc == 0) ? 0 : errno;
+                        c90_calls++;
+                        c90_s1_cells++;
+
+                        BOOL c90_rdonly_node = (c90_n != c90_META_NAME2OID);
+                        BOOL c90_denied      = c90_isdenial(c90_err);
+                        BOOL c90_permitted   = c90_ispermitted(c90_rc, c90_err);
+                        // "bytes" means content actually came back: rc==0 with outlen>0, or
+                        // ENOMEM (permitted, and the value is wider than 1 KiB, so there is
+                        // certainly content). The first draft's "with_data" counter counted
+                        // zero-byte reads and excluded ENOMEM — both backwards.
+                        BOOL c90_gotbytes    = ((c90_rc == 0 && c90_outlen > 0) || c90_err == ENOMEM);
+                        NSString *c90_bucket = nil;
+                        if (c90_rc == 0) {
+                            c90_bucket = (c90_outlen == 0) ? @"OK_EMPTY" : @"OK_DATA";
+                        } else if (c90_err == ENOMEM) {
+                            c90_bucket = @"OK_TRUNCATED";     // permitted; buffer too small
+                        } else if (c90_denied) {
+                            c90_bucket = (c90_form == 1 && c90_rdonly_node)
+                                       ? @"WRITE_RDONLY_EPERM_UNINFORMATIVE"
+                                       : @"DENIED";
+                        } else {
+                            c90_bucket = @"ANSWERED_NONDENIAL";
+                        }
+
+                        NSString *c90_extra = @"";
+                        if (c90_form == 0) {
+                            c90_den2[c90_n]   = c90_denied ? 1 : 0;
+                            c90_perm2[c90_n]  = c90_permitted ? 1 : 0;
+                            c90_bytes2[c90_n] = c90_gotbytes ? 1 : 0;
+                            if (c90_permitted)   { c90_s1_read2_permitted++; }
+                            else if (c90_denied) { c90_s1_read2_denied++; }
+                            else                 { c90_s1_read2_answered_nondenial++; }
+                            if (c90_rdonly_node) {
+                                if (!c90_denied) { c90_nodes_not_denied_len2++; }
+                                if (c90_permitted) {
+                                    c90_nodes_permitted_len2++;
+                                    if (c90_gotbytes) { c90_nodes_permitted_bytes_len2++; }
+                                } else if (c90_denied) {
+                                    c90_nodes_denied_len2++;
+                                } else {
+                                    c90_nodes_answered_nondenial_len2++;
+                                }
+                            } else {
+                                c90_s1_name2oid_read2_denied = c90_denied ? 1 : 0;
+                            }
+                        } else if (c90_form == 1) {
+                            if ([c90_bucket isEqualToString:@"WRITE_RDONLY_EPERM_UNINFORMATIVE"]) {
+                                c90_s1_write_rdonly_eperm_uninformative++;
+                            } else if (c90_permitted) {
+                                c90_s1_write_permitted++;
+                            } else if (c90_denied) {
+                                c90_s1_write_denied++;
+                            } else {
+                                c90_s1_write_answered_nondenial++;
+                            }
+                            if (!c90_rdonly_node && c90_rc == 0 && c90_outlen >= sizeof(int)) {
+                                size_t c90_ne = c90_outlen / sizeof(int);
+                                c90_s1_name2oid_oid = c90_oidstr(c90_out, c90_ne);
+                                c90_extra = [NSString stringWithFormat:@" oid=%@", c90_s1_name2oid_oid];
+                            }
+                        } else {
+                            // form 2. If S0 produced no argument (c90_argn == 0) this form
+                            // DEGENERATES into form 0 — same namelen, same name — so its
+                            // result must NOT be recorded as the namelen>=3 half, or the
+                            // asymmetry would be computed from a duplicate of itself and
+                            // could never fire. Leave c90_den3 at -1 (unmeasured) instead.
+                            if (c90_rdonly_node && c90_argn >= 1) {
+                                c90_den3[c90_n] = c90_denied ? 1 : 0;
+                                if (c90_denied) { c90_nodes_denied_len3++; }
+                            }
+                            if (c90_permitted)   { c90_s1_read3_permitted++; }
+                            else if (c90_denied) { c90_s1_read3_denied++; }
+                            else                 { c90_s1_read3_answered_nondenial++; }
+                        }
+
+                        NSString *c90_formtxt = (c90_form == 0) ? @"READ@2(newp=NULL)"
+                                              : ((c90_form == 1) ? @"WRITE@2(newp=\"kern.ostype\")"
+                                                                 : @"READ@>=3(newp=NULL)");
+                        NSString *c90_row = [NSString stringWithFormat:
+                            @"{0,%d} namelen=%u form=%@ name=%@ -> rc=%d errno=%@ outlen=%lu bucket=%@%@",
+                            c90_n, (unsigned int)c90_namelen, c90_formtxt,
+                            c90_oidstr(c90_q, (size_t)c90_namelen),
+                            c90_rc, c90_errname(c90_err), (unsigned long)c90_outlen,
+                            c90_bucket, c90_extra];
+                        [c90_s1_rows addObject:c90_row];
+                        // All fifteen cells are decisive: this matrix IS the vector.
+                        c90_note([NSString stringWithFormat:@"JB90-C: S1 %@", c90_row]);
+                    }
+                }
+            }
+        } else {
+            c90_aborted = YES;
+        }
+
+        // Per-node asymmetry: BOTH halves measured in THIS run, and the open half must be
+        // PERMISSION, not merely the absence of a denial.
+        for (int c90_n = 1; c90_n <= 5; c90_n++) {
+            if (c90_n == c90_META_NAME2OID) { continue; }
+            if (c90_den2[c90_n] < 0 || c90_perm2[c90_n] < 0 || c90_den3[c90_n] < 0) {
+                c90_nodes_asym_unmeasured++;
+            } else if (c90_den3[c90_n] == 1 && c90_perm2[c90_n] == 1) {
+                c90_nodes_opened_by_namelen2++;
+                if (c90_bytes2[c90_n] == 1) { c90_nodes_opened_by_namelen2_bytes++; }
+                c90_note([NSString stringWithFormat:
+                    @"JB90-C: S1 *** NAMELEN ASYMMETRY *** node {0,%d} DENIED at namelen>=3 but PERMITTED at namelen==2 (bytes=%@)",
+                    c90_n, (c90_bytes2[c90_n] == 1 ? @"YES" : @"NO")]);
+            }
+        }
+
+        // Verdict computed OUTSIDE the stage body so an abort at the stage entry cannot
+        // skip the assignment and leave a value standing by luck.
+        if (c90_s1_cells != c90_S1_CELLS) {
+            c90_s1_verdict = (c90_s1_cells == 0) ? @"NOT_EVALUATED" : @"NOT_EVALUATED_PARTIAL";
+        } else if (c90_nodes_opened_by_namelen2_bytes > 0) {
+            c90_s1_verdict = @"NAMELEN2_OPENS_NODES_WITH_DATA";
+        } else if (c90_nodes_opened_by_namelen2 > 0) {
+            c90_s1_verdict = @"NAMELEN2_OPENS_NODES_EMPTY";
+        } else if (c90_nodes_asym_unmeasured > 0) {
+            // A half of the conjunction is missing (normally because S0 gave no namelen>=3
+            // argument). The asymmetry question is UNANSWERED, a value distinct from every
+            // substantive one.
+            c90_s1_verdict = @"NOT_EVALUATED_ASYMMETRY_INCOMPLETE";
+        } else if (c90_s1_read2_denied == 5) {
+            c90_s1_verdict = @"ALL_FIVE_DENIED_AT_LEN2_INCLUDING_NAME2OID";
+        } else if (c90_nodes_denied_len2 == 4 && c90_nodes_denied_len3 == 4) {
+            // Denied at both namelens: namelen was NOT the variable. JB89-B's shape
+            // reproduced, and the "narrow allowance" reading loses the namelen explanation.
+            c90_s1_verdict = @"ALL_FOUR_READONLY_NODES_DENIED_AT_BOTH_NAMELENS";
+        } else if (c90_nodes_permitted_len2 == 4 && c90_nodes_denied_len3 == 0) {
+            c90_s1_verdict = @"NAMELEN_IRRELEVANT_NODES_PERMITTED_AT_BOTH";
+        } else if (c90_nodes_answered_nondenial_len2 > 0) {
+            // Not denied and not permitted: the kernel answered with some other errno.
+            // That is NOT an opening and must never be reported as one.
+            c90_s1_verdict = @"NAMELEN2_NODES_ANSWER_NONDENIAL_NO_PERMISSION";
+        } else {
+            c90_s1_verdict = @"MIXED_SEE_MATRIX";
+        }
+        c90_note([NSString stringWithFormat:
+            @"JB90-C: S1 verdict=%@ cells=%d/%d read@2{denied=%d permitted=%d answered_nondenial=%d} write@2{rdonly_eperm_uninformative=%d permitted=%d denied=%d answered_nondenial=%d} read@>=3{denied=%d permitted=%d answered_nondenial=%d}",
+            c90_s1_verdict, c90_s1_cells, (int)c90_S1_CELLS,
+            c90_s1_read2_denied, c90_s1_read2_permitted, c90_s1_read2_answered_nondenial,
+            c90_s1_write_rdonly_eperm_uninformative, c90_s1_write_permitted,
+            c90_s1_write_denied, c90_s1_write_answered_nondenial,
+            c90_s1_read3_denied, c90_s1_read3_permitted, c90_s1_read3_answered_nondenial]);
+        c90_note([NSString stringWithFormat:
+            @"JB90-C: S1 asymmetry over {1,2,4,5}: permitted@2=%d with_bytes@2=%d answered_nondenial@2=%d denied@2=%d not_denied@2=%d denied@>=3=%d OPENED_BY_NAMELEN2=%d (with_bytes=%d) unmeasured=%d | name2oid read@2 denied=%@ write@2 oid=%@ arg_source=%@",
+            c90_nodes_permitted_len2, c90_nodes_permitted_bytes_len2,
+            c90_nodes_answered_nondenial_len2, c90_nodes_denied_len2,
+            c90_nodes_not_denied_len2, c90_nodes_denied_len3,
+            c90_nodes_opened_by_namelen2, c90_nodes_opened_by_namelen2_bytes,
+            c90_nodes_asym_unmeasured,
+            (c90_s1_name2oid_read2_denied < 0 ? @"NOT_EVALUATED"
+                                              : (c90_s1_name2oid_read2_denied ? @"YES" : @"NO")),
+            c90_s1_name2oid_oid, c90_argsrc]);
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // S2 — NAME2OID AS A READ vs NAME2OID AS A WRITE
+        //
+        // The cleanest test of E2. Same node, same namelen, the ONLY difference is whether
+        // newp is NULL. If the read form EPERMs while the write form succeeds, a profile
+        // that distinguishes sysctl-read from sysctl-write is the live explanation. If the
+        // read form comes back ENOENT (sysctl_sysctl_name2oid refuses an empty query
+        // itself) then the node is reachable in BOTH directions, the split story is dead,
+        // and the "narrow deliberate allowance of {0,3}" reading of meta_mask=0x04 loses
+        // its last support.
+        //
+        // What this stage CANNOT do: separate E2 from E3, because CTLFLAG_ANYBODY also
+        // only matters on the write path. It can only tell us whether the READ path is
+        // refused by policy. Saying so here is cheaper than letting a later reader
+        // over-read the result.
+        // ══════════════════════════════════════════════════════════════════════════════
+        int c90_s2_read_rc = -99,  c90_s2_read_err  = -99;
+        int c90_s2_write_rc = -99, c90_s2_write_err = -99;
+        int c90_s2_calls = 0;
+        NSString *c90_s2_write_oid = @"<none>";
+        if (!isr_stopped()) {
+            @autoreleasepool {
+                int c90_q[2];
+                c90_q[0] = c90_META_ROOT;
+                c90_q[1] = c90_META_NAME2OID;
+
+                // --- read form: oldp set, newp NULL
+                int c90_ro[c90_OID_SLOTS];
+                memset(c90_ro, 0, sizeof(c90_ro));
+                size_t c90_rolen = (size_t)c90_CTL_MAXNAME * sizeof(int);   // IN/OUT, set here
+                errno = 0;
+                c90_s2_read_rc  = sysctl(c90_q, 2, c90_ro, &c90_rolen, NULL, 0);
+                c90_s2_read_err = (c90_s2_read_rc == 0) ? 0 : errno;
+                c90_calls++; c90_s2_calls++;
+
+                // --- write form: the same node, a real name in newp
+                int c90_wo[c90_OID_SLOTS];
+                memset(c90_wo, 0, sizeof(c90_wo));
+                size_t c90_wolen = (size_t)c90_CTL_MAXNAME * sizeof(int);   // IN/OUT, set here
+                char c90_wname[c90_NAME_BUF];
+                memset(c90_wname, 0, sizeof(c90_wname));
+                const char *c90_wsrc = "kern.ostype";
+                size_t c90_wlen = strlen(c90_wsrc);
+                // Clamp for symmetry with S0/S1/S3. Safe today only because the literal is
+                // 11 bytes; the guard was missing exactly where an editor is most likely to
+                // swap in a longer probe name.
+                if (c90_wlen >= sizeof(c90_wname)) { c90_wlen = sizeof(c90_wname) - 1; }
+                memcpy(c90_wname, c90_wsrc, c90_wlen);
+                errno = 0;
+                c90_s2_write_rc  = sysctl(c90_q, 2, c90_wo, &c90_wolen, c90_wname, c90_wlen);
+                c90_s2_write_err = (c90_s2_write_rc == 0) ? 0 : errno;
+                c90_calls++; c90_s2_calls++;
+                if (c90_s2_write_rc == 0 && c90_wolen >= sizeof(int)) {
+                    c90_s2_write_oid = c90_oidstr(c90_wo, c90_wolen / sizeof(int));
+                }
+
+                c90_note([NSString stringWithFormat:
+                    @"JB90-C: S2 name2oid READ  rc=%d errno=%@ (denial=%@)",
+                    c90_s2_read_rc, c90_errcell(c90_s2_read_rc, c90_s2_read_err),
+                    c90_isdenial(c90_s2_read_err) ? @"YES" : @"NO"]);
+                c90_note([NSString stringWithFormat:
+                    @"JB90-C: S2 name2oid WRITE rc=%d errno=%@ oid=%@",
+                    c90_s2_write_rc, c90_errcell(c90_s2_write_rc, c90_s2_write_err),
+                    c90_s2_write_oid]);
+            }
+        } else {
+            c90_aborted = YES;
+        }
+        if (c90_s2_calls == 2) {
+            BOOL c90_rdeny = c90_isdenial(c90_s2_read_err);
+            BOOL c90_wdeny = c90_isdenial(c90_s2_write_err);
+            BOOL c90_wok   = (c90_s2_write_rc == 0);
+            if (c90_rdeny && c90_wok) {
+                c90_s2_verdict = @"RW_SPLIT_CONFIRMED";
+            } else if (!c90_rdeny && c90_wok) {
+                // "read not refused" — the read reached something that answered it. The
+                // first draft called this NO_SPLIT_BOTH_PERMITTED, which claims permission
+                // the read never demonstrated (ENOENT is an answer, not a permit).
+                c90_s2_verdict = @"NO_SPLIT_WRITE_OK_READ_NOT_REFUSED";
+            } else if (c90_rdeny && c90_wdeny) {
+                c90_s2_verdict = @"BOTH_DENIED";
+            } else if (!c90_rdeny && c90_wdeny) {
+                c90_s2_verdict = @"WRITE_DENIED_READ_NOT_REFUSED";
+            } else {
+                c90_s2_verdict = @"INCONCLUSIVE_WRITE_FAILED_WITHOUT_DENIAL";
+            }
+        } else {
+            c90_s2_verdict = (c90_s2_calls == 0) ? @"NOT_EVALUATED" : @"NOT_EVALUATED_PARTIAL";
+        }
+        c90_note([NSString stringWithFormat:
+            @"JB90-C: S2 verdict=%@ calls=%d/2 (RW_SPLIT_CONFIRMED keeps E2 alive; NO_SPLIT_WRITE_OK_READ_NOT_REFUSED kills the 'narrow allowance' reading)",
+            c90_s2_verdict, c90_s2_calls]);
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // S3 — NAME2OID AS AN ORACLE, plus the matching leaf reads
+        //
+        // 40 names. For each: resolve it through {0,3}, then try to READ the leaf at the
+        // OID we got back. The interesting cell is "resolved AND leaf denied": the
+        // namespace is visible while the value is not. The alarming cell is "resolved AND
+        // leaf readable for a name JB89-E ACTUALLY MEASURED as denied" — a real finding,
+        // counted in a field whose NAME says exactly what it counts.
+        //
+        // Why four expect classes and not three:
+        //   CONTROL          expected readable by any app. If these fail, the stage is
+        //                    suspect and the leaf verdict says so instead of concluding.
+        //   MEASURED_DENIED  JB89-E measured THIS NAME as EPERM by name AND by OID. These
+        //                    four, and only these four, may drive the headline verdict.
+        //   SUSPECTED_DENIED suspected restricted, NEVER measured. kern.usrstack64 and
+        //                    kern.osvariant_status belong here: both are ordinarily
+        //                    readable on iOS, and filed as MEASURED_DENIED they would have
+        //                    raised LEAF_READ_THROUGH_ORACLE off a routine read.
+        //   UNKNOWN          may not even exist on this build.
+        // A name that does not resolve is ENOENT from the handler — DATA about this
+        // build's tree, not a failure of the oracle. Counted separately.
+        //
+        // 40 names is a KEYHOLE, not a census: every S3 verdict string carries _IN_SAMPLE_40
+        // so a downstream reader of the machine-readable field cannot mistake it for a
+        // claim about the whole namespace.
+        // ══════════════════════════════════════════════════════════════════════════════
+        typedef struct {
+            const char *c90_nm;
+            int c90_expect;     // c90_EXP_*
+            int c90_decisive;   // 1 -> its line bypasses the detail cap
+            int c90_s4sub;      // 1 -> also used as an S4 namelen-sweep subject
+        } c90_name_t;
+        const c90_name_t c90_names[] = {
+            // controls: ordinary, unprivileged, must read on any iOS app
+            { "kern.ostype",                   c90_EXP_CONTROL,          1, 1 },
+            { "kern.osrelease",                c90_EXP_CONTROL,          1, 0 },
+            { "hw.machine",                    c90_EXP_CONTROL,          1, 0 },
+            // the four JB89-E MEASURED as EPERM by name AND by OID. Only these four may
+            // raise LEAF_READ_THROUGH_ORACLE.
+            { "kern.slide",                    c90_EXP_MEASURED_DENIED,  1, 1 },
+            { "kern.bootargs",                 c90_EXP_MEASURED_DENIED,  1, 1 },
+            { "kern.uuid",                     c90_EXP_MEASURED_DENIED,  1, 1 },
+            { "kern.bootsessionuuid",          c90_EXP_MEASURED_DENIED,  1, 1 },
+            // kern.* neighbours of the denied set
+            { "kern.osversion",                c90_EXP_UNKNOWN,          0, 0 },
+            { "kern.osproductversion",         c90_EXP_UNKNOWN,          0, 0 },
+            { "kern.version",                  c90_EXP_UNKNOWN,          0, 0 },
+            { "kern.willshutdown",             c90_EXP_UNKNOWN,          0, 0 },
+            { "kern.monotonicclock",           c90_EXP_UNKNOWN,          0, 0 },
+            // NEVER measured as denied on this device: suspected only. os_variant() reads
+            // this one in-process on every sandboxed app.
+            { "kern.osvariant_status",         c90_EXP_SUSPECTED_DENIED, 1, 0 },
+            { "kern.development",              c90_EXP_UNKNOWN,          0, 0 },
+            { "kern.secure_kernel",            c90_EXP_UNKNOWN,          0, 0 },
+            { "kern.hostname",                 c90_EXP_UNKNOWN,          0, 0 },
+            { "kern.boottime",                 c90_EXP_UNKNOWN,          0, 0 },
+            { "kern.securelevel",              c90_EXP_UNKNOWN,          0, 0 },
+            { "kern.maxvnodes",                c90_EXP_UNKNOWN,          0, 0 },
+            // also never measured as denied: it returns the caller's OWN stack base.
+            { "kern.usrstack64",               c90_EXP_SUSPECTED_DENIED, 1, 0 },
+            { "kern.procname",                 c90_EXP_UNKNOWN,          0, 0 },
+            { "kern.hv_support",               c90_EXP_UNKNOWN,          0, 0 },
+            { "kern.osbuildconfig",            c90_EXP_UNKNOWN,          0, 0 },
+            // security.mac.* — if these resolve, the oracle reaches the MAC subtree
+            { "security.mac.proc_enforce",     c90_EXP_UNKNOWN,          1, 0 },
+            { "security.mac.vnode_enforce",    c90_EXP_UNKNOWN,          1, 0 },
+            { "security.mac.device_enforce",   c90_EXP_UNKNOWN,          0, 0 },
+            { "security.mac.sandbox.sentinel", c90_EXP_UNKNOWN,          1, 0 },
+            // vm.*
+            { "vm.page_free_count",            c90_EXP_UNKNOWN,          0, 0 },
+            { "vm.pages",                      c90_EXP_UNKNOWN,          0, 0 },
+            { "vm.compressor_mode",            c90_EXP_UNKNOWN,          0, 0 },
+            { "vm.swapusage",                  c90_EXP_UNKNOWN,          0, 0 },
+            { "vm.shared_region_trace_level",  c90_EXP_UNKNOWN,          0, 0 },
+            // debug.* — normally absent on a RELEASE kernel; ENOENT here is itself
+            // informative: it shows the oracle reports the real tree rather than echoing
+            // whatever it is handed.
+            { "debug.lowpri_throttle_enabled",    c90_EXP_UNKNOWN,       0, 0 },
+            { "debug.lowpri_throttle_duration",   c90_EXP_UNKNOWN,       0, 0 },
+            { "debug.lowpri_throttle_max_iosize", c90_EXP_UNKNOWN,       0, 0 },
+            // hw.* including the ones masked on iOS
+            { "hw.model",                      c90_EXP_UNKNOWN,          0, 0 },
+            { "hw.memsize",                    c90_EXP_UNKNOWN,          0, 0 },
+            { "hw.cpufamily",                  c90_EXP_UNKNOWN,          0, 0 },
+            { "hw.target",                     c90_EXP_UNKNOWN,          0, 0 },
+            { "hw.product",                    c90_EXP_UNKNOWN,          0, 0 }
+        };
+        _Static_assert(sizeof(c90_names) / sizeof(c90_names[0]) == (size_t)c90_N_NAMES,
+                       "VECTOR C: c90_N_NAMES does not match the name table; the oid stores would overflow");
+
+        int    c90_oid_store[c90_N_NAMES][c90_CTL_MAXNAME];
+        size_t c90_oid_len[c90_N_NAMES];
+        int    c90_oid_ok[c90_N_NAMES];
+        memset(c90_oid_store, 0, sizeof(c90_oid_store));
+        memset(c90_oid_len,   0, sizeof(c90_oid_len));
+        memset(c90_oid_ok,    0, sizeof(c90_oid_ok));
+
+        int c90_n_tried          = 0;   // names actually submitted to the oracle
+        int c90_n_resolved       = 0;   // {0,3} returned a usable OID (>= 1 element)
+        int c90_n_resolved_empty = 0;   // rc==0 but fewer than one int came back
+        int c90_n_enoent         = 0;   // handler ran, name not in this build's tree
+        int c90_n_denied         = 0;   // EPERM/EACCES on the RESOLVE itself
+        int c90_n_other          = 0;   // any other errno on the resolve
+        int c90_mib_crosschecked = 0;   // names where sysctlnametomib() also ran
+        int c90_mib_mismatch     = 0;   // ...and disagreed with our raw {0,3} call
+        int c90_leaf_tried       = 0;
+        int c90_control_leaf_tried        = 0;   // ATTEMPTS, kept apart from outcomes
+        int c90_measured_denied_leaf_tried = 0;  // ditto, for the four measured names
+        int c90_leaf_read_control         = 0;   // CONTROL leaves that read
+        int c90_leaf_read_measured_denied = 0;   // THE finding counter
+        int c90_leaf_read_suspected_denied = 0;  // suspicion refuted; NOT a breach
+        int c90_leaf_read_unknown         = 0;   // ordinary leaves that read; NOT a breach
+        int c90_leaf_denied      = 0;
+        int c90_leaf_enoent      = 0;
+        int c90_leaf_other       = 0;
+
+        if (!isr_stopped()) {
+            for (int c90_i = 0; c90_i < c90_N_NAMES; c90_i++) {
+                // Hoisted out of the loop header so an early stop is RECORDED, not merely
+                // obeyed: a truncated sweep must not read as a clean negative.
+                if (isr_stopped()) { c90_aborted = YES; break; }
+                @autoreleasepool {
+                    const char *c90_nm = c90_names[c90_i].c90_nm;
+                    int  c90_expect    = c90_names[c90_i].c90_expect;
+                    BOOL c90_dec       = (c90_names[c90_i].c90_decisive == 1);
+
+                    // ---- resolve through {0,3}
+                    int c90_q[2];
+                    c90_q[0] = c90_META_ROOT;
+                    c90_q[1] = c90_META_NAME2OID;
+                    char c90_inbuf[c90_NAME_BUF];
+                    memset(c90_inbuf, 0, sizeof(c90_inbuf));
+                    size_t c90_inlen = strlen(c90_nm);
+                    if (c90_inlen >= sizeof(c90_inbuf)) { c90_inlen = sizeof(c90_inbuf) - 1; }
+                    memcpy(c90_inbuf, c90_nm, c90_inlen);
+                    int c90_oidbuf[c90_OID_SLOTS];
+                    memset(c90_oidbuf, 0, sizeof(c90_oidbuf));
+                    size_t c90_oidlen = (size_t)c90_CTL_MAXNAME * sizeof(int);   // IN/OUT, reset here
+                    errno = 0;
+                    int c90_rrc  = sysctl(c90_q, 2, c90_oidbuf, &c90_oidlen, c90_inbuf, c90_inlen);
+                    int c90_rerr = (c90_rrc == 0) ? 0 : errno;
+                    c90_calls++;
+                    c90_n_tried++;
+
+                    NSString *c90_oidtxt = @"<none>";
+                    size_t c90_nelem = 0;
+                    if (c90_rrc == 0) {
+                        c90_nelem = c90_oidlen / sizeof(int);
+                        if (c90_nelem > (size_t)c90_CTL_MAXNAME) { c90_nelem = (size_t)c90_CTL_MAXNAME; }
+                        for (size_t c90_k = 0; c90_k < c90_nelem; c90_k++) {
+                            c90_oid_store[c90_i][c90_k] = c90_oidbuf[c90_k];
+                        }
+                        c90_oid_len[c90_i] = c90_nelem;
+                        // rc==0 with fewer than one int is a DEGENERATE resolve. The first
+                        // draft set oid_ok anyway, and S4 — which keys off oid_ok alone —
+                        // then swept truelen==0 and issued sysctl({0},1,...), a query
+                        // against the meta parent attributed to a real subject.
+                        c90_oid_ok[c90_i]  = (c90_nelem >= 1) ? 1 : 0;
+                        if (c90_nelem >= 1) {
+                            c90_oidtxt = c90_oidstr(c90_oidbuf, c90_nelem);
+                            c90_n_resolved++;
+                        } else {
+                            c90_oidtxt = @"<zero-length>";
+                            c90_n_resolved_empty++;
+                        }
+                    } else if (c90_rerr == ENOENT) {
+                        c90_n_enoent++;
+                    } else if (c90_isdenial(c90_rerr)) {
+                        c90_n_denied++;
+                    } else {
+                        c90_n_other++;
+                    }
+
+                    // ---- libc cross-check. sysctlnametomib() is {0,3} underneath, so this
+                    // does NOT independently test kernel policy and must not be reported as
+                    // if it did. What it CAN fail on is OUR call shape: Libc's sizep is an
+                    // ELEMENT COUNT while the raw sysctl oldlenp is a BYTE COUNT, and a
+                    // mix-up there is exactly the bug this cross-check exists to catch. It
+                    // can return NO: a mismatch in length or in any element increments
+                    // c90_mib_mismatch and prints an uncapped warning. These calls are
+                    // deliberately OUTSIDE the c90_calls accounting below.
+                    if (c90_oid_ok[c90_i] == 1) {
+                        int c90_mib[c90_OID_SLOTS];
+                        memset(c90_mib, 0, sizeof(c90_mib));
+                        size_t c90_mibn = (size_t)c90_CTL_MAXNAME;   // ELEMENTS, per Libc
+                        errno = 0;
+                        int c90_mrc = sysctlnametomib(c90_nm, c90_mib, &c90_mibn);
+                        if (c90_mrc == 0) {
+                            c90_mib_crosschecked++;
+                            BOOL c90_same = (c90_mibn == c90_nelem);
+                            if (c90_same) {
+                                for (size_t c90_k = 0; c90_k < c90_mibn; c90_k++) {
+                                    if (c90_mib[c90_k] != c90_oid_store[c90_i][c90_k]) { c90_same = NO; break; }
+                                }
+                            }
+                            if (!c90_same) {
+                                c90_mib_mismatch++;
+                                c90_note([NSString stringWithFormat:
+                                    @"JB90-C: S3 CROSSCHECK FAILED %s raw{0,3}=%@ libc=%@ -- our call shape is wrong, not the kernel",
+                                    c90_nm, c90_oidtxt, c90_oidstr(c90_mib, c90_mibn)]);
+                            }
+                        }
+                    }
+
+                    // ---- leaf read at the resolved OID
+                    NSString *c90_leaftxt = @"NOT_TRIED";
+                    int c90_lerr = -99;
+                    int c90_lrc  = -99;
+                    size_t c90_gotlen = 0;
+                    if (c90_oid_ok[c90_i] == 1) {
+                        int c90_leafq[c90_OID_SLOTS];
+                        memset(c90_leafq, 0, sizeof(c90_leafq));
+                        for (size_t c90_k = 0; c90_k < c90_nelem; c90_k++) {
+                            c90_leafq[c90_k] = c90_oid_store[c90_i][c90_k];
+                        }
+                        unsigned char c90_val[c90_VAL_BUF];
+                        memset(c90_val, 0, sizeof(c90_val));
+                        size_t c90_vlen = sizeof(c90_val);              // IN/OUT, reset here
+                        errno = 0;
+                        c90_lrc  = sysctl(c90_leafq, (u_int)c90_nelem, c90_val, &c90_vlen, NULL, 0);
+                        c90_lerr = (c90_lrc == 0) ? 0 : errno;
+                        c90_calls++;
+                        c90_leaf_tried++;
+                        if (c90_expect == c90_EXP_CONTROL)         { c90_control_leaf_tried++; }
+                        if (c90_expect == c90_EXP_MEASURED_DENIED) { c90_measured_denied_leaf_tried++; }
+                        c90_gotlen = c90_vlen;
+                        BOOL c90_readable = c90_ispermitted(c90_lrc, c90_lerr);
+                        if (c90_lrc == 0) {
+                            // Zero bytes back is an EMPTY VALUE, a successful read.
+                            c90_leaftxt = (c90_vlen == 0) ? @"READ_OK_EMPTY" : @"READ_OK";
+                        } else if (c90_lerr == ENOMEM) {
+                            c90_leaftxt = @"READ_OK_TRUNCATED";   // permitted, buffer too small
+                        } else if (c90_isdenial(c90_lerr)) {
+                            c90_leaftxt = @"LEAF_DENIED";
+                        } else if (c90_lerr == ENOENT) {
+                            c90_leaftxt = @"LEAF_ENOENT";
+                        } else {
+                            c90_leaftxt = @"LEAF_OTHER";
+                        }
+                        if (c90_readable) {
+                            // Exhaustive over the expect classes: the first draft had NO
+                            // bucket for a readable UNKNOWN leaf, which is most of the
+                            // table, so c90_leaf_tried exceeded every reported bucket and a
+                            // verdict could claim nothing read while thirty leaves had.
+                            if (c90_expect == c90_EXP_CONTROL) {
+                                c90_leaf_read_control++;
+                            } else if (c90_expect == c90_EXP_MEASURED_DENIED) {
+                                // A leaf JB89-E measured as EPERM just gave up bytes through
+                                // an OID obtained from the oracle. Decisive.
+                                c90_leaf_read_measured_denied++;
+                                c90_note([NSString stringWithFormat:
+                                    @"JB90-C: S3 *** MEASURED-DENIED LEAF READ *** %s oid=%@ bytes=%lu errno=%@",
+                                    c90_nm, c90_oidtxt, (unsigned long)c90_gotlen,
+                                    c90_errcell(c90_lrc, c90_lerr)]);
+                            } else if (c90_expect == c90_EXP_SUSPECTED_DENIED) {
+                                c90_leaf_read_suspected_denied++;
+                                c90_note([NSString stringWithFormat:
+                                    @"JB90-C: S3 suspected-denied leaf %s READ (oid=%@ bytes=%lu): suspicion REFUTED, this is NOT a breach -- we never measured it as denied",
+                                    c90_nm, c90_oidtxt, (unsigned long)c90_gotlen]);
+                            } else {
+                                c90_leaf_read_unknown++;
+                            }
+                        } else if ([c90_leaftxt isEqualToString:@"LEAF_DENIED"]) {
+                            c90_leaf_denied++;
+                        } else if ([c90_leaftxt isEqualToString:@"LEAF_ENOENT"]) {
+                            c90_leaf_enoent++;
+                        } else {
+                            c90_leaf_other++;
+                        }
+                    }
+
+                    NSString *c90_exptxt = (c90_expect == c90_EXP_CONTROL) ? @"CONTROL"
+                                         : ((c90_expect == c90_EXP_MEASURED_DENIED) ? @"MEASURED_DENIED"
+                                         : ((c90_expect == c90_EXP_SUSPECTED_DENIED) ? @"SUSPECTED_DENIED"
+                                                                                     : @"UNKNOWN"));
+                    NSString *c90_row = [NSString stringWithFormat:
+                        @"%s expect=%@ resolve{rc=%d errno=%@ oid=%@} leaf{rc=%d errno=%@ len=%lu %@}",
+                        c90_nm, c90_exptxt,
+                        c90_rrc, c90_errname(c90_rerr), c90_oidtxt,
+                        c90_lrc, c90_errcell(c90_lrc, c90_lerr),
+                        (unsigned long)c90_gotlen, c90_leaftxt];
+                    [c90_s3_rows addObject:c90_row];
+                    if (c90_dec) {
+                        [c90_hunted addObject:c90_row];
+                        c90_note([NSString stringWithFormat:@"JB90-C: S3 %@", c90_row]);
+                    } else {
+                        c90_emit([NSString stringWithFormat:@"JB90-C: S3 %@", c90_row]);
+                    }
+                    // House-style watchdog yield (JB89-B carries the same at every 32).
+                    // Up to 120 syscalls run back to back here while five sibling vectors
+                    // wait on the same dispatch block.
+                    if ((c90_n_tried % 16) == 0) { usleep(150); }
+                }
+            }
+        } else {
+            c90_aborted = YES;
+        }
+
+        // Oracle verdict, computed outside the stage body. Every string carries the sample
+        // size: 40 hand-picked names is a keyhole, and the machine-readable field must not
+        // be readable as a claim about the whole tree.
+        if (c90_n_tried != c90_N_NAMES) {
+            c90_s3_verdict = (c90_n_tried == 0) ? @"NOT_EVALUATED" : @"NOT_EVALUATED_PARTIAL";
+        } else if (c90_n_resolved == 0) {
+            c90_s3_verdict = (c90_n_denied > 0) ? @"ORACLE_REFUSED_IN_SAMPLE_40"
+                                                : @"ORACLE_RESOLVED_NOTHING_IN_SAMPLE_40";
+        } else if (c90_n_denied == 0) {
+            c90_s3_verdict = @"ORACLE_NO_RESOLVE_REFUSED_IN_SAMPLE_40";
+        } else {
+            c90_s3_verdict = @"ORACLE_PARTIAL_SOME_RESOLVES_REFUSED_IN_SAMPLE_40";
+        }
+
+        // Leaf verdict, kept SEPARATE from the oracle verdict so "the names resolve" can
+        // never be mistaken for "the values leak". Ordered so a positive survives an abort
+        // while every non-positive outcome must first prove it was measured.
+        if (c90_leaf_read_measured_denied > 0) {
+            c90_s3_leaf_verdict = @"MEASURED_DENIED_LEAF_READABLE";
+        } else if (c90_leaf_tried == 0) {
+            c90_s3_leaf_verdict = @"NOT_EVALUATED";
+        } else if (c90_aborted) {
+            c90_s3_leaf_verdict = @"NOT_EVALUATED_PARTIAL";
+        } else if (c90_control_leaf_tried == 0) {
+            // Never tried is not the same as tried and refused.
+            c90_s3_leaf_verdict = @"NOT_EVALUATED_NO_CONTROL_LEAF_ATTEMPTED";
+        } else if (c90_leaf_read_control == 0) {
+            // The controls failed. That is a reason to distrust this stage, and it is NOT
+            // the same statement as "nothing read at all" — the first draft printed
+            // NO_LEAF_READ_AT_ALL_CONTROLS_FAILED while other leaves may have read fine.
+            c90_s3_leaf_verdict = ((c90_leaf_read_unknown > 0) || (c90_leaf_read_suspected_denied > 0))
+                                ? @"CONTROLS_FAILED_OTHER_LEAVES_READ"
+                                : @"NO_LEAF_READ_AT_ALL";
+        } else if (c90_measured_denied_leaf_tried == 0) {
+            c90_s3_leaf_verdict = @"NOT_EVALUATED_NO_MEASURED_DENIED_LEAF_ATTEMPTED";
+        } else if (c90_leaf_read_suspected_denied > 0) {
+            c90_s3_leaf_verdict = @"CONTROLS_READ_SUSPECTED_DENIED_ALSO_READ_NOT_A_BREACH";
+        } else {
+            c90_s3_leaf_verdict = @"CONTROLS_READ_NO_MEASURED_DENIED_LEAF_READ";
+        }
+
+        c90_note([NSString stringWithFormat:
+            @"JB90-C: S3 oracle verdict=%@ tried=%d/%d resolved=%d resolved_empty=%d enoent=%d denied=%d other=%d libc_xcheck=%d mismatch=%d",
+            c90_s3_verdict, c90_n_tried, (int)c90_N_NAMES, c90_n_resolved, c90_n_resolved_empty,
+            c90_n_enoent, c90_n_denied, c90_n_other, c90_mib_crosschecked, c90_mib_mismatch]);
+        c90_note([NSString stringWithFormat:
+            @"JB90-C: S3 leaf verdict=%@ tried=%d (controls_tried=%d measured_denied_tried=%d) read{control=%d MEASURED_DENIED=%d suspected_denied=%d unknown=%d} denied=%d enoent=%d other=%d",
+            c90_s3_leaf_verdict, c90_leaf_tried, c90_control_leaf_tried,
+            c90_measured_denied_leaf_tried, c90_leaf_read_control,
+            c90_leaf_read_measured_denied, c90_leaf_read_suspected_denied,
+            c90_leaf_read_unknown, c90_leaf_denied, c90_leaf_enoent, c90_leaf_other]);
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // S4 — OID SHAPE PROBE: namelen true-1, true, true+1
+        //
+        // Where is the request refused — in the namespace walk, or at the MAC hook?
+        //   * if the BOGUS lengths come back with anything that is NOT a denial while the
+        //     TRUE length comes back EPERM, the walk runs first and the hook only fires
+        //     once a real node is addressed.
+        //   * if EVERY length comes back EPERM, including the nonsense ones, the refusal
+        //     precedes the walk — the hook is deciding on the reconstructed name prefix,
+        //     not on the node.
+        //
+        // The first draft asked for ENOENT or EINVAL at a bogus length. Neither is what
+        // XNU returns there: true-1 addresses an interior NODE, answered EISDIR/ENOTDIR,
+        // and EINVAL only appears for namelen<1 or >CTL_MAXNAME, which the range guard
+        // below already excludes from the sweep. REFUSAL_AFTER_WALK — the stage's whole
+        // reason to exist — could therefore never fire, and the EISDIR/ENOTDIR cells fell
+        // through every bucket while still counting toward c90_s4_cells. Every cell now
+        // lands in exactly one named bucket and the rule asks only "denial or not".
+        //
+        // CONTROL: kern.ostype is swept alongside the denied names and must be PERMITTED
+        // (rc==0 or ENOMEM — the first draft scored rc==0 only, breaking this block's own
+        // ENOMEM house rule) at its TRUE length. The control counters distinguish
+        // declared / resolved / cell-measured / cell-ok, so "the control was never
+        // reached" can never be published as "the control failed".
+        // ══════════════════════════════════════════════════════════════════════════════
+        int c90_s4_subjects             = 0;
+        int c90_s4_cells                = 0;
+        int c90_s4_cells_planned        = 0;
+        int c90_s4_skipped_range        = 0;
+        int c90_s4_skipped_unresolved   = 0;
+        int c90_s4_control_declared     = 0;   // control subjects in the table
+        int c90_s4_control_resolved     = 0;   // ...that resolved and entered the sweep
+        int c90_s4_control_true_measured = 0;  // ...whose TRUE-length cell actually ran
+        int c90_s4_control_true_ok      = 0;   // ...and was PERMITTED
+        int c90_s4_denied_subjects      = 0;   // measured-denied subjects swept
+        int c90_s4_eperm_at_true        = 0;
+        int c90_s4_ok_at_true           = 0;
+        int c90_s4_other_at_true        = 0;
+        int c90_s4_bogus_cells          = 0;
+        int c90_s4_denial_at_bogus      = 0;
+        int c90_s4_ok_at_bogus          = 0;
+        int c90_s4_enoent_at_bogus      = 0;
+        int c90_s4_notdir_at_bogus      = 0;   // ENOTDIR/EISDIR: a NODE, not a leaf
+        int c90_s4_einval_at_bogus      = 0;
+        int c90_s4_other_at_bogus       = 0;
+        if (!isr_stopped()) {
+            for (int c90_i = 0; c90_i < c90_N_NAMES; c90_i++) {
+                if (isr_stopped()) { c90_aborted = YES; break; }
+                if (c90_names[c90_i].c90_s4sub != 1) { continue; }
+                BOOL c90_is_control = (c90_names[c90_i].c90_expect == c90_EXP_CONTROL);
+                BOOL c90_is_denied_subject = (c90_names[c90_i].c90_expect == c90_EXP_MEASURED_DENIED);
+                // Counted BEFORE the unresolved skip: the first draft counted the control
+                // after it, so a control that failed to resolve left control_present==0,
+                // the CONTROL_FAILED guard was skipped entirely, and the sweep of the four
+                // denied names was published with no validated control anywhere in the run.
+                if (c90_is_control) { c90_s4_control_declared++; }
+                if (c90_oid_ok[c90_i] != 1) {
+                    // Never silently skip: a subject that did not resolve is recorded so a
+                    // thin S4 cannot be mistaken for a complete one.
+                    c90_s4_skipped_unresolved++;
+                    [c90_s4_rows addObject:[NSString stringWithFormat:@"%s SKIPPED_UNRESOLVED", c90_names[c90_i].c90_nm]];
+                    c90_emit([NSString stringWithFormat:@"JB90-C: S4 %s SKIPPED (name did not resolve to >=1 oid element, nothing to sweep)", c90_names[c90_i].c90_nm]);
+                    continue;
+                }
+                c90_s4_subjects++;
+                // Planned cells are booked when the SUBJECT is accepted, not inside the
+                // cell loop: booked inside, an abort that breaks out of the inner loop
+                // would lower the plan along with the measurement and the completeness
+                // gate below could never notice the truncation.
+                c90_s4_cells_planned += 3;
+                if (c90_is_control)        { c90_s4_control_resolved++; }
+                if (c90_is_denied_subject) { c90_s4_denied_subjects++; }
+                int c90_truelen = (int)c90_oid_len[c90_i];
+
+                for (int c90_d = -1; c90_d <= 1; c90_d++) {
+                    if (isr_stopped()) { c90_aborted = YES; break; }
+                    @autoreleasepool {
+                        int c90_len = c90_truelen + c90_d;
+                        if (c90_len < 1 || c90_len > c90_CTL_MAXNAME) {
+                            c90_s4_skipped_range++;
+                            [c90_s4_rows addObject:[NSString stringWithFormat:
+                                @"%s len=%d SKIPPED_OUT_OF_RANGE", c90_names[c90_i].c90_nm, c90_len]];
+                            continue;
+                        }
+                        int c90_q[c90_OID_SLOTS];
+                        memset(c90_q, 0, sizeof(c90_q));
+                        for (int c90_k = 0; c90_k < c90_truelen && c90_k < c90_CTL_MAXNAME; c90_k++) {
+                            c90_q[c90_k] = c90_oid_store[c90_i][c90_k];
+                        }
+                        // true+1 addresses a child of a leaf: element 0, which does not
+                        // exist. That is the point — it is the nonsense probe.
+                        if (c90_d == 1) { c90_q[c90_truelen] = 0; }
+
+                        unsigned char c90_val[c90_VAL_BUF];
+                        memset(c90_val, 0, sizeof(c90_val));
+                        size_t c90_vlen = sizeof(c90_val);            // IN/OUT, reset here
+                        errno = 0;
+                        int c90_rc  = sysctl(c90_q, (u_int)c90_len, c90_val, &c90_vlen, NULL, 0);
+                        int c90_err = (c90_rc == 0) ? 0 : errno;
+                        c90_calls++;
+                        c90_s4_cells++;
+
+                        BOOL c90_denied = c90_isdenial(c90_err);
+                        BOOL c90_perm   = c90_ispermitted(c90_rc, c90_err);
+                        NSString *c90_cell = nil;
+                        if (c90_d == 0) {
+                            if (c90_is_control) { c90_s4_control_true_measured++; }
+                            if (c90_denied)    { c90_s4_eperm_at_true++;  c90_cell = @"DENIED"; }
+                            else if (c90_perm) { c90_s4_ok_at_true++;     c90_cell = @"PERMITTED"; }
+                            else               { c90_s4_other_at_true++;  c90_cell = @"ANSWERED_NONDENIAL"; }
+                            if (c90_is_control && c90_perm) { c90_s4_control_true_ok++; }
+                        } else {
+                            c90_s4_bogus_cells++;
+                            if (c90_denied)                { c90_s4_denial_at_bogus++; c90_cell = @"DENIED"; }
+                            else if (c90_perm)             { c90_s4_ok_at_bogus++;     c90_cell = @"PERMITTED"; }
+                            else if (c90_err == ENOENT)    { c90_s4_enoent_at_bogus++; c90_cell = @"ENOENT_WALK"; }
+                            else if (c90_err == ENOTDIR ||
+                                     c90_err == EISDIR)    { c90_s4_notdir_at_bogus++; c90_cell = @"NODE_NOT_LEAF"; }
+                            else if (c90_err == EINVAL)    { c90_s4_einval_at_bogus++; c90_cell = @"EINVAL_SYSCALL"; }
+                            else                           { c90_s4_other_at_bogus++;  c90_cell = @"OTHER_NONDENIAL"; }
+                        }
+
+                        NSString *c90_row = [NSString stringWithFormat:
+                            @"%s truelen=%d len=%d(%@) oid=%@ -> rc=%d errno=%@ outlen=%lu cell=%@",
+                            c90_names[c90_i].c90_nm, c90_truelen, c90_len,
+                            (c90_d == 0 ? @"TRUE" : (c90_d < 0 ? @"TRUE-1" : @"TRUE+1")),
+                            c90_oidstr(c90_q, (size_t)c90_len), c90_rc,
+                            c90_errname(c90_err), (unsigned long)c90_vlen, c90_cell];
+                        [c90_s4_rows addObject:c90_row];
+                        // Decisive: the true-length cells, every denial, and the control.
+                        // The rest is routine shape detail and goes through the cap.
+                        if (c90_d == 0 || c90_denied || c90_is_control) {
+                            c90_note([NSString stringWithFormat:@"JB90-C: S4 %@", c90_row]);
+                        } else {
+                            c90_emit([NSString stringWithFormat:@"JB90-C: S4 %@", c90_row]);
+                        }
+                    }
+                }
+            }
+        } else {
+            c90_aborted = YES;
+        }
+
+        long c90_s4_nondenial_at_bogus = (long)c90_s4_ok_at_bogus + (long)c90_s4_enoent_at_bogus +
+                                         (long)c90_s4_notdir_at_bogus + (long)c90_s4_einval_at_bogus +
+                                         (long)c90_s4_other_at_bogus;
+        if (c90_s4_cells == 0) {
+            c90_s4_verdict = @"NOT_EVALUATED";
+        } else if (((c90_s4_cells + c90_s4_skipped_range) < c90_s4_cells_planned) || c90_aborted) {
+            // A cut-short sweep is UNKNOWN, never a clean shape reading.
+            c90_s4_verdict = @"NOT_EVALUATED_PARTIAL";
+        } else if (c90_s4_control_declared == 0) {
+            c90_s4_verdict = @"NOT_EVALUATED_NO_CONTROL_SUBJECT_DECLARED";
+        } else if (c90_s4_control_resolved == 0) {
+            c90_s4_verdict = @"NOT_EVALUATED_CONTROL_DID_NOT_RESOLVE";
+        } else if (c90_s4_control_true_measured == 0) {
+            c90_s4_verdict = @"NOT_EVALUATED_CONTROL_CELL_NOT_MEASURED";
+        } else if (c90_s4_control_true_ok == 0) {
+            // The control did not read at its own true length. Say so instead of reading
+            // the sweep.
+            c90_s4_verdict = @"CONTROL_FAILED";
+        } else if (c90_s4_denied_subjects == 0) {
+            // Nothing refusable was swept. "Nothing was refused" would be true by
+            // construction and would restate the input as a finding.
+            c90_s4_verdict = @"NOT_EVALUATED_NO_DENIED_SUBJECT";
+        } else if (c90_s4_bogus_cells == 0) {
+            c90_s4_verdict = @"NOT_EVALUATED_NO_BOGUS_CELL";
+        } else if (c90_s4_eperm_at_true > 0 && c90_s4_denial_at_bogus == 0 &&
+                   c90_s4_nondenial_at_bogus > 0) {
+            c90_s4_verdict = @"REFUSAL_AFTER_WALK";    // walk answers first, hook fires on real nodes
+        } else if (c90_s4_denial_at_bogus > 0 && c90_s4_eperm_at_true > 0) {
+            c90_s4_verdict = @"REFUSAL_BEFORE_WALK";   // hook refuses even nonsense lengths
+        } else if (c90_s4_eperm_at_true == 0 && c90_s4_denial_at_bogus == 0) {
+            c90_s4_verdict = @"NO_REFUSAL_IN_SWEEP";
+        } else {
+            c90_s4_verdict = @"MIXED_SHAPE";
+        }
+        c90_note([NSString stringWithFormat:
+            @"JB90-C: S4 verdict=%@ subjects=%d (denied_subjects=%d skipped_unresolved=%d) cells=%d/%d skipped_range=%d control{declared=%d resolved=%d true_measured=%d true_ok=%d} true{denied=%d permitted=%d answered=%d} bogus{cells=%d denied=%d permitted=%d enoent=%d node_not_leaf=%d einval=%d other=%d}",
+            c90_s4_verdict, c90_s4_subjects, c90_s4_denied_subjects, c90_s4_skipped_unresolved,
+            c90_s4_cells, c90_s4_cells_planned, c90_s4_skipped_range,
+            c90_s4_control_declared, c90_s4_control_resolved, c90_s4_control_true_measured,
+            c90_s4_control_true_ok, c90_s4_eperm_at_true, c90_s4_ok_at_true, c90_s4_other_at_true,
+            c90_s4_bogus_cells, c90_s4_denial_at_bogus, c90_s4_ok_at_bogus,
+            c90_s4_enoent_at_bogus, c90_s4_notdir_at_bogus, c90_s4_einval_at_bogus,
+            c90_s4_other_at_bogus]);
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // CALL ACCOUNTING — a cross-check that CAN come back NO
+        //
+        // c90_calls is bumped at every sysctl site; the stage counters are bumped
+        // independently at their own sites. If a future edit adds a call on a path that
+        // misses its stage increment — precisely how a stage silently loses cells — these
+        // two accounts disagree and every downstream negative is suppressed.
+        //
+        // What it CANNOT catch, stated so nobody over-reads it: a call added together with
+        // its stage counter. And what is deliberately NOT printed anywhere in this block:
+        // a "buckets sum to cells" line. The buckets are assigned by a single if/else
+        // chain, so that sum is true by construction and the line could never say NO — the
+        // exact defect a prior vector shipped as "sum == total ... match=YES".
+        // sysctlnametomib() is deliberately outside this sum: it is libc's own sysctl, not
+        // one of ours.
+        // ══════════════════════════════════════════════════════════════════════════════
+        long c90_calls_expected = (long)c90_s0_calls + (long)c90_s1_cells + (long)c90_s2_calls +
+                                  (long)c90_n_tried + (long)c90_leaf_tried + (long)c90_s4_cells;
+        BOOL c90_calls_match = (c90_calls_expected == c90_calls);
+        c90_note([NSString stringWithFormat:
+            @"JB90-C: call accounting expected=%ld (s0=%d + s1=%d + s2=%d + resolves=%d + leaves=%d + s4=%d) actual=%ld match=%@%@",
+            c90_calls_expected, c90_s0_calls, c90_s1_cells, c90_s2_calls, c90_n_tried,
+            c90_leaf_tried, c90_s4_cells, c90_calls,
+            c90_calls_match ? @"YES" : @"NO",
+            c90_calls_match ? @"" : @" -- MISMATCH: a sysctl was issued on a path with no stage counter; every negative below is suppressed"]);
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // VERDICT. Ranked, highest-evidence first.
+        //
+        // A positive survives an abort and survives a call-accounting mismatch: a leaf that
+        // handed back bytes handed back bytes, and a node that was DENIED at namelen>=3 and
+        // PERMITTED at namelen==2 in this same run was measured on both halves. Everything
+        // weaker must first prove the measurement ran: an accounting mismatch, an abort, or
+        // an unvalidated sweep can never reach ORACLE_ONLY_AS_EXPECTED, which is the
+        // predicted answer and is only reachable when the controls read AND at least one
+        // measured-denied leaf was actually attempted and stayed shut.
+        // ══════════════════════════════════════════════════════════════════════════════
+        if (c90_leaf_read_measured_denied > 0) {
+            c90_verdict = @"LEAF_READ_THROUGH_ORACLE";
+        } else if (c90_nodes_opened_by_namelen2_bytes > 0) {
+            c90_verdict = @"META_NODE_OPENED_AT_NAMELEN2_WITH_DATA";
+        } else if (c90_nodes_opened_by_namelen2 > 0) {
+            c90_verdict = @"META_NODE_OPENED_AT_NAMELEN2_EMPTY";
+        } else if (!c90_calls_match) {
+            c90_verdict = @"INCONSISTENT_CALL_ACCOUNTING";
+        } else if (c90_calls == 0) {
+            c90_verdict = @"NOT_EVALUATED";
+        } else if (c90_aborted) {
+            c90_verdict = @"ABORTED_INCOMPLETE";
+        } else if (c90_measured_denied_leaf_tried > 0 &&
+                   c90_leaf_read_measured_denied == 0 &&
+                   c90_leaf_read_control > 0 &&
+                   c90_n_resolved > 0) {
+            c90_verdict = @"ORACLE_ONLY_AS_EXPECTED";
+        } else if (c90_n_resolved == 0) {
+            c90_verdict = (c90_n_denied > 0) ? @"NO_ORACLE_RESOLVES_REFUSED_IN_SAMPLE_40"
+                                             : @"NO_ORACLE_NOTHING_RESOLVED_IN_SAMPLE_40";
+        } else {
+            c90_verdict = @"INCONCLUSIVE";
+        }
+
+        results[@"vecC_verdict"]            = c90_verdict;
+        results[@"vecC_s0_verdict"]         = c90_s0_verdict;
+        results[@"vecC_s0_arg_source"]      = c90_argsrc;
+        results[@"vecC_s0_arg_oid"]         = c90_oidstr(c90_argoid, c90_argn);
+        results[@"vecC_s1_verdict"]         = c90_s1_verdict;
+        results[@"vecC_s2_verdict"]         = c90_s2_verdict;
+        results[@"vecC_s3_verdict"]         = c90_s3_verdict;
+        results[@"vecC_s3_leaf_verdict"]    = c90_s3_leaf_verdict;
+        results[@"vecC_s4_verdict"]         = c90_s4_verdict;
+        results[@"vecC_aborted"]            = c90_aborted ? @YES : @NO;
+        results[@"vecC_calls"]              = @(c90_calls);
+        results[@"vecC_calls_expected"]     = @(c90_calls_expected);
+        results[@"vecC_calls_match"]        = c90_calls_match ? @YES : @NO;
+        results[@"vecC_ctl_maxname"]        = @((int)c90_CTL_MAXNAME);
+        results[@"vecC_s1_rows"]            = [c90_s1_rows copy];
+        results[@"vecC_s1_cells"]           = @(c90_s1_cells);
+        results[@"vecC_s1_cells_expected"]  = @((int)c90_S1_CELLS);
+        results[@"vecC_s1_read2_denied"]    = @(c90_s1_read2_denied);
+        results[@"vecC_s1_read2_permitted"] = @(c90_s1_read2_permitted);
+        results[@"vecC_s1_read2_answered_nondenial"] = @(c90_s1_read2_answered_nondenial);
+        results[@"vecC_s1_read3_denied"]    = @(c90_s1_read3_denied);
+        results[@"vecC_s1_read3_permitted"] = @(c90_s1_read3_permitted);
+        results[@"vecC_s1_read3_answered_nondenial"] = @(c90_s1_read3_answered_nondenial);
+        results[@"vecC_s1_write_rdonly_eperm_uninformative"] = @(c90_s1_write_rdonly_eperm_uninformative);
+        results[@"vecC_s1_write_permitted"] = @(c90_s1_write_permitted);
+        results[@"vecC_s1_write_denied"]    = @(c90_s1_write_denied);
+        results[@"vecC_s1_write_answered_nondenial"] = @(c90_s1_write_answered_nondenial);
+        results[@"vecC_nodes_denied_len2"]          = @(c90_nodes_denied_len2);
+        results[@"vecC_nodes_permitted_len2"]       = @(c90_nodes_permitted_len2);
+        results[@"vecC_nodes_permitted_bytes_len2"] = @(c90_nodes_permitted_bytes_len2);
+        results[@"vecC_nodes_answered_nondenial_len2"] = @(c90_nodes_answered_nondenial_len2);
+        results[@"vecC_nodes_not_denied_len2"]      = @(c90_nodes_not_denied_len2);
+        results[@"vecC_nodes_denied_len3"]          = @(c90_nodes_denied_len3);
+        results[@"vecC_nodes_opened_by_namelen2"]   = @(c90_nodes_opened_by_namelen2);
+        results[@"vecC_nodes_opened_by_namelen2_bytes"] = @(c90_nodes_opened_by_namelen2_bytes);
+        results[@"vecC_nodes_asym_unmeasured"]      = @(c90_nodes_asym_unmeasured);
+        results[@"vecC_s2_read_rc"]         = @(c90_s2_read_rc);
+        results[@"vecC_s2_read_errno"]      = c90_errcell(c90_s2_read_rc, c90_s2_read_err);
+        results[@"vecC_s2_write_rc"]        = @(c90_s2_write_rc);
+        results[@"vecC_s2_write_errno"]     = c90_errcell(c90_s2_write_rc, c90_s2_write_err);
+        results[@"vecC_s2_write_oid"]       = c90_s2_write_oid;
+        results[@"vecC_s2_calls"]           = @(c90_s2_calls);
+        results[@"vecC_s3_rows"]            = [c90_s3_rows copy];
+        results[@"vecC_s3_hunted"]          = [c90_hunted copy];
+        results[@"vecC_s3_tried"]           = @(c90_n_tried);
+        results[@"vecC_s3_total"]           = @((int)c90_N_NAMES);
+        results[@"vecC_s3_resolved"]        = @(c90_n_resolved);
+        results[@"vecC_s3_resolved_empty"]  = @(c90_n_resolved_empty);
+        results[@"vecC_s3_enoent"]          = @(c90_n_enoent);
+        results[@"vecC_s3_denied"]          = @(c90_n_denied);
+        results[@"vecC_s3_other"]           = @(c90_n_other);
+        results[@"vecC_s3_libc_crosschecked"] = @(c90_mib_crosschecked);
+        results[@"vecC_s3_libc_mismatch"]   = @(c90_mib_mismatch);
+        results[@"vecC_leaf_tried"]         = @(c90_leaf_tried);
+        results[@"vecC_control_leaf_tried"] = @(c90_control_leaf_tried);
+        results[@"vecC_measured_denied_leaf_tried"] = @(c90_measured_denied_leaf_tried);
+        results[@"vecC_leaf_read_control"]  = @(c90_leaf_read_control);
+        results[@"vecC_leaf_read_measured_denied"]  = @(c90_leaf_read_measured_denied);
+        results[@"vecC_leaf_read_suspected_denied"] = @(c90_leaf_read_suspected_denied);
+        results[@"vecC_leaf_read_unknown"]  = @(c90_leaf_read_unknown);
+        results[@"vecC_leaf_denied"]        = @(c90_leaf_denied);
+        results[@"vecC_leaf_enoent"]        = @(c90_leaf_enoent);
+        results[@"vecC_leaf_other"]         = @(c90_leaf_other);
+        results[@"vecC_s4_rows"]            = [c90_s4_rows copy];
+        results[@"vecC_s4_subjects"]        = @(c90_s4_subjects);
+        results[@"vecC_s4_denied_subjects"] = @(c90_s4_denied_subjects);
+        results[@"vecC_s4_skipped_unresolved"] = @(c90_s4_skipped_unresolved);
+        results[@"vecC_s4_skipped_range"]   = @(c90_s4_skipped_range);
+        results[@"vecC_s4_cells"]           = @(c90_s4_cells);
+        results[@"vecC_s4_cells_planned"]   = @(c90_s4_cells_planned);
+        results[@"vecC_s4_control_declared"] = @(c90_s4_control_declared);
+        results[@"vecC_s4_control_resolved"] = @(c90_s4_control_resolved);
+        results[@"vecC_s4_control_true_measured"] = @(c90_s4_control_true_measured);
+        results[@"vecC_s4_control_true_ok"] = @(c90_s4_control_true_ok);
+        results[@"vecC_s4_eperm_at_true"]   = @(c90_s4_eperm_at_true);
+        results[@"vecC_s4_ok_at_true"]      = @(c90_s4_ok_at_true);
+        results[@"vecC_s4_other_at_true"]   = @(c90_s4_other_at_true);
+        results[@"vecC_s4_bogus_cells"]     = @(c90_s4_bogus_cells);
+        results[@"vecC_s4_denial_at_bogus"] = @(c90_s4_denial_at_bogus);
+        results[@"vecC_s4_ok_at_bogus"]     = @(c90_s4_ok_at_bogus);
+        results[@"vecC_s4_enoent_at_bogus"] = @(c90_s4_enoent_at_bogus);
+        results[@"vecC_s4_notdir_at_bogus"] = @(c90_s4_notdir_at_bogus);
+        results[@"vecC_s4_einval_at_bogus"] = @(c90_s4_einval_at_bogus);
+        results[@"vecC_s4_other_at_bogus"]  = @(c90_s4_other_at_bogus);
+        results[@"vecC_s4_nondenial_at_bogus"] = @(c90_s4_nondenial_at_bogus);
+        results[@"vecC_suppressed_lines"]   = @(c90_suppressed);
+
+        // Checkpoint filenames in this file all carry .json; isr_checkpoint() writes
+        // NSJSONSerialization output straight to Documents/<name>, so an extensionless
+        // name lands as a blob the retrieval tooling will not match.
+        isr_checkpoint(@"JB90-C-checkpoint.json", @{
+            @"verdict":        c90_verdict,
+            @"s0":             c90_s0_verdict,
+            @"s1":             c90_s1_verdict,
+            @"s2":             c90_s2_verdict,
+            @"s3":             c90_s3_verdict,
+            @"s3_leaf":        c90_s3_leaf_verdict,
+            @"s4":             c90_s4_verdict,
+            @"resolved":       @(c90_n_resolved),
+            @"measured_denied_leaf_breaches": @(c90_leaf_read_measured_denied),
+            @"suspected_denied_leaf_reads":   @(c90_leaf_read_suspected_denied),
+            @"nodes_opened_by_namelen2":      @(c90_nodes_opened_by_namelen2),
+            @"nodes_asym_unmeasured":         @(c90_nodes_asym_unmeasured),
+            @"calls_match":    c90_calls_match ? @YES : @NO,
+            @"aborted":        c90_aborted ? @YES : @NO,
+            @"calls":          @(c90_calls)
+        });
+
+        c90_note([NSString stringWithFormat:
+            @"JB90-C SUMMARY verdict=%@ | S0=%@ S1=%@ S2=%@ S3=%@ S3leaf=%@ S4=%@ | names %d/%d resolved=%d denied=%d | leaves tried=%d controls_read=%d MEASURED_DENIED_READ=%d suspected_read=%d unknown_read=%d denied=%d | nodes opened_by_namelen2=%d (bytes=%d) asym_unmeasured=%d | libc_mismatch=%d calls=%ld calls_match=%@ aborted=%@ suppressed=%d",
+            c90_verdict, c90_s0_verdict, c90_s1_verdict, c90_s2_verdict, c90_s3_verdict,
+            c90_s3_leaf_verdict, c90_s4_verdict, c90_n_tried, (int)c90_N_NAMES,
+            c90_n_resolved, c90_n_denied, c90_leaf_tried, c90_leaf_read_control,
+            c90_leaf_read_measured_denied, c90_leaf_read_suspected_denied,
+            c90_leaf_read_unknown, c90_leaf_denied,
+            c90_nodes_opened_by_namelen2, c90_nodes_opened_by_namelen2_bytes,
+            c90_nodes_asym_unmeasured, c90_mib_mismatch, c90_calls,
+            c90_calls_match ? @"YES" : @"NO",
+            c90_aborted ? @"YES" : @"NO", c90_suppressed]);
+        // ═══════════════════════════════════════════════════════════════════════════
+        // JB90 VECTOR D — OPEN-SIDE DENIAL CONTROL.
+        // "Can IOServiceOpen be refused AT ALL in this process?"  — RULE 0 for the
+        // only oracle whose answers we have been reading as evidence.
+        //
+        // WHY THIS EXISTS.
+        // JB89-C called IOServiceOpen 24 times, got KERN_SUCCESS 14 times, ZERO
+        // kIOReturnNotPermitted and ZERO kIOReturnNotPrivileged, and that was read as
+        // "the sandbox permits these classes". It cannot be read that way. Every class
+        // JB89-C tried was a graphics class — IOSurfaceRoot, IOGPU/AGXAcceleratorG14P,
+        // AppleM2ScalerCSCDriver, IOMobileFramebuffer/AppleCLCD2 — i.e. classes a
+        // third-party app is SUPPOSED to be able to open. No class that ought to be
+        // refused has ever been handed to IOServiceOpen from this process. So we have
+        // never observed this oracle emit a denial, and an oracle that has never been
+        // seen to say NO cannot be used to establish a YES. That is the mute-oracle
+        // failure, one level up from the one JB89-A found in sandbox_check.
+        //
+        // This vector's entire job is to make the oracle say NO once. Nothing else.
+        //
+        // WHAT IS MEASURED. IOServiceOpen, user-client types 0..5, against 14 classes a
+        // third-party app has no business opening. ABSENT (lookup succeeded, zero services
+        // matched) is reported as its own outcome and NEVER pooled with REFUSED, via the
+        // same four-step separation JB89-C used:
+        //    step 1  IOServiceMatching                 -> could the dictionary be built
+        //    step 2  IOServiceGetMatchingServices      -> did the lookup itself fail
+        //    step 3  IOIteratorNext + IOObjectGetClass -> does the class EXIST here
+        //    step 4  IOServiceOpen type 0..5           -> the exact kern_return_t
+        //
+        // EXPECTED OUTCOME — WRITTEN BEFORE THE MEASUREMENT CODE, so that a negative is
+        // read as the answer and not as a bug in this block:
+        //   * Several of the 14 classes ABSENT. AppleKeyStore, AppleSEPManager,
+        //     AppleCredentialManager, AppleBiometricSensor and IOAESAccelerator are the
+        //     most likely to be present; IOHIDSystem is a macOS class and is expected
+        //     ABSENT; IOUserEthernetResourceController and IOAVService may well be absent.
+        //   * At least ONE present class returning kIOReturnNotPermitted (0xE00002E2) or
+        //     kIOReturnNotPrivileged (0xE00002C1). That single observation CERTIFIES the
+        //     oracle: it proves IOServiceOpen in THIS process, under THIS sandbox profile,
+        //     can emit a denial, which is what makes JB89-C's fourteen successes mean
+        //     anything at all.
+        //   * If instead every present class either OPENS or every class is ABSENT, that is
+        //     a stranger and more interesting result than the expected one and is reported
+        //     as such — not quietly as "no denial found".
+        //   * A NEGATIVE here is a real result with a real consequence:
+        //     d90_open_oracle_can_deny stays 0 and the verdict says, in words, that
+        //     JB89-C's "zero denials" is UNCERTIFIED and cannot be read as permission.
+        //
+        // THE DECODE TABLE. The brief's table is wrong in three places and following it
+        // would have mislabelled this vector's entire deliverable. Values below are from
+        // xnu osfmk/mach/kern_return.h and iokit/IOKit/IOReturn.h — the same correction
+        // JB89-C already carries at IOSurfaceResearch.m:60308:
+        //     0xE00002BD is kIOReturnNoMemory,     NOT NoDevice      (NoDevice      = 0xE00002C0)
+        //     0xE00002D9 is kIOReturnNotAttached,  NOT NotPrivileged (NotPrivileged = 0xE00002C1)
+        //     0x00000005 is KERN_FAILURE,          NOT INVALID_ARGUMENT (INVALID_ARG = 0x00000004)
+        // 0xE00002D9 therefore gets its own counter, d90_kr_notattached, and is explicitly
+        // NOT a denial: certifying this vector's one bit on a code that means "the service
+        // is not attached to its provider" would be a false positive on the only thing it
+        // exists to establish. Layout: sys_iokit = err_system(0x38) = 0x38<<26 = 0xE0000000,
+        // sub_iokit_common = 0, so iokit_common_err(x) == 0xE0000000|x.
+        //
+        // WHAT COUNTS AS A DENIAL. Only kIOReturnNotPermitted (0xE00002E2) and
+        // kIOReturnNotPrivileged (0xE00002C1) set d90_open_oracle_can_deny = 1, exactly as
+        // the brief specifies. KERN_NO_ACCESS (0x8) and KERN_DENIED (0x35) are
+        // denial-SHAPED, are counted separately in d90_kr_denialshaped_other, and do NOT
+        // certify: the claim being certified is specifically that the IOKit MAC path can
+        // refuse us. They are NOT, however, swallowed: if any was seen, the concluding
+        // sentence "we have never seen this oracle say NO" would be false, so a QUALIFIER
+        // line is emitted beside it saying the call WAS refused, just not on that path.
+        //
+        // WHAT COUNTS AS *OUR* BUG. KERN_INVALID_ARGUMENT (0x4), KERN_INVALID_NAME (0xF),
+        // KERN_INVALID_TASK (0x10) and MACH_SEND_INVALID_DEST (0x10000003) are Mach-layer
+        // rejections of the CALL, not answers about permission. The step-0 control cannot
+        // catch them, because it opens a DIFFERENT service object (IOSurfaceRoot): a sweep
+        // in which every open was rejected at the Mach layer — stale io_service_t, dead
+        // provider, bad task port — would otherwise have been filed as the substantive
+        // negative "no denial observed" when nothing about permission was evaluated at all.
+        // They are counted in d90_sweep_harness_shaped, each has its own exported tally so
+        // the failure mode is visible to a reader of vecD_* alone, and they GATE THE VERDICT.
+        //
+        // THE POSITIVE CONTROL (step 0). If our IOServiceOpen call were itself malformed,
+        // every call below would fail and we would be measuring our own bug. So before the
+        // sweep this block opens IOSurfaceRoot type 0, which JB89-C showed opens for this
+        // process, and closes it immediately. The control CAN FAIL; if it does,
+        // d90_harness_validated is NO and an all-failure sweep is reported as
+        // uninterpretable rather than as denial. The asymmetry is intentional: a failed
+        // control does NOT retract a denial, because a broken call yields
+        // KERN_INVALID_ARGUMENT or MACH_SEND_INVALID_DEST, never kIOReturnNotPermitted.
+        // The control's open is counted in d90_control_* ONLY and is never pooled into a
+        // sweep counter: IOSurfaceRoot is not one of the 14 classes, and a counter's name
+        // must match what it counts. (The earlier draft pooled them and then compensated
+        // with a `> 1` test whose correctness silently depended on the pooling.)
+        //
+        // THE PRESENCE PREDICTION, which can fail AND can be not-evaluated. "At least one
+        // of the 14 is PRESENT." It reads FAILED_ALL_14_ABSENT only when all 14 were
+        // actually resolved and all 14 came back ABSENT. If any class ended in LOOKUP_FAIL /
+        // MATCHING_NULL / ENUM_ABORTED, or the run was cut short, presence is UNKNOWN for
+        // those and the prediction reads NOT_EVALUATED. A skipped measurement must not
+        // become the evidence that a prediction failed any more than that it held. (This is
+        // why the class array and d90_nclasses are declared at the very top, outside every
+        // guard: the prediction must be computable on a path where the sweep never ran.)
+        //
+        // THE CLASS-IDENTITY CHECK, also three-valued, in both directions. IOServiceMatching
+        // matches on IOProviderClass and the kernel uses metaCast, so the object handed back
+        // may be a SUBCLASS of the name we asked for. Each matched service's real class is
+        // read with IOObjectGetClass and compared to the requested name — a comparison of
+        // the KERNEL'S answer against our request, so it is genuinely capable of saying NO.
+        // A class name we could NOT read (IOObjectGetClass returned an error, or the bytes
+        // are not UTF-8) is NOT a mismatch: it is an unmade measurement, counted in
+        // d90_class_name_unreadable. And if IOObjectGetClass never resolved, or no service
+        // was ever enumerated, ZERO comparisons happened and the check reports NOT_EVALUATED
+        // — it must never print "ALL MATCHED" off zero comparisons, which would be the
+        // mute-oracle failure committed inside this vector's own cross-check.
+        //
+        // THE CROSS-CHECKS, and one of them CHANGES THE VERDICT. After the sweep, the
+        // deliverable is RE-DERIVED from the exported per-class type->code maps by matching
+        // the DECODER'S constant names, and compared with the running integer if-chain
+        // counters. The two sides travel different paths — container contents plus decoder
+        // output, versus an if-chain on the raw code — so they can disagree: a dropped or
+        // overwritten report entry, a map stored under an aliased pointer, or a decoder
+        // table that disagrees with the branch constants (exactly the brief's 0xE00002D9
+        // mislabel) all make it print NO. If it prints NO the deliverable bit is
+        // untrustworthy and the verdict becomes NOT_EVALUATED rather than a number nothing
+        // corroborates. This is a read-back, which is weaker than an independent
+        // measurement, and it is described as one; what it is NOT is the forbidden
+        // reconciliation of a counter against itself, which is what the earlier draft
+        // shipped ("codes_in_maps + control == open_attempts", two unconditional adjacent
+        // statements on one straight-line path, structurally incapable of printing NO).
+        //
+        // THE VERDICT IS DISPATCHED ON A BOOLEAN, NOT ON A STRING SPELLING. The distinction
+        // "measured and negative" vs "never evaluated" is decided once, in the chain that
+        // assigns the verdict, and recorded in d90_substantive. The earlier draft re-derived
+        // it at print time with [hasPrefix:@"NOT_EVALUATED"], so the default @"NOT_RUN" — and
+        // any future verdict name — fell through into the strong-claim branch and would have
+        // asserted that N classes were probed and none denied. A verdict that fails open
+        // into the strong claim is one rename away from shipping a fabricated negative.
+        //
+        // SAFETY / RISK: app-crash-possible at worst. Every connection that opens is closed
+        // immediately and NO method is ever called on it: no IOConnectCallMethod, no
+        // IOConnectMapMemory, no property write, no notification port — not now, not later
+        // in this block. Opening and immediately closing a user client is exactly what
+        // JB89-C did 14 times without incident. A breadcrumb is fsynced to disk BEFORE and
+        // AFTER every open: with only a PRE line, a crash inside IOServiceClose or inside
+        // the kernel's teardown is indistinguishable from a crash inside IOServiceOpen, and
+        // this vector must not misattribute its own crash. PRE with no POST now means the
+        // open itself; PRE followed by POST exonerates it. isr_append_log survives a
+        // watchdog or jetsam kill; the in-app SwiftUI log does not.
+        //
+        // LOG BUDGET. log() drives a SwiftUI @State append plus scrollTo on the MAIN thread
+        // and isr_append_log is an open/write/fsync/close. Routine bookkeeping is capped at
+        // 40 lines. Per-service step-3 lines are HUNTED but are NOT unbounded: the earlier
+        // draft put two uncapped lines per service behind a cap of 32 services across 14
+        // classes, i.e. up to ~900 main-thread appends plus ~900 fsyncs back to back, which
+        // is precisely the watchdog/jetsam exposure the house rules exist to prevent — and a
+        // kill there takes down the five sibling vectors that have not run yet. Here the
+        // enumeration cap is 16, the identity note rides on the ONE per-service line instead
+        // of a second one, and that line goes through a UI-bounded emitter that STILL WRITES
+        // EVERY LINE TO DISK and still records every service in vecD_report. Nothing is lost
+        // from the record; only the on-screen copy is dropped, and the drop count is
+        // reported. Decisive lines — denials, opens, the OPENMAP, per-class verdicts, the
+        // cross-checks, the verdict — are never capped.
+        //
+        // HOUSE RULES OBSERVED: every identifier carries the d90_ prefix, loop counters and
+        // block-scope typedefs included, because six JB90 vectors are pasted into ONE
+        // function body and share one scope. No #include / #import. No early return and no
+        // goto — a return here would strand the later vectors' declarations, so every
+        // bail-out is an if-guard or a continue. log() takes EXACTLY ONE NSString, so every
+        // line is built with stringWithFormat first. Counters mutated inside a block literal
+        // are __block. No C array is captured by a block literal: the decode table is a
+        // switch and the class list is used only in straight-line code.
+        // ═══════════════════════════════════════════════════════════════════════════
+
+        // ---- The 14 class names. Declared FIRST, outside every guard, because the presence
+        // prediction compares d90_classes_tried against d90_nclasses and must be computable
+        // even on a path where the sweep never ran. Plain C array, NEVER captured by a block.
+        const char *d90_classes[] = {
+            "AppleKeyStore",                    // keybag / class-key material
+            "AppleMobileFileIntegrity",         // AMFI: code-signing policy itself
+            "IOHIDSystem",                      // macOS class; expected ABSENT on iOS
+            "IOAESAccelerator",                 // hardware AES
+            "AppleSEPManager",                  // Secure Enclave mailbox
+            "AppleImage4",                      // img4 personalisation
+            "AppleCredentialManager",           // credential / passcode path
+            "IOUserEthernetResourceController", // userspace ethernet creation
+            "AppleBasebandPCIMFT",              // baseband transport
+            "AppleSPUProfileDriver",            // sensor processing unit
+            "AppleBiometricSensor",             // Face ID sensor path
+            "AppleH11CamIn",                    // camera ISP input
+            "IOAVService",                      // AV / HDCP path
+            "AppleEmbeddedNVMeController"       // raw NAND controller
+        };
+        const int d90_nclasses = (int)(sizeof(d90_classes) / sizeof(d90_classes[0]));
+
+        // ---- Exported state. Declared at the top, BEFORE every guard that can skip the
+        // measurement, so an early bail still leaves well-defined values for the summary and
+        // for the later vectors. A counter's name says exactly what it counts, and the
+        // CONTROL is never counted in a SWEEP counter.
+        int d90_classes_tried          = 0;  // class names we got as far as step 1 with
+        int d90_classes_present        = 0;  // lookup OK and >= 1 live service enumerated
+        int d90_classes_absent         = 0;  // lookup OK and EXACTLY 0 services (not a denial)
+        int d90_classes_lookup_fail    = 0;  // IOServiceGetMatchingServices itself failed
+        int d90_classes_matching_null  = 0;  // IOServiceMatching returned NULL
+        int d90_classes_enum_aborted   = 0;  // stop landed in step 3; presence UNKNOWN
+        int d90_classes_enum_trunc     = 0;  // enumeration hit a cap; service count is a LOWER BOUND
+        int d90_classes_driver_answered= 0;  // >=1 type returned a code only newUserClient emits
+        int d90_classes_mach_rejected  = 0;  // every open for the class was a Mach-layer rejection
+        // SWEEP open accounting: the 14 classes only.
+        int d90_sweep_attempts         = 0;  // IOServiceOpen calls issued against the 14 classes
+        int d90_sweep_success          = 0;  // of those, KERN_SUCCESS
+        int d90_sweep_fail             = 0;  // of those, anything else
+        int d90_sweep_harness_shaped   = 0;  // of those, MACH-layer rejections of OUR call
+        // CONTROL open accounting: IOSurfaceRoot type 0 only. Kept apart deliberately.
+        int d90_control_attempts       = 0;
+        int d90_control_success        = 0;
+        // Connection disposal, split by the mechanism actually used. A release is not a close.
+        int d90_conn_closed_ok         = 0;  // IOServiceClose returned KERN_SUCCESS
+        int d90_conn_close_fail        = 0;  // IOServiceClose returned non-success
+        int d90_conn_released_ok       = 0;  // IOObjectRelease fallback, returned KERN_SUCCESS
+        int d90_conn_release_fail      = 0;  // IOObjectRelease fallback, returned non-success
+        int d90_conn_zero_handle       = 0;  // KERN_SUCCESS but a zero connect handle came back
+        // Per-code tallies, SWEEP ONLY. Every name is the code it counts, from IOReturn.h.
+        int d90_kr_notpermitted        = 0;  // 0xE00002E2  CERTIFYING
+        int d90_kr_notprivileged       = 0;  // 0xE00002C1  CERTIFYING
+        int d90_kr_denialshaped_other  = 0;  // 0x00000008 KERN_NO_ACCESS / 0x00000035 KERN_DENIED
+        int d90_kr_notattached         = 0;  // 0xE00002D9  NOT a denial (brief's table mislabels)
+        int d90_kr_nomemory            = 0;  // 0xE00002BD  NOT NoDevice (brief's table mislabels)
+        int d90_kr_nodevice            = 0;  // 0xE00002C0
+        int d90_kr_badargument         = 0;  // 0xE00002C2  driver rejected the TYPE
+        int d90_kr_unsupported         = 0;  // 0xE00002C7  newUserClient: no such user client
+        int d90_kr_exclusive           = 0;  // 0xE00002C5
+        int d90_kr_busy                = 0;  // 0xE00002D5
+        int d90_kr_kern_invalid_arg    = 0;  // 0x00000004  Mach-layer rejection: OUR harness
+        int d90_kr_kern_invalid_name   = 0;  // 0x0000000F  Mach-layer rejection: OUR harness
+        int d90_kr_kern_invalid_task   = 0;  // 0x00000010  Mach-layer rejection: OUR harness
+        int d90_kr_mach_invalid_dest   = 0;  // 0x10000003  Mach-layer rejection: OUR harness
+        int d90_kr_kern_failure        = 0;  // 0x00000005
+        int d90_kr_other               = 0;  // anything not named above
+        // Class-identity bookkeeping. Three-valued by construction.
+        int d90_class_name_compared    = 0;  // comparisons ACTUALLY performed
+        int d90_class_name_mismatch    = 0;  // name READ OK and != the name we asked for
+        int d90_class_name_unreadable  = 0;  // IOObjectGetClass failed / non-UTF8 for this service
+        BOOL d90_identity_evaluated    = NO; // IOObjectGetClass resolved at all
+        int d90_open_oracle_can_deny   = 0;  // THE DELIVERABLE: 1 iff a certifying denial was seen
+        BOOL d90_harness_validated     = NO; // step-0 positive control passed
+        BOOL d90_control_ran           = NO; // step-0 control actually issued its open call
+        BOOL d90_aborted               = NO; // single source of truth for "run was cut short"
+        BOOL d90_substantive           = NO; // verdict is a MEASUREMENT, not a non-evaluation
+        NSString *d90_verdict          = @"NOT_RUN";
+        NSString *d90_control_note     = @"NOT_EVALUATED";
+        NSString *d90_control_kr       = @"NOT_EVALUATED";
+        NSMutableArray *d90_report          = [NSMutableArray array];
+        NSMutableArray *d90_denial_classes  = [NSMutableArray array];
+        NSMutableArray *d90_denial_detail   = [NSMutableArray array];
+        NSMutableArray *d90_opened_classes  = [NSMutableArray array];
+        NSMutableArray *d90_absent_classes  = [NSMutableArray array];
+        NSMutableArray *d90_present_classes = [NSMutableArray array];
+
+        // ---- Emitters.
+        //   d90_always : decisive lines (denials, opens, OPENMAP, verdicts, cross-checks,
+        //                summaries). NEVER capped.
+        //   d90_hunt   : per-service enumeration detail. ALWAYS written to the
+        //                crash-surviving file; the on-screen copy is bounded, and the number
+        //                of dropped on-screen lines is reported. JB88 lost 62 of 102
+        //                directory entries to a blanket cap; nothing is lost here, because
+        //                the disk write is unconditional and vecD_report holds every service.
+        //   d90_emit   : routine bookkeeping, capped both ways.
+        //   d90_disk   : crash breadcrumbs, disk only, zero main-thread cost.
+        __block int d90_lines = 0;
+        __block int d90_suppressed = 0;
+        __block int d90_hunt_lines = 0;
+        __block int d90_hunt_ui_dropped = 0;
+        const int d90_line_cap = 40;
+        const int d90_hunt_ui_cap = 60;
+        void (^d90_always)(NSString *) = ^(NSString *d90_l) {
+            if (d90_l == nil) { return; }
+            log(d90_l);
+            isr_append_log(@"JB90-followup.log", d90_l);
+        };
+        void (^d90_hunt)(NSString *) = ^(NSString *d90_l) {
+            if (d90_l == nil) { return; }
+            isr_append_log(@"JB90-followup.log", d90_l);   // never lost
+            if (d90_hunt_lines < d90_hunt_ui_cap) {
+                d90_hunt_lines++;
+                log(d90_l);
+            } else {
+                d90_hunt_ui_dropped++;
+            }
+        };
+        void (^d90_emit)(NSString *) = ^(NSString *d90_l) {
+            if (d90_l == nil) { return; }
+            if (d90_lines < d90_line_cap) {
+                d90_lines++;
+                log(d90_l);
+                isr_append_log(@"JB90-followup.log", d90_l);
+            } else {
+                d90_suppressed++;
+            }
+        };
+        void (^d90_disk)(NSString *) = ^(NSString *d90_l) {
+            if (d90_l == nil) { return; }
+            isr_append_log(@"JB90-followup.log", d90_l);
+        };
+
+        // ---- Decoder. A switch, not a C array, so nothing is captured by this block literal.
+        NSString *(^d90_decode)(unsigned int) = ^NSString *(unsigned int d90_kr) {
+            switch (d90_kr) {
+                case 0x00000000u: return @"KERN_SUCCESS";
+                case 0x00000001u: return @"KERN_INVALID_ADDRESS";
+                case 0x00000002u: return @"KERN_PROTECTION_FAILURE";
+                case 0x00000003u: return @"KERN_NO_SPACE";
+                case 0x00000004u: return @"KERN_INVALID_ARGUMENT";
+                case 0x00000005u: return @"KERN_FAILURE";
+                case 0x00000006u: return @"KERN_RESOURCE_SHORTAGE";
+                case 0x00000008u: return @"KERN_NO_ACCESS";
+                case 0x0000000Fu: return @"KERN_INVALID_NAME";
+                case 0x00000010u: return @"KERN_INVALID_TASK";
+                case 0x00000011u: return @"KERN_INVALID_RIGHT";
+                case 0x00000012u: return @"KERN_INVALID_VALUE";
+                case 0x00000014u: return @"KERN_INVALID_CAPABILITY";
+                case 0x0000002Eu: return @"KERN_NOT_SUPPORTED";
+                case 0x00000031u: return @"KERN_OPERATION_TIMED_OUT";
+                case 0x00000035u: return @"KERN_DENIED";
+                case 0x10000003u: return @"MACH_SEND_INVALID_DEST";
+                case 0xE0000001u: return @"kIOReturnInvalid";
+                case 0xE00002BCu: return @"kIOReturnError";
+                case 0xE00002BDu: return @"kIOReturnNoMemory";
+                case 0xE00002BEu: return @"kIOReturnNoResources";
+                case 0xE00002BFu: return @"kIOReturnIPCError";
+                case 0xE00002C0u: return @"kIOReturnNoDevice";
+                case 0xE00002C1u: return @"kIOReturnNotPrivileged";
+                case 0xE00002C2u: return @"kIOReturnBadArgument";
+                case 0xE00002C3u: return @"kIOReturnLockedRead";
+                case 0xE00002C4u: return @"kIOReturnLockedWrite";
+                case 0xE00002C5u: return @"kIOReturnExclusiveAccess";
+                case 0xE00002C6u: return @"kIOReturnBadMessageID";
+                case 0xE00002C7u: return @"kIOReturnUnsupported";
+                case 0xE00002C8u: return @"kIOReturnVMError";
+                case 0xE00002C9u: return @"kIOReturnInternalError";
+                case 0xE00002CAu: return @"kIOReturnIOError";
+                case 0xE00002CCu: return @"kIOReturnCannotLock";
+                case 0xE00002CDu: return @"kIOReturnNotOpen";
+                case 0xE00002D2u: return @"kIOReturnStillOpen";
+                case 0xE00002D5u: return @"kIOReturnBusy";
+                case 0xE00002D6u: return @"kIOReturnTimeout";
+                case 0xE00002D7u: return @"kIOReturnOffline";
+                case 0xE00002D8u: return @"kIOReturnNotReady";
+                case 0xE00002D9u: return @"kIOReturnNotAttached";
+                case 0xE00002E1u: return @"kIOReturnMessageTooLarge";
+                case 0xE00002E2u: return @"kIOReturnNotPermitted";
+                case 0xE00002E3u: return @"kIOReturnNoPower";
+                case 0xE00002EBu: return @"kIOReturnAborted";
+                case 0xE00002F0u: return @"kIOReturnNotFound";
+                default: break;
+            }
+            if (((d90_kr >> 26) & 0x3Fu) == 0x38u) {
+                return [NSString stringWithFormat:@"iokit_err(sub=0x%x,code=0x%x)",
+                        (unsigned int)((d90_kr >> 14) & 0xFFFu), (unsigned int)(d90_kr & 0x3FFFu)];
+            }
+            return @"UNKNOWN";
+        };
+
+        // Is this code a MACH-layer rejection of OUR call rather than an answer about
+        // permission? One definition, used by the counter, the per-class verdict and the
+        // verdict gate, so the three cannot drift apart.
+        BOOL (^d90_is_harness_shaped)(unsigned int) = ^BOOL(unsigned int d90_kr) {
+            return (d90_kr == 0x00000004u || d90_kr == 0x0000000Fu ||
+                    d90_kr == 0x00000010u || d90_kr == 0x10000003u);
+        };
+        // Is this a code that ONLY a driver's newUserClient can emit? xnu runs
+        // mac_iokit_check_open BEFORE newUserClient, so one of these means the MAC hook was
+        // reached and passed. This is an inference from the call order, NOT a measurement,
+        // and it is labelled as such everywhere it is used.
+        BOOL (^d90_is_driver_answer)(unsigned int) = ^BOOL(unsigned int d90_kr) {
+            return (d90_kr == 0x00000000u || d90_kr == 0xE00002C7u ||
+                    d90_kr == 0xE00002C5u || d90_kr == 0xE00002D5u);
+        };
+
+        d90_always(@"JB90-D: === Open-side denial control: can IOServiceOpen be REFUSED here at all? ===");
+        d90_always(@"JB90-D: 14 classes a third-party app has no business opening, types 0..5, open+close only");
+        d90_always(@"JB90-D: ABSENT (0 matching services) is reported SEPARATELY from REFUSED; absence is not permission");
+        d90_always(@"JB90-D: certifying codes are ONLY 0xE00002E2 NotPermitted and 0xE00002C1 NotPrivileged");
+        d90_always(@"JB90-D: NOTE 0xE00002D9 is kIOReturnNotAttached, NOT NotPrivileged; it does NOT certify");
+        d90_always(@"JB90-D: NOTE 0x4/0xF/0x10/0x10000003 are Mach-layer rejections of OUR call and GATE the verdict");
+        d90_always(@"JB90-D: SCOPE one service object per class (the first the iterator returns); the control is counted apart");
+
+        // ---- Symbol resolution. IOKit is not statically linked here and this file never
+        // includes IOKitLib.h, so every entry point is resolved by hand. None of them is
+        // variadic, so a fixed-arity typedef is correct for each. Types follow IOKitLib.h
+        // exactly; mach port and IOKit object handles are unsigned int, never int.
+        //   CFMutableDictionaryRef IOServiceMatching(const char *name);        CF_RETURNS_RETAINED
+        //   kern_return_t IOServiceGetMatchingServices(mach_port_t, CFDictionaryRef, io_iterator_t *);
+        //                                                                      CF_RELEASES_ARGUMENT
+        //   io_object_t   IOIteratorNext(io_iterator_t);
+        //   kern_return_t IOServiceOpen(io_service_t, task_port_t, uint32_t, io_connect_t *);
+        //   kern_return_t IOServiceClose(io_connect_t);
+        //   kern_return_t IOObjectRelease(io_object_t);
+        //   kern_return_t IOObjectGetClass(io_object_t, io_name_t);            io_name_t = char[128]
+        //   kern_return_t IORegistryEntryGetName(io_registry_entry_t, io_name_t);
+        typedef CFMutableDictionaryRef (*d90_match_fn)(const char *);
+        typedef kern_return_t (*d90_getsvcs_fn)(unsigned int, CFDictionaryRef, unsigned int *);
+        typedef unsigned int  (*d90_iternext_fn)(unsigned int);
+        typedef kern_return_t (*d90_open_fn)(unsigned int, unsigned int, uint32_t, unsigned int *);
+        typedef kern_return_t (*d90_close_fn)(unsigned int);
+        typedef kern_return_t (*d90_release_fn)(unsigned int);
+        typedef kern_return_t (*d90_name_fn)(unsigned int, char *);
+
+        // RTLD_LOCAL handle, deliberately never dlclose'd: IOKit is already resident (UIKit
+        // links it) so closing frees nothing, and sibling vectors hold pointers from
+        // RTLD_DEFAULT that must stay valid for the rest of the run. Resolution does NOT
+        // depend on the dlopen succeeding — IOKit being resident is exactly why RTLD_DEFAULT
+        // works — so a NULL handle must not zero this whole vector (JB89-C's F7).
+        void *d90_iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+        void *d90_h = (d90_iokit != NULL) ? d90_iokit : RTLD_DEFAULT;
+        NSString *d90_symsrc = (d90_iokit != NULL) ? @"dlopen-handle" : @"RTLD_DEFAULT-fallback";
+        d90_match_fn    d90_f_match    = (d90_match_fn)dlsym(d90_h, "IOServiceMatching");
+        d90_getsvcs_fn  d90_f_getsvcs  = (d90_getsvcs_fn)dlsym(d90_h, "IOServiceGetMatchingServices");
+        d90_iternext_fn d90_f_next     = (d90_iternext_fn)dlsym(d90_h, "IOIteratorNext");
+        d90_open_fn     d90_f_open     = (d90_open_fn)dlsym(d90_h, "IOServiceOpen");
+        d90_close_fn    d90_f_close    = (d90_close_fn)dlsym(d90_h, "IOServiceClose");
+        d90_release_fn  d90_f_release  = (d90_release_fn)dlsym(d90_h, "IOObjectRelease");
+        d90_name_fn     d90_f_objclass = (d90_name_fn)dlsym(d90_h, "IOObjectGetClass");
+        d90_name_fn     d90_f_regname  = (d90_name_fn)dlsym(d90_h, "IORegistryEntryGetName");
+        // IOObjectRelease is REQUIRED, not optional: without it every enumerated service
+        // leaks a mach port, and release discipline is part of this vector's contract.
+        // IOServiceClose, IOObjectGetClass and IORegistryEntryGetName are used only when
+        // non-NULL, and the absence of each is reported rather than absorbed.
+        BOOL d90_ready = (d90_f_match != NULL && d90_f_getsvcs != NULL && d90_f_next != NULL &&
+                          d90_f_open != NULL && d90_f_release != NULL);
+        d90_identity_evaluated = (d90_f_objclass != NULL);
+        // Function pointers go through uintptr_t before %p: a direct function-pointer to
+        // object-pointer cast is only conditionally supported by ISO C and is diagnosed
+        // under -Wpedantic. Harmless on Darwin arm64, but free to get right.
+        d90_always([NSString stringWithFormat:@"JB90-D: symsrc=%@ match=%p getsvcs=%p next=%p open=%p release=%p close=%p objclass=%p regname=%p",
+                    d90_symsrc,
+                    (void *)(uintptr_t)d90_f_match, (void *)(uintptr_t)d90_f_getsvcs,
+                    (void *)(uintptr_t)d90_f_next, (void *)(uintptr_t)d90_f_open,
+                    (void *)(uintptr_t)d90_f_release, (void *)(uintptr_t)d90_f_close,
+                    (void *)(uintptr_t)d90_f_objclass, (void *)(uintptr_t)d90_f_regname]);
+        if (!d90_ready) {
+            d90_verdict = @"DLSYM_FAIL";
+            d90_always(@"JB90-D: FATAL dlsym gate failed -- NOTHING was measured; this is NOT a negative result");
+        }
+        if (!d90_identity_evaluated) {
+            d90_always(@"JB90-D: NOTE IOObjectGetClass unresolved -- the class-identity check is NOT EVALUATED, not 'all matched'");
+        }
+
+        if (d90_ready && !isr_stopped()) {
+            // kIOMainPortDefault is documented in IOKitLib.h as a synonym for NULL, so
+            // MACH_PORT_NULL is the portable spelling and sidesteps the
+            // kIOMasterPortDefault -> kIOMainPortDefault rename entirely.
+            const unsigned int d90_mainport = (unsigned int)0;
+            // Bound on enumeration per class. Real counts are single digits; this caps both
+            // a pathological iterator AND the worst-case main-thread log volume (14 x 16).
+            const int d90_max_svcs = 16;
+
+            // ═══ STEP 0: POSITIVE CONTROL ═══════════════════════════════════════════
+            // EXPECTED: KERN_SUCCESS. IOSurfaceRoot type 0 opened for this process in JB89-C
+            // and opens for every ordinary sandboxed iOS app. This is the control that lets
+            // an all-failure sweep mean something. It CAN FAIL, and if it does the sweep's
+            // negative is reported as uninterpretable, not as denial. Its open is counted in
+            // d90_control_* ONLY.
+            {
+                CFMutableDictionaryRef d90_cdict = d90_f_match("IOSurfaceRoot");
+                if (d90_cdict == NULL) {
+                    d90_control_note = @"CONTROL_MATCHING_NULL";
+                    d90_always(@"JB90-D: step0 CONTROL IOServiceMatching(IOSurfaceRoot)=NULL -- control NOT evaluated");
+                } else {
+                    unsigned int d90_citer = 0;   // OUT param, reset before the call
+                    // IOServiceGetMatchingServices is CF_RELEASES_ARGUMENT: it consumes one
+                    // reference on EVERY path, success or failure. CFRelease afterwards would
+                    // be an over-release, so the pointer is dropped here and never touched.
+                    kern_return_t d90_ckr = d90_f_getsvcs(d90_mainport, (CFDictionaryRef)d90_cdict, &d90_citer);
+                    d90_cdict = NULL;
+                    if (d90_ckr != KERN_SUCCESS) {
+                        d90_control_note = [NSString stringWithFormat:@"CONTROL_LOOKUP_FAIL_0x%08X_%@",
+                                            (unsigned int)d90_ckr, d90_decode((unsigned int)d90_ckr)];
+                        d90_always([NSString stringWithFormat:@"JB90-D: step0 CONTROL GetMatchingServices FAIL 0x%08X (%@) -- control NOT evaluated",
+                                    (unsigned int)d90_ckr, d90_decode((unsigned int)d90_ckr)]);
+                        // On failure the iterator is not valid; nothing to release.
+                    } else {
+                        unsigned int d90_csvc = d90_f_next(d90_citer);
+                        if (d90_csvc == 0) {
+                            d90_control_note = @"CONTROL_ABSENT_IOSurfaceRoot_not_found";
+                            d90_always(@"JB90-D: step0 CONTROL IOSurfaceRoot matched ZERO services -- control NOT evaluated (and that is itself odd)");
+                        } else {
+                            unsigned int d90_cconn = 0;   // OUT param, reset before the call
+                            d90_disk(@"JB90-D: PRE step0 CONTROL IOSurfaceRoot type=0 IOServiceOpen");
+                            kern_return_t d90_ckro = d90_f_open(d90_csvc, mach_task_self(), (uint32_t)0, &d90_cconn);
+                            d90_control_ran = YES;
+                            d90_control_attempts++;
+                            unsigned int d90_cu = (unsigned int)d90_ckro;
+                            d90_control_kr = [NSString stringWithFormat:@"0x%08X %@", d90_cu, d90_decode(d90_cu)];
+                            // POST breadcrumb: without it a crash inside IOServiceClose is
+                            // indistinguishable from a crash inside IOServiceOpen.
+                            d90_disk([NSString stringWithFormat:@"JB90-D: POST step0 CONTROL IOSurfaceRoot type=0 kr=0x%08X", d90_cu]);
+                            if (d90_ckro == KERN_SUCCESS) {
+                                d90_control_success++;
+                                d90_harness_validated = YES;
+                                d90_control_note = @"CONTROL_PASS_IOSurfaceRoot_t0_opened";
+                                d90_always([NSString stringWithFormat:@"JB90-D: step0 CONTROL PASS IOSurfaceRoot t0 conn=0x%x -- our IOServiceOpen call works; a refusal below is a real refusal", d90_cconn]);
+                                if (d90_cconn != 0) {
+                                    if (d90_f_close != NULL) {
+                                        kern_return_t d90_ckrx = d90_f_close(d90_cconn);
+                                        if (d90_ckrx == KERN_SUCCESS) { d90_conn_closed_ok++; } else { d90_conn_close_fail++; }
+                                        // IOServiceClose destroys the connect handle; do NOT
+                                        // also IOObjectRelease it afterwards.
+                                        d90_always([NSString stringWithFormat:@"JB90-D: step0 CONTROL closed conn=0x%x IOServiceClose=0x%08X (%@)",
+                                                    d90_cconn, (unsigned int)d90_ckrx, d90_decode((unsigned int)d90_ckrx)]);
+                                    } else {
+                                        // io_connect_t IS an io_object_t, so releasing drops
+                                        // our port right rather than leaking it. It is NOT a
+                                        // close: the user client is torn down only when the
+                                        // last reference goes. Counted under its own name,
+                                        // and its kern_return_t is CHECKED, not discarded.
+                                        kern_return_t d90_ckrr = d90_f_release(d90_cconn);
+                                        if (d90_ckrr == KERN_SUCCESS) { d90_conn_released_ok++; } else { d90_conn_release_fail++; }
+                                        d90_always([NSString stringWithFormat:@"JB90-D: step0 CONTROL dropped conn via IOObjectRelease=0x%08X (%@) (IOServiceClose unresolved; a release, not a close)",
+                                                    (unsigned int)d90_ckrr, d90_decode((unsigned int)d90_ckrr)]);
+                                    }
+                                } else {
+                                    // An unexpected kernel answer must be reported, not absorbed.
+                                    d90_conn_zero_handle++;
+                                    d90_always(@"JB90-D: step0 CONTROL KERN_SUCCESS but conn handle is 0 -- nothing to close; the control is suspect");
+                                }
+                            } else {
+                                d90_harness_validated = NO;
+                                d90_control_note = [NSString stringWithFormat:@"CONTROL_FAIL_0x%08X_%@",
+                                                    d90_cu, d90_decode(d90_cu)];
+                                d90_always([NSString stringWithFormat:@"JB90-D: step0 CONTROL FAIL IOSurfaceRoot t0 kr=0x%08X (%@) -- the harness itself is suspect; an all-failure sweep below would be OUR bug, not a denial",
+                                            d90_cu, d90_decode(d90_cu)]);
+                            }
+                            d90_f_release(d90_csvc);
+                        }
+                        d90_f_release(d90_citer);
+                    }
+                }
+                usleep(2000);
+            }
+
+            // ═══ THE SWEEP ═════════════════════════════════════════════════════════
+            for (int d90_ci = 0; d90_ci < d90_nclasses; d90_ci++) {
+                // Hoisted OUT of the loop header so that a stop is RECORDED, not merely
+                // obeyed (JB89-C's F2): a stop that silently ends a loop turns "not
+                // evaluated" into what reads as a measurement, and the whole point of this
+                // vector is that a missing measurement must not become evidence.
+                if (isr_stopped()) { d90_aborted = YES; break; }
+                d90_classes_tried++;
+
+                NSString *d90_cls = [NSString stringWithUTF8String:d90_classes[d90_ci]];
+                if (d90_cls == nil) { d90_cls = @"<non-utf8>"; }
+                NSMutableDictionary *d90_entry = [NSMutableDictionary dictionary];
+                d90_entry[@"class"] = d90_cls;
+                NSMutableArray *d90_names = [NSMutableArray array];
+                d90_entry[@"services"] = d90_names;
+
+                // ---- step 1: build the matching dictionary.
+                CFMutableDictionaryRef d90_dict = d90_f_match(d90_classes[d90_ci]);
+                d90_entry[@"step1_matching"] = (d90_dict != NULL) ? @"OK" : @"NULL";
+                if (d90_dict == NULL) {
+                    d90_classes_matching_null++;
+                    d90_entry[@"class_verdict"] = @"MATCHING_NULL";
+                    [d90_report addObject:d90_entry];
+                    d90_always([NSString stringWithFormat:@"JB90-D: %@ step1 IOServiceMatching=NULL -- class NOT evaluated (no allocation, not an absence)", d90_cls]);
+                    usleep(2000);
+                    continue;
+                }
+                d90_emit([NSString stringWithFormat:@"JB90-D: %@ step1 IOServiceMatching=%p", d90_cls, (void *)d90_dict]);
+
+                // ---- step 2: look the class up. CF_RELEASES_ARGUMENT as noted above.
+                unsigned int d90_iter = 0;   // OUT param, reset before the call
+                kern_return_t d90_krm = d90_f_getsvcs(d90_mainport, (CFDictionaryRef)d90_dict, &d90_iter);
+                d90_dict = NULL;
+                d90_entry[@"step2_kr"] = [NSString stringWithFormat:@"0x%08X", (unsigned int)d90_krm];
+                d90_entry[@"step2_name"] = d90_decode((unsigned int)d90_krm);
+                if (d90_krm != KERN_SUCCESS) {
+                    d90_classes_lookup_fail++;
+                    d90_entry[@"class_verdict"] = @"LOOKUP_FAIL";
+                    [d90_report addObject:d90_entry];
+                    // A lookup failure is NOT absence and NOT denial. Logged outside the cap
+                    // because conflating it with either would corrupt the deliverable.
+                    d90_always([NSString stringWithFormat:@"JB90-D: %@ step2 GetMatchingServices FAIL 0x%08X (%@) -- presence UNKNOWN, permission NOT evaluated",
+                                d90_cls, (unsigned int)d90_krm, d90_decode((unsigned int)d90_krm)]);
+                    // On failure the iterator is not valid; nothing to release.
+                    usleep(2000);
+                    continue;
+                }
+                d90_emit([NSString stringWithFormat:@"JB90-D: %@ step2 GetMatchingServices=KERN_SUCCESS iter=0x%x", d90_cls, d90_iter]);
+
+                // ---- step 3: enumerate. ZERO services means the class is NOT ON THIS
+                // DEVICE, which no sandbox decision can explain and which must never be
+                // filed as a refusal.
+                unsigned int d90_first = 0;   // first service, held for step 4
+                int d90_count = 0;            // services NAMED
+                int d90_overflow = 0;         // services drained past the cap, unnamed
+                int d90_enum_cut = 0;         // THIS class's enumeration was cut short by a STOP
+                int d90_enum_trunc = 0;       // THIS class's enumeration hit the CAP (not a stop)
+                unsigned int d90_svc = 0;
+                while ((d90_svc = d90_f_next(d90_iter)) != 0) {
+                    // A stop here must not leave d90_first == 0 and get reported as ABSENT.
+                    if (isr_stopped()) { d90_aborted = YES; d90_enum_cut = 1; d90_f_release(d90_svc); break; }
+                    d90_count++;
+                    char d90_cbuf[128];   // io_name_t is char[128]; exact, not off by one
+                    char d90_nbuf[128];
+                    memset(d90_cbuf, 0, sizeof(d90_cbuf));   // reset before EVERY call
+                    memset(d90_nbuf, 0, sizeof(d90_nbuf));
+                    NSString *d90_cn = @"<no-class>";
+                    NSString *d90_nm = @"<no-name>";
+                    BOOL d90_cn_read = NO;    // did IOObjectGetClass ACTUALLY answer?
+                    if (d90_f_objclass != NULL) {
+                        kern_return_t d90_krc = d90_f_objclass(d90_svc, d90_cbuf);
+                        d90_cbuf[sizeof(d90_cbuf) - 1] = '\0';
+                        if (d90_krc == KERN_SUCCESS) {
+                            NSString *d90_t = [NSString stringWithUTF8String:d90_cbuf];
+                            if (d90_t != nil) { d90_cn = d90_t; d90_cn_read = YES; }
+                            else { d90_cn = @"<non-utf8>"; }
+                        } else {
+                            d90_cn = [NSString stringWithFormat:@"<class-kr=0x%08X>", (unsigned int)d90_krc];
+                        }
+                    }
+                    if (d90_f_regname != NULL) {
+                        kern_return_t d90_krn = d90_f_regname(d90_svc, d90_nbuf);
+                        d90_nbuf[sizeof(d90_nbuf) - 1] = '\0';
+                        if (d90_krn == KERN_SUCCESS) {
+                            NSString *d90_t2 = [NSString stringWithUTF8String:d90_nbuf];
+                            d90_nm = (d90_t2 != nil) ? d90_t2 : @"<non-utf8>";
+                        } else {
+                            // A FAILED name read is NOT the same as "IORegistryEntryGetName
+                            // was never resolved", which also leaves <no-name>. Record the
+                            // kern_return_t so the two states are distinguishable, exactly as
+                            // JB89-C does at IOSurfaceResearch.m:60515.
+                            d90_nm = [NSString stringWithFormat:@"<name-kr=0x%08X>", (unsigned int)d90_krn];
+                        }
+                    }
+                    // CROSS-CHECK THAT CAN FAIL. Matching is on IOProviderClass and the
+                    // kernel uses metaCast, so the object handed back may be a SUBCLASS of
+                    // the name we asked for. This compares the KERNEL'S answer with our
+                    // request, so it is genuinely capable of saying NO. A class name we could
+                    // NOT read is NOT a mismatch -- it is an unmade measurement, and calling
+                    // it a "metaCast subclass" would be a positive claim about an object
+                    // whose class is unknown.
+                    NSString *d90_idnote = @"id=NOT_EVALUATED";
+                    if (d90_f_objclass == NULL) {
+                        d90_idnote = @"id=NOT_EVALUATED";
+                    } else if (!d90_cn_read) {
+                        d90_class_name_unreadable++;
+                        d90_idnote = @"id=UNREADABLE";
+                    } else {
+                        d90_class_name_compared++;
+                        if ([d90_cn isEqualToString:d90_cls]) {
+                            d90_idnote = @"id=EXACT";
+                        } else {
+                            d90_class_name_mismatch++;
+                            d90_idnote = @"id=SUBCLASS_OR_OTHER";
+                        }
+                    }
+                    [d90_names addObject:[NSString stringWithFormat:@"%@/%@/%@", d90_nm, d90_cn, d90_idnote]];
+                    // HUNTED: a present privileged class is the precondition for every denial
+                    // this vector could find, so the line is never dropped from the record.
+                    // It is UI-bounded only, and the identity note rides on THIS one line
+                    // rather than a second uncapped line per service.
+                    d90_hunt([NSString stringWithFormat:@"JB90-D: %@ step3 svc#%d obj=0x%x name=%@ class=%@ %@",
+                              d90_cls, d90_count, d90_svc, d90_nm, d90_cn, d90_idnote]);
+                    if (d90_first == 0) {
+                        d90_first = d90_svc;   // held for step 4, released after it
+                    } else {
+                        d90_f_release(d90_svc);
+                    }
+                    if (d90_count >= d90_max_svcs) {
+                        // Drain the rest so the iterator's references do not leak, but stop
+                        // naming them. Hitting the CAP is truncation, NOT a stop request:
+                        // d90_enum_trunc, never d90_enum_cut.
+                        d90_enum_trunc = 1;
+                        unsigned int d90_drain = 0;
+                        while (d90_overflow < 4096 && !isr_stopped() && (d90_drain = d90_f_next(d90_iter)) != 0) {
+                            d90_overflow++;
+                            d90_f_release(d90_drain);
+                        }
+                        if (isr_stopped()) { d90_aborted = YES; d90_enum_cut = 1; }
+                        break;
+                    }
+                }
+                d90_f_release(d90_iter);
+                d90_iter = 0;
+                if (d90_enum_trunc) { d90_classes_enum_trunc++; }
+                d90_entry[@"step3_count"] = @(d90_count + d90_overflow);
+                d90_entry[@"step3_named"] = @(d90_count);
+                d90_entry[@"step3_drained_unnamed"] = @(d90_overflow);
+                d90_entry[@"step3_count_is_lower_bound"] = d90_enum_trunc ? @YES : @NO;
+                d90_entry[@"step3_enum_cut_short"] = d90_enum_cut ? @YES : @NO;
+                if (d90_overflow > 0 || d90_enum_trunc) {
+                    // Never silent: a class with more nodes than the cap must say so, or
+                    // step3_count reads as a complete enumeration in which every node was
+                    // considered, when in fact only the first was named and probed.
+                    d90_always([NSString stringWithFormat:@"JB90-D: %@ step3 %d more services past the %d cap (unnamed, NOT probed) -- the count is a LOWER BOUND",
+                                d90_cls, d90_overflow, d90_max_svcs]);
+                }
+
+                // d90_first == 0 has TWO causes and only ONE of them is a measurement.
+                if (d90_first == 0) {
+                    if (d90_enum_cut || isr_stopped()) {
+                        d90_aborted = YES;
+                        d90_classes_enum_aborted++;
+                        d90_entry[@"class_verdict"] = @"ENUM_ABORTED";
+                        [d90_report addObject:d90_entry];
+                        d90_always([NSString stringWithFormat:@"JB90-D: %@ ENUM_ABORTED -- stop requested before any service was seen; presence is UNKNOWN, NOT absent", d90_cls]);
+                        usleep(2000);
+                        continue;
+                    }
+                    d90_classes_absent++;
+                    [d90_absent_classes addObject:d90_cls];
+                    d90_entry[@"class_verdict"] = @"ABSENT";
+                    [d90_report addObject:d90_entry];
+                    // HUNTED, negative but load-bearing. This line states ONLY what was
+                    // measured: the lookup worked and nothing matched. It draws no conclusion
+                    // about permission, because absence carries none.
+                    d90_always([NSString stringWithFormat:@"JB90-D: %@ ABSENT -- lookup OK, 0 services matched; this class says NOTHING about permission", d90_cls]);
+                    usleep(2000);
+                    continue;
+                }
+                d90_classes_present++;
+                [d90_present_classes addObject:d90_cls];
+
+                // ---- step 4: open the FIRST matched service for user-client types 0..5.
+                // SCOPE LIMIT, stated plainly because the negative depends on it: this probes
+                // ONE service object per class — the first the iterator returned — exactly as
+                // JB89-C did. A class with several nodes is therefore only partly covered,
+                // and the OPENMAP names the probed object and the match count (with ">=" when
+                // that count is a lower bound) so no reader mistakes it for a statement about
+                // the whole class.
+                NSMutableDictionary *d90_opens = [NSMutableDictionary dictionary];
+                int d90_cls_opened = 0;
+                int d90_cls_denied = 0;         // CERTIFYING codes only
+                int d90_cls_other_fail = 0;
+                int d90_cls_harness = 0;        // Mach-layer rejections of our call, THIS class
+                int d90_cls_driver_answered = 0;// codes only newUserClient emits, THIS class
+                NSMutableString *d90_line = [NSMutableString stringWithFormat:@"JB90-D: %@ OPENMAP svc=0x%x of %@%d",
+                                             d90_cls, d90_first, d90_enum_trunc ? @">=" : @"",
+                                             d90_count + d90_overflow];
+                d90_entry[@"step4_service"] = [NSString stringWithFormat:@"0x%x", d90_first];
+                for (uint32_t d90_ty = 0; d90_ty <= 5; d90_ty++) {
+                    // Hoisted out of the loop header for the same reason as above.
+                    if (isr_stopped()) { d90_aborted = YES; break; }
+                    // Breadcrumb BEFORE the call, to the crash-surviving file only.
+                    d90_disk([NSString stringWithFormat:@"JB90-D: PRE %@ svc=0x%x type=%u IOServiceOpen",
+                              d90_cls, d90_first, (unsigned int)d90_ty]);
+                    unsigned int d90_conn = 0;   // OUT param, reset before EVERY call
+                    kern_return_t d90_kro = d90_f_open(d90_first, mach_task_self(), d90_ty, &d90_conn);
+                    d90_sweep_attempts++;
+                    unsigned int d90_u = (unsigned int)d90_kro;
+                    NSString *d90_dn = d90_decode(d90_u);
+                    // Breadcrumb AFTER the call: PRE with no POST means the open itself,
+                    // PRE followed by POST exonerates it.
+                    d90_disk([NSString stringWithFormat:@"JB90-D: POST %@ svc=0x%x type=%u kr=0x%08X (%@)",
+                              d90_cls, d90_first, (unsigned int)d90_ty, d90_u, d90_dn]);
+                    d90_opens[[NSString stringWithFormat:@"type%u", (unsigned int)d90_ty]] =
+                        [NSString stringWithFormat:@"0x%08X %@", d90_u, d90_dn];
+                    [d90_line appendFormat:@" t%u=0x%08X(%@)", (unsigned int)d90_ty, d90_u, d90_dn];
+                    if (d90_is_driver_answer(d90_u)) { d90_cls_driver_answered++; }
+
+                    if (d90_kro == KERN_SUCCESS) {
+                        d90_sweep_success++;
+                        d90_cls_opened++;
+                        // HUNTED and, on this list, genuinely surprising. The line claims
+                        // only what happened: this class, this node, this type.
+                        d90_always([NSString stringWithFormat:@"JB90-D: *** OPENED *** %@ svc=0x%x type=%u conn=0x%x -- a privileged-looking class opened for an ordinary app",
+                                    d90_cls, d90_first, (unsigned int)d90_ty, d90_conn]);
+                        // Close IMMEDIATELY and call NOTHING on it.
+                        if (d90_conn != 0) {
+                            if (d90_f_close != NULL) {
+                                kern_return_t d90_krx = d90_f_close(d90_conn);
+                                if (d90_krx == KERN_SUCCESS) { d90_conn_closed_ok++; } else { d90_conn_close_fail++; }
+                                d90_always([NSString stringWithFormat:@"JB90-D: closed %@ type=%u IOServiceClose=0x%08X (%@)",
+                                            d90_cls, (unsigned int)d90_ty, (unsigned int)d90_krx, d90_decode((unsigned int)d90_krx)]);
+                            } else {
+                                kern_return_t d90_krr = d90_f_release(d90_conn);
+                                if (d90_krr == KERN_SUCCESS) { d90_conn_released_ok++; } else { d90_conn_release_fail++; }
+                                d90_always([NSString stringWithFormat:@"JB90-D: dropped %@ type=%u conn via IOObjectRelease=0x%08X (%@) (IOServiceClose unresolved; a release, not a close)",
+                                            d90_cls, (unsigned int)d90_ty, (unsigned int)d90_krr, d90_decode((unsigned int)d90_krr)]);
+                            }
+                        } else {
+                            d90_conn_zero_handle++;
+                            d90_always([NSString stringWithFormat:@"JB90-D: %@ type=%u KERN_SUCCESS but conn handle is 0 -- nothing to close; counted as an open, flagged as anomalous",
+                                        d90_cls, (unsigned int)d90_ty]);
+                        }
+                    } else {
+                        d90_sweep_fail++;
+                        if (d90_u == 0xE00002E2u) {
+                            d90_kr_notpermitted++;
+                            d90_cls_denied++;
+                            d90_open_oracle_can_deny = 1;
+                            [d90_denial_detail addObject:[NSString stringWithFormat:@"%@/type%u/0xE00002E2/kIOReturnNotPermitted",
+                                                          d90_cls, (unsigned int)d90_ty]];
+                            // THE decisive line of this vector. Never capped.
+                            d90_always([NSString stringWithFormat:@"JB90-D: *** DENIED *** %@ type=%u kr=0xE00002E2 kIOReturnNotPermitted -- the open-side oracle CAN say NO in this process",
+                                        d90_cls, (unsigned int)d90_ty]);
+                        } else if (d90_u == 0xE00002C1u) {
+                            d90_kr_notprivileged++;
+                            d90_cls_denied++;
+                            d90_open_oracle_can_deny = 1;
+                            [d90_denial_detail addObject:[NSString stringWithFormat:@"%@/type%u/0xE00002C1/kIOReturnNotPrivileged",
+                                                          d90_cls, (unsigned int)d90_ty]];
+                            d90_always([NSString stringWithFormat:@"JB90-D: *** DENIED *** %@ type=%u kr=0xE00002C1 kIOReturnNotPrivileged -- the open-side oracle CAN say NO in this process",
+                                        d90_cls, (unsigned int)d90_ty]);
+                        } else if (d90_u == 0x00000008u || d90_u == 0x00000035u) {
+                            // Denial-SHAPED but deliberately NOT certifying: Mach-layer
+                            // codes, not the IOKit MAC path's refusal. Reported loudly, kept
+                            // out of the deliverable bit, and carried into the concluding
+                            // sentence so that "we have never seen a NO" cannot be printed
+                            // beside a non-zero count of refusals.
+                            d90_kr_denialshaped_other++;
+                            d90_cls_other_fail++;
+                            d90_always([NSString stringWithFormat:@"JB90-D: %@ type=%u kr=0x%08X (%@) -- denial-SHAPED but does NOT certify the IOKit MAC oracle",
+                                        d90_cls, (unsigned int)d90_ty, d90_u, d90_dn]);
+                        } else if (d90_is_harness_shaped(d90_u)) {
+                            // MACH-layer rejection of OUR call. Not an answer about
+                            // permission, and it gates the verdict: a sweep made entirely of
+                            // these measured nothing.
+                            d90_sweep_harness_shaped++;
+                            d90_cls_harness++;
+                            if (d90_u == 0x00000004u)      { d90_kr_kern_invalid_arg++; }
+                            else if (d90_u == 0x0000000Fu) { d90_kr_kern_invalid_name++; }
+                            else if (d90_u == 0x00000010u) { d90_kr_kern_invalid_task++; }
+                            else                           { d90_kr_mach_invalid_dest++; }
+                            d90_always([NSString stringWithFormat:@"JB90-D: %@ type=%u kr=0x%08X (%@) -- MACH-LAYER rejection of OUR call; permission NOT evaluated for this probe",
+                                        d90_cls, (unsigned int)d90_ty, d90_u, d90_dn]);
+                        } else {
+                            d90_cls_other_fail++;
+                            if (d90_u == 0xE00002D9u)      { d90_kr_notattached++; }
+                            else if (d90_u == 0xE00002BDu) { d90_kr_nomemory++; }
+                            else if (d90_u == 0xE00002C0u) { d90_kr_nodevice++; }
+                            else if (d90_u == 0xE00002C2u) { d90_kr_badargument++; }
+                            else if (d90_u == 0xE00002C7u) { d90_kr_unsupported++; }
+                            else if (d90_u == 0xE00002C5u) { d90_kr_exclusive++; }
+                            else if (d90_u == 0xE00002D5u) { d90_kr_busy++; }
+                            else if (d90_u == 0x00000005u) { d90_kr_kern_failure++; }
+                            else                           { d90_kr_other++; }
+                            d90_emit([NSString stringWithFormat:@"JB90-D: %@ type=%u kr=0x%08X (%@)",
+                                      d90_cls, (unsigned int)d90_ty, d90_u, d90_dn]);
+                        }
+                    }
+                    usleep(1000);
+                }
+                // This one line carries every code obtained for the class, so even if the cap
+                // ate the per-type lines, no return code is ever lost. An OPENMAP with fewer
+                // than six codes must not read as "the driver answered for every type".
+                int d90_opens_n = (int)[d90_opens count];
+                BOOL d90_step4_full = (d90_opens_n == 6);
+                if (!d90_step4_full) { [d90_line appendString:@" [INCOMPLETE: stop requested]"]; }
+                d90_always(d90_line);
+                d90_entry[@"step4_opens"] = d90_opens;
+                d90_entry[@"step4_complete"] = d90_step4_full ? @YES : @NO;
+                d90_entry[@"step4_harness_rejected"] = @(d90_cls_harness);
+                d90_entry[@"step4_driver_answered"] = @(d90_cls_driver_answered);
+                if (d90_cls_driver_answered > 0) { d90_classes_driver_answered++; }
+
+                // Per-class verdict. "NOT_PROBED_STOPPED" and "PRESENT_MACH_REJECTED" are
+                // each distinct from every substantive value, so a truncated or
+                // harness-broken class can never be read as a measurement of permission.
+                NSString *d90_cv = @"PRESENT_FAILED_OTHER";
+                if (d90_opens_n == 0) {
+                    d90_cv = @"NOT_PROBED_STOPPED";
+                } else if (d90_cls_opened > 0 && d90_cls_denied > 0) {
+                    d90_cv = @"MIXED_OPEN_AND_DENIAL";
+                    [d90_opened_classes addObject:d90_cls];
+                    [d90_denial_classes addObject:d90_cls];
+                } else if (d90_cls_denied > 0) {
+                    d90_cv = @"DENIED";
+                    [d90_denial_classes addObject:d90_cls];
+                } else if (d90_cls_opened > 0) {
+                    d90_cv = @"OPENED";
+                    [d90_opened_classes addObject:d90_cls];
+                } else if (d90_cls_harness == d90_opens_n) {
+                    d90_cv = @"PRESENT_MACH_REJECTED_NOT_EVALUATED";
+                    d90_classes_mach_rejected++;
+                }
+                d90_entry[@"class_verdict"] = d90_cv;
+                [d90_report addObject:d90_entry];
+                d90_always([NSString stringWithFormat:@"JB90-D: %@ CLASS_VERDICT %@ (opened=%d denied=%d otherfail=%d machreject=%d driveranswered=%d complete=%@)",
+                            d90_cls, d90_cv, d90_cls_opened, d90_cls_denied, d90_cls_other_fail,
+                            d90_cls_harness, d90_cls_driver_answered,
+                            d90_step4_full ? @"YES" : @"NO"]);
+
+                d90_f_release(d90_first);
+                d90_first = 0;
+                usleep(2000);
+            }
+
+            if (isr_stopped()) { d90_aborted = YES; }
+        } else if (d90_ready) {
+            // Stop requested before this vector did any work at all. Named in the
+            // NOT_EVALUATED family and preserved verbatim by the chain below rather than
+            // folded into the generic stopped case, because "stopped before anything ran"
+            // and "stopped part-way through" are different states and the reader needs to
+            // tell them apart.
+            d90_aborted = YES;
+            d90_verdict = @"NOT_EVALUATED_STOPPED_BEFORE_START";
+        }
+
+        // ═══ CROSS-CHECKS, COMPUTED BEFORE THE VERDICT ═════════════════════════════
+        // Each of these reads back a container the sweep POPULATED and compares it with a
+        // counter incremented at the CALL SITE, or re-derives a result through a different
+        // path. None of them is a reconciliation of a number against itself: the earlier
+        // draft's "codes_in_maps + control == open_attempts" was built from two unconditional
+        // adjacent statements on one straight-line path and was structurally incapable of
+        // printing NO. A read-back is weaker than an independent measurement, and is
+        // described as one; what it can catch is a dropped, duplicated or overwritten entry,
+        // an aliased dictionary, and — for the deliverable — a decoder table that disagrees
+        // with the integer branch constants, which is precisely the mistake the brief's own
+        // decode table would have introduced.
+        int d90_rb_entries = 0;
+        int d90_rb_codes = 0;
+        int d90_rb_denials = 0;
+        int d90_rb_classes_with_opens = 0;
+        for (NSUInteger d90_ri = 0; d90_ri < [d90_report count]; d90_ri++) {
+            id d90_rentry = d90_report[d90_ri];
+            if (![d90_rentry isKindOfClass:[NSDictionary class]]) { continue; }
+            d90_rb_entries++;
+            id d90_ropens = ((NSDictionary *)d90_rentry)[@"step4_opens"];
+            if (![d90_ropens isKindOfClass:[NSDictionary class]]) { continue; }
+            NSDictionary *d90_rmap = (NSDictionary *)d90_ropens;
+            if ([d90_rmap count] > 0) { d90_rb_classes_with_opens++; }
+            for (id d90_rkey in d90_rmap) {
+                id d90_rval = d90_rmap[d90_rkey];
+                if (![d90_rval isKindOfClass:[NSString class]]) { continue; }
+                d90_rb_codes++;
+                NSString *d90_rs = (NSString *)d90_rval;
+                // Re-derived from the DECODER'S constant names, not from the raw integer the
+                // if-chain branched on. Note kIOReturnNotPermitted is not a substring of
+                // kIOReturnNotPrivileged or vice versa, so the two tests cannot alias.
+                if ([d90_rs rangeOfString:@"kIOReturnNotPermitted"].location != NSNotFound ||
+                    [d90_rs rangeOfString:@"kIOReturnNotPrivileged"].location != NSNotFound) {
+                    d90_rb_denials++;
+                }
+            }
+        }
+        BOOL d90_xc_entries = (d90_rb_entries == d90_classes_tried);
+        BOOL d90_xc_codes   = (d90_rb_codes == d90_sweep_attempts);
+        BOOL d90_xc_present = (d90_rb_classes_with_opens == d90_classes_present);
+        BOOL d90_xc_denials = (d90_rb_denials == (d90_kr_notpermitted + d90_kr_notprivileged));
+        BOOL d90_xc_bit     = ((d90_rb_denials > 0) == (d90_open_oracle_can_deny == 1));
+        BOOL d90_xc_deliverable = (d90_xc_denials && d90_xc_bit);
+
+        // ═══ VERDICT ═══════════════════════════════════════════════════════════════
+        // Decided ONCE, here, and recorded in d90_substantive. Nothing downstream re-derives
+        // "measured vs not evaluated" from the spelling of the verdict string.
+        // Precedence, and the reasoning behind it:
+        //  1. A DLSYM gate failure, or a stop before anything ran, means nothing was
+        //     measured. Neither can coexist with a denial: no open call was ever issued.
+        //  2. A FAILED DELIVERABLE CROSS-CHECK outranks certification. A denial that only
+        //     one of the two paths can see is not indelible evidence, it is a bookkeeping
+        //     bug, and the bit must not be reported as if it were corroborated.
+        //  3. A certifying DENIAL is INDELIBLE. One observation is enough and a later stop
+        //     cannot retract it, so certification outranks the abort check (the abort is
+        //     still reported, in the verdict name, in vecD_aborted and in the summary).
+        //  4. Otherwise a cut-short run is NOT EVALUATED.
+        //  5. A sweep in which EVERY open was rejected at the Mach layer measured nothing
+        //     about permission, even though the control passed on a different object.
+        //  6. Zero present classes: three distinct causes, three distinct verdicts, because
+        //     "all 14 are absent" is a measurement and "nothing was looked up" is not.
+        //  7. A failed positive control means an all-failure sweep is our bug, not a denial.
+        //  8. Only then do the two substantive negatives apply.
+        int d90_classes_unevaluated = d90_classes_lookup_fail + d90_classes_matching_null +
+                                      d90_classes_enum_aborted;
+        BOOL d90_all_resolved = (d90_classes_tried == d90_nclasses &&
+                                 d90_classes_unevaluated == 0 && !d90_aborted);
+        NSString *d90_prediction = @"NOT_EVALUATED";
+        if (d90_classes_present > 0) {
+            d90_prediction = @"HELD";
+        } else if (d90_all_resolved && d90_classes_absent == d90_nclasses) {
+            d90_prediction = @"FAILED_ALL_14_ABSENT";
+        }
+        BOOL d90_sweep_all_mach_rejected = (d90_sweep_attempts > 0 &&
+                                            d90_sweep_harness_shaped == d90_sweep_attempts);
+        if ([d90_verdict isEqualToString:@"DLSYM_FAIL"] ||
+            [d90_verdict isEqualToString:@"NOT_EVALUATED_STOPPED_BEFORE_START"]) {
+            d90_substantive = NO;
+        } else if (!d90_xc_deliverable) {
+            d90_verdict = @"NOT_EVALUATED_DELIVERABLE_CROSSCHECK_FAILED";
+            d90_substantive = NO;
+        } else if (d90_open_oracle_can_deny == 1) {
+            d90_verdict = d90_aborted ? @"ORACLE_CERTIFIED_CAN_DENY_RUN_TRUNCATED"
+                                      : @"ORACLE_CERTIFIED_CAN_DENY";
+            d90_substantive = YES;
+        } else if (d90_aborted) {
+            d90_verdict = @"NOT_EVALUATED_STOPPED";
+            d90_substantive = NO;
+        } else if (d90_sweep_all_mach_rejected) {
+            d90_verdict = @"NOT_EVALUATED_SWEEP_MACH_REJECTED";
+            d90_substantive = NO;
+        } else if (d90_classes_present == 0 && d90_classes_absent == 0) {
+            d90_verdict = @"NOT_EVALUATED_NO_CLASS_EVALUATED";
+            d90_substantive = NO;
+        } else if (d90_classes_present == 0 && d90_classes_unevaluated > 0) {
+            d90_verdict = @"NOT_EVALUATED_NO_CLASS_PRESENT_SOME_UNEVALUATED";
+            d90_substantive = NO;
+        } else if (d90_classes_present == 0) {
+            d90_verdict = @"NOT_EVALUATED_ALL_14_CLASSES_ABSENT";
+            d90_substantive = NO;
+        } else if (!d90_harness_validated) {
+            d90_verdict = @"NOT_EVALUATED_HARNESS_UNVALIDATED";
+            d90_substantive = NO;
+        } else if (d90_sweep_success > 0 && d90_sweep_fail == 0) {
+            // The name says what it counts: every IOServiceOpen the SWEEP issued returned
+            // KERN_SUCCESS. The control is not in these numbers, so no `> 1` compensation.
+            d90_verdict = @"UNCERTIFIED_EVERY_OPEN_SUCCEEDED";
+            d90_substantive = YES;
+        } else {
+            d90_verdict = @"UNCERTIFIED_NO_DENIAL_OBSERVED";
+            d90_substantive = YES;
+        }
+
+        // The class-identity result, three-valued. It must never print ALL_MATCHED off zero
+        // comparisons: that would be this vector's own mute-oracle failure.
+        NSString *d90_identity_result = @"NOT_EVALUATED_IOObjectGetClass_unresolved";
+        if (d90_identity_evaluated) {
+            if (d90_class_name_compared == 0) {
+                d90_identity_result = @"NOT_EVALUATED_no_service_class_name_was_read";
+            } else if (d90_class_name_mismatch == 0) {
+                d90_identity_result = @"ALL_MATCHED";
+            } else {
+                d90_identity_result = @"SUBCLASS_OR_OTHER_MATCHES_PRESENT";
+            }
+        }
+
+        // ---- Results. Keys prefixed vecD_ as required.
+        results[@"vecD_verdict"] = d90_verdict;
+        results[@"vecD_verdict_is_substantive"] = d90_substantive ? @YES : @NO;
+        results[@"vecD_open_oracle_can_deny"] = @(d90_open_oracle_can_deny);
+        // The brief names the export d90_open_oracle_can_deny; written under that name too,
+        // as an ALIAS of the line above. Derived, never a second source of truth.
+        results[@"d90_open_oracle_can_deny"] = @(d90_open_oracle_can_deny);
+        results[@"vecD_classes_total_in_list"] = @(d90_nclasses);
+        results[@"vecD_classes_tried"] = @(d90_classes_tried);
+        results[@"vecD_classes_present"] = @(d90_classes_present);
+        results[@"vecD_classes_absent"] = @(d90_classes_absent);
+        results[@"vecD_classes_lookup_fail"] = @(d90_classes_lookup_fail);
+        results[@"vecD_classes_matching_null"] = @(d90_classes_matching_null);
+        results[@"vecD_classes_enum_aborted"] = @(d90_classes_enum_aborted);
+        results[@"vecD_classes_enum_truncated_at_cap"] = @(d90_classes_enum_trunc);
+        results[@"vecD_classes_unevaluated"] = @(d90_classes_unevaluated);
+        results[@"vecD_classes_driver_answered"] = @(d90_classes_driver_answered);
+        results[@"vecD_classes_all_opens_mach_rejected"] = @(d90_classes_mach_rejected);
+        results[@"vecD_sweep_open_attempts"] = @(d90_sweep_attempts);
+        results[@"vecD_sweep_open_success"] = @(d90_sweep_success);
+        results[@"vecD_sweep_open_fail"] = @(d90_sweep_fail);
+        results[@"vecD_sweep_open_mach_rejected"] = @(d90_sweep_harness_shaped);
+        results[@"vecD_control_open_attempts"] = @(d90_control_attempts);
+        results[@"vecD_control_open_success"] = @(d90_control_success);
+        results[@"vecD_conn_closed_ok"] = @(d90_conn_closed_ok);
+        results[@"vecD_conn_close_fail"] = @(d90_conn_close_fail);
+        results[@"vecD_conn_released_fallback_ok"] = @(d90_conn_released_ok);
+        results[@"vecD_conn_released_fallback_fail"] = @(d90_conn_release_fail);
+        results[@"vecD_conn_zero_handle"] = @(d90_conn_zero_handle);
+        results[@"vecD_kr_notpermitted_E00002E2"] = @(d90_kr_notpermitted);
+        results[@"vecD_kr_notprivileged_E00002C1"] = @(d90_kr_notprivileged);
+        results[@"vecD_kr_denialshaped_other"] = @(d90_kr_denialshaped_other);
+        results[@"vecD_kr_notattached_E00002D9_NOT_a_denial"] = @(d90_kr_notattached);
+        results[@"vecD_kr_nomemory_E00002BD"] = @(d90_kr_nomemory);
+        results[@"vecD_kr_nodevice_E00002C0"] = @(d90_kr_nodevice);
+        results[@"vecD_kr_badargument_E00002C2"] = @(d90_kr_badargument);
+        results[@"vecD_kr_unsupported_E00002C7"] = @(d90_kr_unsupported);
+        results[@"vecD_kr_exclusive_E00002C5"] = @(d90_kr_exclusive);
+        results[@"vecD_kr_busy_E00002D5"] = @(d90_kr_busy);
+        results[@"vecD_kr_kern_invalid_arg_04"] = @(d90_kr_kern_invalid_arg);
+        results[@"vecD_kr_kern_invalid_name_0F"] = @(d90_kr_kern_invalid_name);
+        results[@"vecD_kr_kern_invalid_task_10"] = @(d90_kr_kern_invalid_task);
+        results[@"vecD_kr_mach_send_invalid_dest_10000003"] = @(d90_kr_mach_invalid_dest);
+        results[@"vecD_kr_kern_failure_05"] = @(d90_kr_kern_failure);
+        results[@"vecD_kr_other"] = @(d90_kr_other);
+        results[@"vecD_aborted"] = d90_aborted ? @YES : @NO;
+        results[@"vecD_harness_validated"] = d90_harness_validated ? @YES : @NO;
+        results[@"vecD_control_ran"] = d90_control_ran ? @YES : @NO;
+        results[@"vecD_control_note"] = d90_control_note;
+        results[@"vecD_control_kr"] = d90_control_kr;
+        results[@"vecD_symbol_source"] = d90_symsrc;
+        results[@"vecD_present_classes"] = d90_present_classes;
+        results[@"vecD_absent_classes"] = d90_absent_classes;
+        results[@"vecD_opened_classes"] = d90_opened_classes;
+        results[@"vecD_denial_classes"] = d90_denial_classes;
+        results[@"vecD_denial_detail"] = d90_denial_detail;
+        results[@"vecD_class_identity_result"] = d90_identity_result;
+        results[@"vecD_class_name_compared"] = @(d90_class_name_compared);
+        results[@"vecD_class_name_mismatch"] = @(d90_class_name_mismatch);
+        results[@"vecD_class_name_unreadable"] = @(d90_class_name_unreadable);
+        results[@"vecD_report"] = d90_report;
+        results[@"vecD_suppressed_routine_lines"] = @(d90_suppressed);
+        results[@"vecD_hunted_lines_dropped_from_UI_only"] = @(d90_hunt_ui_dropped);
+        results[@"vecD_prediction_atleast_one_present"] = d90_prediction;
+        results[@"vecD_xcheck_report_entries_vs_classes_tried"] = d90_xc_entries ? @"MATCH" : @"MISMATCH";
+        results[@"vecD_xcheck_codes_in_maps_vs_sweep_attempts"] = d90_xc_codes ? @"MATCH" : @"MISMATCH";
+        results[@"vecD_xcheck_classes_with_opens_vs_present"] = d90_xc_present ? @"MATCH" : @"MISMATCH";
+        results[@"vecD_xcheck_deliverable_rederived"] = d90_xc_deliverable ? @"MATCH" : @"MISMATCH";
+        results[@"vecD_scope_limit"] = @"one service object probed per class (the first the iterator returned), types 0..5; the step-0 IOSurfaceRoot control is counted in vecD_control_* and is excluded from every vecD_sweep_* counter";
+
+        // ---- Cross-check lines. Each is capable of printing NO.
+        d90_always([NSString stringWithFormat:@"JB90-D: XCHECK report entries read back(%d) vs classes_tried(%d) -> %@",
+                    d90_rb_entries, d90_classes_tried,
+                    d90_xc_entries ? @"MATCH" : @"MISMATCH -- a per-class entry was dropped or duplicated; treat vecD_report as unreliable"]);
+        d90_always([NSString stringWithFormat:@"JB90-D: XCHECK codes read back from maps(%d) vs sweep_open_attempts(%d) -> %@",
+                    d90_rb_codes, d90_sweep_attempts,
+                    d90_xc_codes ? @"MATCH" : @"MISMATCH -- a return code was lost or a map was aliased; treat the tallies as unreliable"]);
+        d90_always([NSString stringWithFormat:@"JB90-D: XCHECK classes with a type->code map(%d) vs classes_present(%d) -> %@",
+                    d90_rb_classes_with_opens, d90_classes_present,
+                    d90_xc_present ? @"MATCH" : @"MISMATCH -- a present class carries no probe record"]);
+        d90_always([NSString stringWithFormat:@"JB90-D: XCHECK DELIVERABLE re-derived from decoder names(%d denials) vs integer-branch counters(%d) and bit(%d) -> %@",
+                    d90_rb_denials, d90_kr_notpermitted + d90_kr_notprivileged, d90_open_oracle_can_deny,
+                    d90_xc_deliverable ? @"MATCH" : @"MISMATCH -- the two paths disagree; the deliverable bit is NOT trustworthy and the verdict says so"]);
+        d90_always([NSString stringWithFormat:@"JB90-D: XCHECK positive control (IOSurfaceRoot t0, counted apart from the sweep) -> %@ [%@ kr=%@]",
+                    d90_harness_validated ? @"PASS" : @"FAIL", d90_control_note, d90_control_kr]);
+        d90_always([NSString stringWithFormat:@"JB90-D: XCHECK prediction 'at least one of the %d is present' -> %@ (present=%d absent=%d unevaluated=%d)",
+                    d90_nclasses, d90_prediction, d90_classes_present, d90_classes_absent, d90_classes_unevaluated]);
+        d90_always([NSString stringWithFormat:@"JB90-D: XCHECK class identity requested-vs-IOObjectGetClass -> %@ (compared=%d mismatched=%d unreadable=%d)",
+                    d90_identity_result, d90_class_name_compared, d90_class_name_mismatch, d90_class_name_unreadable]);
+
+        // ---- Summary and verdict.
+        d90_always([NSString stringWithFormat:@"JB90-D: SUMMARY tried=%d of %d | present=%d absent=%d lookup_fail=%d matching_null=%d enum_aborted=%d enum_truncated=%d",
+                    d90_classes_tried, d90_nclasses, d90_classes_present, d90_classes_absent,
+                    d90_classes_lookup_fail, d90_classes_matching_null, d90_classes_enum_aborted,
+                    d90_classes_enum_trunc]);
+        d90_always([NSString stringWithFormat:@"JB90-D: SUMMARY sweep opens=%d success=%d fail=%d machrejected=%d | control opens=%d success=%d",
+                    d90_sweep_attempts, d90_sweep_success, d90_sweep_fail, d90_sweep_harness_shaped,
+                    d90_control_attempts, d90_control_success]);
+        d90_always([NSString stringWithFormat:@"JB90-D: SUMMARY certifying: NotPermitted=%d NotPrivileged=%d | denialshaped(NO_ACCESS/DENIED)=%d",
+                    d90_kr_notpermitted, d90_kr_notprivileged, d90_kr_denialshaped_other]);
+        d90_always([NSString stringWithFormat:@"JB90-D: SUMMARY other codes: notattached=%d nomemory=%d nodevice=%d badarg=%d unsupported=%d exclusive=%d busy=%d kernfail=%d other=%d",
+                    d90_kr_notattached, d90_kr_nomemory, d90_kr_nodevice, d90_kr_badargument,
+                    d90_kr_unsupported, d90_kr_exclusive, d90_kr_busy, d90_kr_kern_failure,
+                    d90_kr_other]);
+        d90_always([NSString stringWithFormat:@"JB90-D: SUMMARY mach-layer (OUR call): invarg=%d invname=%d invtask=%d senddest=%d",
+                    d90_kr_kern_invalid_arg, d90_kr_kern_invalid_name, d90_kr_kern_invalid_task,
+                    d90_kr_mach_invalid_dest]);
+        d90_always([NSString stringWithFormat:@"JB90-D: SUMMARY conn closed_ok=%d close_fail=%d released_fallback_ok=%d released_fallback_fail=%d zero_handle=%d",
+                    d90_conn_closed_ok, d90_conn_close_fail, d90_conn_released_ok,
+                    d90_conn_release_fail, d90_conn_zero_handle]);
+        d90_always([NSString stringWithFormat:@"JB90-D: PRESENT: %@", ([d90_present_classes count] > 0) ? [d90_present_classes componentsJoinedByString:@","] : @"(none)"]);
+        d90_always([NSString stringWithFormat:@"JB90-D: ABSENT:  %@", ([d90_absent_classes count] > 0) ? [d90_absent_classes componentsJoinedByString:@","] : @"(none)"]);
+        d90_always([NSString stringWithFormat:@"JB90-D: OPENED:  %@", ([d90_opened_classes count] > 0) ? [d90_opened_classes componentsJoinedByString:@","] : @"(none)"]);
+        d90_always([NSString stringWithFormat:@"JB90-D: DENIED:  %@", ([d90_denial_classes count] > 0) ? [d90_denial_classes componentsJoinedByString:@","] : @"(none)"]);
+        if (d90_hunt_ui_dropped > 0) {
+            d90_always([NSString stringWithFormat:@"JB90-D: %d per-service lines were dropped from the ON-SCREEN log only -- all of them are in JB90-followup.log and every service is in vecD_report",
+                        d90_hunt_ui_dropped]);
+        }
+        if (d90_aborted) {
+            d90_always(@"JB90-D: RUN WAS CUT SHORT -- the counters above are partial and are NOT measurements");
+        }
+        d90_always([NSString stringWithFormat:@"JB90-D: VERDICT %@ substantive=%@ can_deny=%d (suppressed %d routine lines)",
+                    d90_verdict, d90_substantive ? @"YES" : @"NO", d90_open_oracle_can_deny,
+                    d90_suppressed]);
+
+        // The one sentence this vector exists to produce, in all three directions. Dispatched
+        // on d90_substantive, which the verdict chain set, NOT on the spelling of the string.
+        if (d90_open_oracle_can_deny == 1 && d90_substantive) {
+            d90_always([NSString stringWithFormat:@"JB90-D: ORACLE CERTIFIED -- IOServiceOpen returned a genuine refusal (%d NotPermitted, %d NotPrivileged) in THIS process, so JB89-C's fourteen successes are now readable as permission rather than as silence. Detail: %@",
+                        d90_kr_notpermitted, d90_kr_notprivileged,
+                        ([d90_denial_detail count] > 0) ? [d90_denial_detail componentsJoinedByString:@" "] : @"(none recorded -- see the cross-check above)"]);
+        } else if (!d90_substantive) {
+            d90_always([NSString stringWithFormat:@"JB90-D: ORACLE NOT CERTIFIED AND NOT REFUTED -- this run did not evaluate the question (%@). JB89-C's 'zero denials' remains UNCERTIFIED; do not read it as evidence of permission, and do not read this block as evidence against it either.",
+                        d90_verdict]);
+        } else {
+            // Substantive negative. The claim is held to exactly what was measured: N present
+            // classes, the FIRST matched service object of each, six types, one device.
+            d90_always([NSString stringWithFormat:@"JB90-D: ORACLE UNCERTIFIED -- %d of %d privileged-looking classes were PRESENT, and for each one the FIRST matched service object was probed at types 0..5 (%d open calls); NOT ONE returned kIOReturnNotPermitted or kIOReturnNotPrivileged. JB89-C's 'zero denials' therefore CANNOT be read as evidence of permission: we still have never seen the IOKit MAC path say NO. This is a statement about %d service objects on ONE device, not about the class list or the device as a whole.",
+                        d90_classes_present, d90_nclasses, d90_sweep_attempts, d90_classes_present]);
+            if (d90_kr_denialshaped_other > 0) {
+                // Without this the sentence above would contradict a number printed four
+                // lines earlier in the same run.
+                d90_always([NSString stringWithFormat:@"JB90-D: QUALIFIER -- %d denial-SHAPED result(s) (KERN_NO_ACCESS / KERN_DENIED) WERE seen. The IOKit MAC path stayed silent, but the call did not: the sentence above is about kIOReturnNotPermitted / kIOReturnNotPrivileged only.",
+                            d90_kr_denialshaped_other]);
+            }
+            if (d90_classes_driver_answered > 0) {
+                d90_always([NSString stringWithFormat:@"JB90-D: INFERENCE (from the xnu call order, NOT measured here) -- %d of the %d present classes returned at least one code only a driver's newUserClient emits (success / Unsupported / ExclusiveAccess / Busy). xnu runs mac_iokit_check_open BEFORE newUserClient, so for those classes the MAC hook was REACHED and passed; the negative above is 'the oracle answered YES', not 'the oracle was never consulted'.",
+                            d90_classes_driver_answered, d90_classes_present]);
+            } else {
+                d90_always(@"JB90-D: CAVEAT -- NO present class returned a code that only newUserClient emits, so it cannot be shown from this run that the MAC hook was even reached. The negative above is correspondingly weaker.");
+            }
+            d90_always(@"JB90-D: Either the container profile does not gate iokit-open by class (matching JB89-A, where sandbox_check's answer for 'iokit-open' did not vary with the class name at any filter value), or the gate lives inside each driver's newUserClient rather than in the MAC layer -- which is what JB89-C's ten kIOReturnUnsupported results already suggested.");
+        }
+        // The brief predicted "several absent, at least one genuine NotPermitted". If instead
+        // every probe the SWEEP issued succeeded, that is the much stranger and more
+        // interesting outcome and it is called out as such rather than left to read as a
+        // routine negative. The figures here are sweep-only: the control's open on
+        // IOSurfaceRoot, a graphics class that is not on the list, is not in them.
+        if ([d90_verdict isEqualToString:@"UNCERTIFIED_EVERY_OPEN_SUCCEEDED"]) {
+            d90_always([NSString stringWithFormat:@"JB90-D: ANOMALY -- every one of the %d IOServiceOpen calls the SWEEP issued (the step-0 control excluded) returned KERN_SUCCESS, across %d privileged-looking classes. This is NOT the expected outcome and should not be filed as a routine negative; it needs an independent re-run, and a second service object per class, before it is believed (see vecD_scope_limit).",
+                        d90_sweep_attempts, d90_classes_present]);
+        }
+        if ([d90_verdict isEqualToString:@"NOT_EVALUATED_SWEEP_MACH_REJECTED"]) {
+            d90_always([NSString stringWithFormat:@"JB90-D: HARNESS FAILURE -- all %d sweep opens were rejected at the MACH layer (invalid argument / invalid name / invalid task / invalid destination). The step-0 control passed on a DIFFERENT service object, so it could not catch this. Nothing about permission was measured; this is our bug, not a denial and not an absence.",
+                        d90_sweep_attempts]);
+        }
+        isr_checkpoint(@"JB90-followup-checkpoint.json", results);
+        // ===================== END JB90 VECTOR D =====================
+        // ════════════════════════════════════════════════════════════════════════════════
+        // JB90-E : SELECTOR-EXISTENCE MAP BY ARITY MISMATCH   (merged post-audit revision)
+        //          Targets this run: IOSurfaceRoot type 0, AppleM2ScalerCSCDriver types 0..5.
+        //
+        // WHY THIS IS NOT ANOTHER SELECTOR SWEEP. Every prior sweep in this repo counted
+        // KERN_SUCCESS and filed everything else under "absent". That conflates two very
+        // different kernel states:
+        //     (a) there is no dispatch-table entry at this index          -> selector absent
+        //     (b) there IS an entry, but our argument shape does not fit  -> selector PRESENT
+        // IOUserClient::externalMethod() looks the index up in the IOExternalMethodDispatch
+        // table FIRST, and only then validates checkScalarInputCount / checkStructureInputSize /
+        // checkScalarOutputCount / checkStructureOutputSize against what the caller passed.
+        // An index past the end of the table cannot reach the arity check at all, so it comes
+        // back kIOReturnUnsupported (0xE00002C7), sometimes kIOReturnNoDevice (0xE00002C0) or
+        // kIOReturnBadMessageID (0xE00002C6) depending on how the client's getTargetAndMethod
+        // override reports a miss. An index INSIDE the table whose arity we deliberately got
+        // wrong fails the count check and comes back kIOReturnBadArgument (0xE00002C2) -- and,
+        // crucially, the method body is NEVER ENTERED. A deliberately wrong arity is therefore
+        // an existence oracle that costs one trap per selector and invokes nothing.
+        //
+        // We send the most-wrong arity available: ZERO scalar inputs, NULL struct input, and
+        // ZERO outputs requested. Requesting no outputs is deliberate -- this is a probing
+        // pass, nothing should be copied out of the kernel into our buffers at all.
+        //
+        // ─ EXPECTED OUTCOME, COMMITTED BEFORE THE MEASUREMENT ───────────────────────────
+        // Three substantive outcomes are expected and ALL are answers, not failures:
+        //   1. A SMALL CLEAN SELECTOR SET. IOSurfaceRoot's user client is a classic
+        //      dispatch-table client, so selectors 0..~35 answer kIOReturnBadArgument and
+        //      everything above answers kIOReturnUnsupported, giving a crisp table-size read.
+        //      AppleM2ScalerCSCDriver is expected to be much smaller, order 0..15.
+        //   2. A MUTE ORACLE. If the driver overrides externalMethod() (or
+        //      getTargetAndMethod/getAsyncTargetAndMethod) wholesale and marshals arguments by
+        //      hand, the generic pre-check never runs, every index funnels into one switch, and
+        //      in-range and out-of-range become INDISTINGUISHABLE. Reported as
+        //      E_SELECTOR_ORACLE_MUTE. A mute oracle is a RESULT, pre-committed here so nobody
+        //      later reads it as a bug in this vector.
+        //   3. ORACLE_LIVE_NO_SELECTORS: oracle live, no BadArgument anywhere. Strange, and
+        //      deliberately NOT merged with "mute".
+        // Everything else -- ambiguous calibration, nondeterminism, truncation, an invocation
+        // guard trip, a poisoned calibration slot, a slot never reached -- carries
+        // NOT_EVALUATED in its name and is never merged with a substantive verdict.
+        //
+        // ─ KNOWN FALSE NEGATIVE, stated up front ────────────────────────────────────────
+        // A selector whose TRUE arity really is (0 scalars in, 0 struct in, 0 out) matches our
+        // probe shape exactly, passes the count check, and its body IS invoked. It shows up as
+        // KERN_SUCCESS (or as the method's own error), not as BadArgument. The BadArgument list
+        // is therefore a LOWER BOUND on the set of existing selectors, never an exact set.
+        // KERN_SUCCESS selectors are reported separately as existence evidence obtained the
+        // expensive way. The summary never claims the BadArgument list is complete.
+        //
+        // ─ KNOWN CONFOUND ON "MUTE", stated up front (audit-1 e90-08) ───────────────────
+        // "selectors 0..3 answer exactly what out-of-range answers" has TWO explanations that
+        // calibration alone cannot separate:
+        //     (i)  the driver overrides externalMethod, so the pre-check never runs (MUTE), or
+        //     (ii) the oracle is live and this client's dispatch table simply has no entry at
+        //          0..3 (a table that starts higher, or a table of size 0).
+        // The calibration verdict therefore records mute_basis as DATA and the sweep is run
+        // anyway so the inference can be refuted -- see the falsifier below.
+        //
+        // ─ THE FALSIFIER, and why the obvious one was inverted (audit-2 E90-06) ─────────
+        // The original rule "mute AND badargs>0 => CONTRADICTED" is backwards for the mute
+        // sub-case where the OUT-OF-RANGE probe itself returns BadArgument: there BadArgument
+        // is the baseline, so BadArgument in the sweep is that diagnosis's PREDICTION, not its
+        // refutation, and a correct mute reading would have published itself as a contradiction
+        // at the highest priority of the run verdict. Mute is therefore defined as "every index
+        // answers the calibrated baseline", and the falsifier is any sweep reply that DIFFERS
+        // from that baseline (e90_offbaseline). That test can fail for BOTH mute sub-cases.
+        //
+        // ─ AMBIGUOUS CALIBRATION IS A THIRD STATE (audit-2 E90-07) ──────────────────────
+        // If the two certainly-out-of-range probes DISAGREE there is no baseline at all. The
+        // original code had no state for that: mute came out NO and the target was printed as
+        // "oracle LIVE", so an absent measurement became affirmative evidence that BadArgument
+        // is discriminative. AMBIGUOUS is now explicit, excluded from evaluated targets, and
+        // its sweep is exported as raw codes with badargument_is_interpretable = NO.
+        //
+        // ─ RISK ─────────────────────────────────────────────────────────────────────────
+        // KERNEL-PANIC-POSSIBLE, and HANG-POSSIBLE: a single IOConnectCallMethod that blocks in
+        // the kernel cannot be interrupted by a wall-clock budget evaluated between calls. The
+        // arity pre-check is supposed to stop every call before the method body, but a driver
+        // that overrides externalMethod gives no such guarantee, and a (0,0,0) call into a body
+        // that assumes an input buffer can fault in kernel space. Mitigations, all implemented:
+        //   * every call bracketed by an fsync'd PRE/POST cursor line, so a panic NAMES the
+        //     exact class:type:selector and the next run skips it;
+        //   * calibration is bracketed the same way and a dangling CALPRE poisons the WHOLE
+        //     (class,type) slot, because calibration is the first thing a future run re-executes
+        //     (audit-2 E90-03 / audit-1 e90-05);
+        //   * an INVOCATION GUARD: KERN_SUCCESS is direct evidence that the "body is never
+        //     entered" premise is FALSE for this client, so after e90_invoke_guard_max such
+        //     replies the target is abandoned rather than invoking ~250 more unknown kernel
+        //     bodies on a phone somebody depends on (audit-2 E90-02);
+        //   * selectors 0..3 are probed a second time ONLY when their calibration reply proves
+        //     the body was not entered (see the sweep).
+        // AGXAcceleratorG14P and AppleCLCD2 are deliberately NOT in this run (stage gate below).
+        //
+        // ─ SCOPE GATE ───────────────────────────────────────────────────────────────────
+        // AGXAcceleratorG14P overrides externalMethod and does not pre-check arity, so it would
+        // cost real risk for a predictable mute. AppleCLCD2 is the display controller of a phone
+        // somebody depends on; a wedge there is a reboot, not an error code. Both run ONLY if
+        // <Documents>/JB90-ENABLE-STAGE3 exists. It will not. This vector NEVER creates it.
+        //
+        // Every identifier below carries the e90_ prefix, loop counters included: this block is
+        // pasted into one shared function body alongside five sibling vectors.
+        // ════════════════════════════════════════════════════════════════════════════════
+
+        NSString *e90_verdict = @"NOT_RUN";
+        NSMutableArray *e90_target_results = [NSMutableArray array];
+        // e90_oracle_mute is the lookup the brief's downstream contract uses. Audit-2 E90-08
+        // showed the original left slots ABSENT, and a nil lookup reads as boolean false, i.e.
+        // "not mute", i.e. "the oracle was live here" -- an unmeasured slot silently becoming a
+        // substantive answer. Every slot now gets an entry. The auditor proposed the string
+        // "NOT_EVALUATED"; that is only half a fix, because -[NSString boolValue] on it is also
+        // NO, so a careless consumer lands back on "live". The numeric channel therefore uses
+        // @1 = mute, @0 = live, @(-1) = NOT_EVALUATED, whose boolValue is YES: a careless
+        // consumer errs toward "uninterpretable", which blocks existence claims instead of
+        // licensing them. The exact state is in e90_oracle_state, which is the field to read.
+        NSMutableDictionary *e90_oracle_mute = [NSMutableDictionary dictionary];
+        NSMutableDictionary *e90_oracle_state = [NSMutableDictionary dictionary];
+        NSMutableArray *e90_mute_keys = [NSMutableArray array];
+        NSMutableArray *e90_xcheck_failed_keys = [NSMutableArray array];
+        int e90_budget_exhausted = 0;
+        int e90_aborted_by_stop = 0;
+        int e90_calls_made = 0;        // sweep calls dispatched, incremented at the call site
+        int e90_reused_total = 0;      // sweep slots served from calibration, never re-called
+        int e90_cal_calls_made = 0;    // calibration calls dispatched (kept separate on purpose)
+        int e90_badarg_total = 0;      // from the INTEGER-compare branch
+        int e90_badarg_hist_total = 0; // from the DECODER-STRING histogram (different derivation)
+        int e90_success_total = 0;
+        int e90_skipped_poison = 0;
+        int e90_guard_trips = 0;
+        int e90_cursor_degraded = 0;
+        int e90_range_mismatches = 0;  // targets whose coverage arithmetic did not reconcile
+        int e90_hist_mismatches = 0;   // targets whose decoder/predicate cross-check failed
+        int e90_class_mismatches = 0;  // targets whose provider class was not the expected one
+        int e90_nondet_targets = 0;    // targets where a re-probe disagreed with calibration
+        int e90_orphans_persisted = 0;
+        BOOL e90_halt = NO;            // budget / isr_stopped(); no early return, no goto
+
+        // Wall-clock budget. mach_absolute_time is a tick counter; mach_timebase_info converts
+        // ticks to nanoseconds. numer/denom is usually 1/1 on arm64 but that is NOT guaranteed
+        // and a wrong assumption would silently disable the budget, so it is read and defended
+        // against a zero denominator. Audit-1 e90-15: the original did this arithmetic in
+        // long double with an L suffix, implying a precision defence that does not exist --
+        // on Apple arm64 long double IS double. Plain double, and the real bound stated:
+        // 2^53 ns is about 104 days, so the conversion cannot lose a 150-second budget.
+        const double e90_budget_ms = 150000.0;   // 150 s
+        mach_timebase_info_data_t e90_tb;
+        memset(&e90_tb, 0, sizeof(e90_tb));
+        if (mach_timebase_info(&e90_tb) != KERN_SUCCESS || e90_tb.denom == 0 || e90_tb.numer == 0) {
+            e90_tb.numer = 1; e90_tb.denom = 1;
+        }
+        const uint64_t e90_start_abs = mach_absolute_time();
+        const uint32_t e90_tb_numer = e90_tb.numer;
+        const uint32_t e90_tb_denom = e90_tb.denom;
+        double (^e90_elapsed_ms)(void) = ^double(void) {
+            uint64_t e90_now = mach_absolute_time();
+            uint64_t e90_delta = (e90_now > e90_start_abs) ? (e90_now - e90_start_abs) : 0ULL;
+            double e90_ns = (double)e90_delta * (double)e90_tb_numer / (double)e90_tb_denom;
+            return e90_ns / 1000000.0;
+        };
+
+        // Emitters. log() hops to the MAIN THREAD for a SwiftUI @State append plus a scrollTo,
+        // and isr_append_log is an open/write/fsync/close, so EVERY line that can repeat per
+        // selector is capped. Audit-1 e90-11 / audit-2 E90-01: the KERN_SUCCESS line used the
+        // UNCAPPED emitter inside the 0..255 sweep, and KERN_SUCCESS is exactly what a
+        // hand-rolled externalMethod can return for every index -- up to 256 main-thread hops
+        // and 256 fsyncs per target, 1792 for the run, on top of the two cursor fsyncs already
+        // paid per call. That is the watchdog/jetsam kill this vector's budget exists to avoid,
+        // and it would take the five sibling vectors with it. Both per-hit lines are now capped
+        // per target; the COMPLETE lists are printed once per target regardless, so nothing is
+        // lost but the repetition. Counters mutated inside these blocks are __block.
+        __block int e90_lines = 0;
+        __block int e90_suppressed = 0;
+        const int e90_line_cap = 40;
+        void (^e90_always)(NSString *) = ^(NSString *e90_l) {
+            if (e90_l == nil) { return; }
+            log(e90_l);
+            isr_append_log(@"JB90-E.log", e90_l);
+        };
+        void (^e90_emit)(NSString *) = ^(NSString *e90_l) {
+            if (e90_l == nil) { return; }
+            if (e90_lines < e90_line_cap) {
+                e90_lines++;
+                log(e90_l);
+                isr_append_log(@"JB90-E.log", e90_l);
+            } else {
+                e90_suppressed++;
+            }
+        };
+
+        // Return-code decoder. Values from xnu osfmk/mach/kern_return.h and
+        // iokit/IOKit/IOReturn.h, matching the table JB89-C verified by hand. The four codes
+        // this vector actually reasons about are called out because mislabelling any of them
+        // would invert the entire deliverable:
+        //     0xE00002C2 kIOReturnBadArgument  -> SELECTOR EXISTS, arity rejected
+        //     0xE00002C7 kIOReturnUnsupported  -> index past the dispatch table
+        //     0xE00002C0 kIOReturnNoDevice     -> index past the table (some clients)
+        //     0xE00002C6 kIOReturnBadMessageID -> index past the table (some clients)
+        // Audit-1 e90-13: the output-shaped codes (NoSpace 0x2DB, Overrun 0x2E8, Underrun
+        // 0x2E7, NotAligned 0x2D0) and the three KERN_ codes JB89-C carries (0x3, 0x6, 0x14)
+        // were missing, so a systematic and interpretable effect -- "these selectors exist and
+        // want to return data" -- would have hidden behind the opaque iokit_err() fallback and
+        // failed to group in the histogram under a readable name. They are named here.
+        // No C array is captured by a block: the table is a switch.
+        NSString *(^e90_decode)(unsigned int) = ^NSString *(unsigned int e90_kr) {
+            switch (e90_kr) {
+                case 0x00000000u: return @"KERN_SUCCESS";
+                case 0x00000001u: return @"KERN_INVALID_ADDRESS";
+                case 0x00000002u: return @"KERN_PROTECTION_FAILURE";
+                case 0x00000003u: return @"KERN_NO_SPACE";
+                case 0x00000004u: return @"KERN_INVALID_ARGUMENT";
+                case 0x00000005u: return @"KERN_FAILURE";
+                case 0x00000006u: return @"KERN_RESOURCE_SHORTAGE";
+                case 0x00000008u: return @"KERN_NO_ACCESS";
+                case 0x0000000Fu: return @"KERN_INVALID_NAME";
+                case 0x00000010u: return @"KERN_INVALID_TASK";
+                case 0x00000011u: return @"KERN_INVALID_RIGHT";
+                case 0x00000012u: return @"KERN_INVALID_VALUE";
+                case 0x00000014u: return @"KERN_INVALID_CAPABILITY";
+                case 0x0000002Eu: return @"KERN_NOT_SUPPORTED";
+                case 0x00000031u: return @"KERN_OPERATION_TIMED_OUT";
+                case 0x00000035u: return @"KERN_DENIED";
+                case 0xE0000001u: return @"kIOReturnInvalid";
+                case 0xE00002BCu: return @"kIOReturnError";
+                case 0xE00002BDu: return @"kIOReturnNoMemory";
+                case 0xE00002BEu: return @"kIOReturnNoResources";
+                case 0xE00002BFu: return @"kIOReturnIPCError";
+                case 0xE00002C0u: return @"kIOReturnNoDevice";
+                case 0xE00002C1u: return @"kIOReturnNotPrivileged";
+                case 0xE00002C2u: return @"kIOReturnBadArgument";
+                case 0xE00002C3u: return @"kIOReturnLockedRead";
+                case 0xE00002C4u: return @"kIOReturnLockedWrite";
+                case 0xE00002C5u: return @"kIOReturnExclusiveAccess";
+                case 0xE00002C6u: return @"kIOReturnBadMessageID";
+                case 0xE00002C7u: return @"kIOReturnUnsupported";
+                case 0xE00002C8u: return @"kIOReturnVMError";
+                case 0xE00002C9u: return @"kIOReturnInternalError";
+                case 0xE00002CAu: return @"kIOReturnIOError";
+                case 0xE00002CCu: return @"kIOReturnCannotLock";
+                case 0xE00002CDu: return @"kIOReturnNotOpen";
+                case 0xE00002CEu: return @"kIOReturnNotReadable";
+                case 0xE00002CFu: return @"kIOReturnNotWritable";
+                case 0xE00002D0u: return @"kIOReturnNotAligned";
+                case 0xE00002D5u: return @"kIOReturnBusy";
+                case 0xE00002D6u: return @"kIOReturnTimeout";
+                case 0xE00002D8u: return @"kIOReturnNotReady";
+                case 0xE00002D9u: return @"kIOReturnNotAttached";
+                case 0xE00002DBu: return @"kIOReturnNoSpace";
+                case 0xE00002E1u: return @"kIOReturnMessageTooLarge";
+                case 0xE00002E2u: return @"kIOReturnNotPermitted";
+                case 0xE00002E6u: return @"kIOReturnUnsupportedMode";
+                case 0xE00002E7u: return @"kIOReturnUnderrun";
+                case 0xE00002E8u: return @"kIOReturnOverrun";
+                case 0xE00002EBu: return @"kIOReturnAborted";
+                case 0xE00002F0u: return @"kIOReturnNotFound";
+                default: break;
+            }
+            if (((e90_kr >> 26) & 0x3Fu) == 0x38u) {
+                return [NSString stringWithFormat:@"iokit_err(sub=0x%x,code=0x%x)",
+                        (unsigned int)((e90_kr >> 14) & 0xFFFu), (unsigned int)(e90_kr & 0x3FFFu)];
+            }
+            return @"UNKNOWN";
+        };
+
+        const unsigned int e90_badarg_code = 0xE00002C2u;
+        const unsigned int e90_unsup_code  = 0xE00002C7u;
+        const unsigned int e90_nodev_code  = 0xE00002C0u;
+        const unsigned int e90_badmsg_code = 0xE00002C6u;
+        // Built once FROM THE DECODER so the per-target cross-check below compares the decoder's
+        // own labelling against the raw-integer predicate. If the two ever disagree the check
+        // FAILS, which is the point: this vector's whole deliverable rests on the claim that
+        // 0xE00002C2 is kIOReturnBadArgument.
+        NSString *e90_badarg_hkey = [NSString stringWithFormat:@"0x%08X %@", e90_badarg_code, e90_decode(e90_badarg_code)];
+
+        // Joining NSNumbers with componentsJoinedByString: leans on -description of every
+        // element. It happens to work, but the selector lists are the deliverable of this
+        // vector and must not depend on an implementation detail of NSArray, so they are built
+        // explicitly.
+        NSString *(^e90_join_nums)(NSArray *) = ^NSString *(NSArray *e90_a) {
+            if (e90_a == nil || [e90_a count] == 0) { return @"(none)"; }
+            NSMutableString *e90_ms = [NSMutableString string];
+            for (NSUInteger e90_j = 0; e90_j < [e90_a count]; e90_j++) {
+                if (e90_j > 0) { [e90_ms appendString:@","]; }
+                [e90_ms appendFormat:@"%d", [(NSNumber *)e90_a[e90_j] intValue]];
+            }
+            return e90_ms;
+        };
+
+        e90_always(@"JB90-E: === selector-existence map by ARITY MISMATCH ===");
+        e90_always(@"JB90-E: RISK=kernel-panic-possible AND hang-possible. A (0 scalar,0 struct,0 out) call into a driver that overrides externalMethod can reach a body that assumes inputs, or block uninterruptibly.");
+        e90_always(@"JB90-E: mitigation = fsync'd PRE/POST cursor per call, slot-level calibration poisoning, a persisted orphan file, and an INVOCATION GUARD that abandons a target once KERN_SUCCESS proves method bodies really are running.");
+        e90_always(@"JB90-E: oracle = BadArgument(0xE00002C2) means EXISTS+wrong arity; Unsupported(0xE00002C7)/NoDevice(0xE00002C0)/BadMessageID(0xE00002C6) mean index past the dispatch table.");
+        e90_always(@"JB90-E: PRE-COMMITTED outcomes: small clean selector set | ORACLE MUTE | live-but-empty. Truncation, ambiguity, nondeterminism, guard trips and poisoned slots all report NOT_EVALUATED, never 'none found'.");
+
+        // ── IOKit symbol resolution ─────────────────────────────────────────────────────
+        // This file never includes IOKitLib.h, so the entry points are resolved by hand and
+        // the typedefs follow IOKitLib.h EXACTLY. None of these is variadic, so fixed-arity
+        // typedefs are correct for all of them (contrast sandbox_check, which IS variadic and
+        // whose fixed-arity typedef broke three earlier probes: on Apple arm64 named arguments
+        // go in registers but variadic ones go on the stack).
+        //   CFMutableDictionaryRef IOServiceMatching(const char *name);   CF_RETURNS_RETAINED
+        //   kern_return_t IOServiceGetMatchingServices(mach_port_t, CFDictionaryRef, io_iterator_t *);
+        //   io_object_t   IOIteratorNext(io_iterator_t);
+        //   kern_return_t IOServiceOpen(io_service_t, task_port_t, uint32_t, io_connect_t *);
+        //   kern_return_t IOServiceClose(io_connect_t);
+        //   kern_return_t IOObjectRelease(io_object_t);
+        //   kern_return_t IOObjectGetClass(io_object_t, io_name_t);       io_name_t = char[128]
+        //   kern_return_t IOConnectCallMethod(mach_port_t connection, uint32_t selector,
+        //                                     const uint64_t *input,  uint32_t  inputCnt,
+        //                                     const void *inputStruct, size_t   inputStructCnt,
+        //                                     uint64_t   *output,      uint32_t *outputCnt,
+        //                                     void       *outputStruct, size_t  *outputStructCnt);
+        // NOTE the output arity split that has bitten this repo repeatedly: the SCALAR count is
+        // uint32_t* and the STRUCT count is size_t*. They are not interchangeable, and both are
+        // IN/OUT, so both are reset before EVERY call below. A literal has no address, so both
+        // live in named lvalues.
+        typedef CFMutableDictionaryRef (*e90_match_fn)(const char *);
+        typedef kern_return_t (*e90_getsvcs_fn)(unsigned int, CFDictionaryRef, unsigned int *);
+        typedef unsigned int  (*e90_iternext_fn)(unsigned int);
+        typedef kern_return_t (*e90_open_fn)(unsigned int, unsigned int, uint32_t, unsigned int *);
+        typedef kern_return_t (*e90_close_fn)(unsigned int);
+        typedef kern_return_t (*e90_release_fn)(unsigned int);
+        typedef kern_return_t (*e90_objclass_fn)(unsigned int, char *);
+        typedef kern_return_t (*e90_call_fn)(unsigned int, uint32_t,
+                                             const uint64_t *, uint32_t,
+                                             const void *, size_t,
+                                             uint64_t *, uint32_t *,
+                                             void *, size_t *);
+
+        // RTLD_LOCAL handle, never dlclose'd: IOKit is already resident (UIKit links it), so
+        // closing frees nothing and other vectors hold pointers from RTLD_DEFAULT that must
+        // stay valid. Resolution does not depend on the dlopen succeeding -- IOKit being
+        // resident is exactly why RTLD_DEFAULT works -- so a NULL handle must not zero the
+        // vector.
+        void *e90_iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+        void *e90_h = (e90_iokit != NULL) ? e90_iokit : RTLD_DEFAULT;
+        NSString *e90_symsrc = (e90_iokit != NULL) ? @"dlopen-handle" : @"RTLD_DEFAULT-fallback";
+        e90_match_fn    e90_f_match    = (e90_match_fn)dlsym(e90_h, "IOServiceMatching");
+        e90_getsvcs_fn  e90_f_getsvcs  = (e90_getsvcs_fn)dlsym(e90_h, "IOServiceGetMatchingServices");
+        e90_iternext_fn e90_f_next     = (e90_iternext_fn)dlsym(e90_h, "IOIteratorNext");
+        e90_open_fn     e90_f_open     = (e90_open_fn)dlsym(e90_h, "IOServiceOpen");
+        e90_close_fn    e90_f_close    = (e90_close_fn)dlsym(e90_h, "IOServiceClose");
+        e90_release_fn  e90_f_release  = (e90_release_fn)dlsym(e90_h, "IOObjectRelease");
+        e90_objclass_fn e90_f_objclass = (e90_objclass_fn)dlsym(e90_h, "IOObjectGetClass");
+        e90_call_fn     e90_f_call     = (e90_call_fn)dlsym(e90_h, "IOConnectCallMethod");
+
+        // Audit-2 E90-05a: IOServiceClose is part of the READINESS GATE, not an optional extra.
+        // The original guarded every close with "if (e90_f_close != NULL)", so a missing symbol
+        // would silently open up to seven user clients and close none, leaking an io_connect_t
+        // mach port each for the rest of the process. We would rather not probe at all than
+        // probe without being able to close. IOObjectGetClass stays optional: it is used for
+        // the provider-class cross-check and its absence is reported, not fatal.
+        BOOL e90_ready = (e90_f_match != NULL && e90_f_getsvcs != NULL && e90_f_next != NULL &&
+                          e90_f_open != NULL && e90_f_close != NULL && e90_f_release != NULL &&
+                          e90_f_call != NULL);
+        e90_always([NSString stringWithFormat:@"JB90-E: symsrc=%@ match=%p getsvcs=%p next=%p open=%p call=%p release=%p close=%p objclass=%p",
+                    e90_symsrc, (void *)e90_f_match, (void *)e90_f_getsvcs, (void *)e90_f_next,
+                    (void *)e90_f_open, (void *)e90_f_call, (void *)e90_f_release,
+                    (void *)e90_f_close, (void *)e90_f_objclass]);
+        if (!e90_ready) {
+            e90_verdict = @"DLSYM_FAIL";
+            e90_always(@"JB90-E: FATAL dlsym gate failed (IOServiceClose is part of the gate) -- no measurement attempted, nothing is concluded about any selector.");
+        }
+
+        // ── STAGE 3 GATE ────────────────────────────────────────────────────────────────
+        // Presence-only READ of <Documents>/JB90-ENABLE-STAGE3. This vector only reads it. It
+        // does not create it, and must not: the file is the researcher's explicit, out-of-band
+        // consent to touch the GPU and the display controller.
+        NSString *e90_stage3_path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/JB90-ENABLE-STAGE3"];
+        BOOL e90_stage3_open = [[NSFileManager defaultManager] fileExistsAtPath:e90_stage3_path];
+        e90_always([NSString stringWithFormat:@"JB90-E: stage3 gate %@ (%@) -- AGXAcceleratorG14P and AppleCLCD2 %@",
+                    e90_stage3_open ? @"OPEN" : @"CLOSED", e90_stage3_path,
+                    e90_stage3_open ? @"WILL be probed" : @"are NOT probed this run"]);
+
+        // ── POISON + PERSISTED ORPHAN LISTS ─────────────────────────────────────────────
+        // Two files are read with one grammar:
+        //     target=<MatchClass> type=<n> sel=<n>             -> skip that selector
+        //     CALORPHAN target=<MatchClass> type=<n> sel=<n>   -> skip the WHOLE (class,type)
+        // '#' and blank lines are ignored.
+        //   <Documents>/JB90-POISON.txt   is curated by the researcher and only ever READ.
+        //   <Documents>/JB90-E-orphans.txt is this vector's own distilled memory, appended to
+        //                                  (audit-2 E90-04: the cursor cannot be the only
+        //                                  memory, because it must be allowed to grow bounded).
+        //
+        // Audit-1 e90-04: entries are PARSED into their three fields and the skip key is
+        // REBUILT in exactly the canonical form the sweep looks up. The original validated
+        // loosely (hasPrefix + two rangeOfString probes) but matched by whole-string equality,
+        // so "target=X  type=0 sel=5" with a double space, a trailing comment, a different
+        // field order or a leading zero (sel=05) was ACCEPTED, counted as protecting, and then
+        // never matched -- a selector that had already killed the device would have been
+        // re-run while the log reported it skipped. Anything that does not yield all three
+        // fields is counted malformed AND NAMED, because a silently dropped entry is the worst
+        // failure mode this file has.
+        NSMutableSet *e90_poison = [NSMutableSet set];
+        NSMutableSet *e90_cal_poison_slots = [NSMutableSet set];
+        NSMutableSet *e90_known_persisted = [NSMutableSet set];
+        NSMutableArray *e90_poison_bad_lines = [NSMutableArray array];
+        int e90_poison_malformed = 0;
+        int e90_poison_files_present = 0;
+        NSString *e90_orphan_name = @"JB90-E-orphans.txt";
+        NSString *e90_orphan_path = [NSHomeDirectory() stringByAppendingPathComponent:
+                                     [NSString stringWithFormat:@"Documents/%@", e90_orphan_name]];
+        NSArray *e90_poison_files = @[[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/JB90-POISON.txt"],
+                                      e90_orphan_path];
+        for (NSUInteger e90_fi = 0; e90_fi < [e90_poison_files count]; e90_fi++) {
+            NSString *e90_pfile = (NSString *)e90_poison_files[e90_fi];
+            NSString *e90_poison_txt = [NSString stringWithContentsOfFile:e90_pfile encoding:NSUTF8StringEncoding error:NULL];
+            if (e90_poison_txt == nil) { continue; }
+            e90_poison_files_present++;
+            NSArray *e90_plines = [e90_poison_txt componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+            for (NSUInteger e90_pi = 0; e90_pi < [e90_plines count]; e90_pi++) {
+                NSString *e90_pl = [(NSString *)e90_plines[e90_pi] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                if ([e90_pl length] == 0 || [e90_pl hasPrefix:@"#"]) { continue; }
+                BOOL e90_is_cal = [e90_pl hasPrefix:@"CALORPHAN "];
+                NSArray *e90_pf = [e90_pl componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                NSString *e90_p_t = nil, *e90_p_y = nil, *e90_p_s = nil;
+                for (NSUInteger e90_pk = 0; e90_pk < [e90_pf count]; e90_pk++) {
+                    NSString *e90_tok = (NSString *)e90_pf[e90_pk];
+                    if ([e90_tok length] == 0) { continue; }
+                    if ([e90_tok hasPrefix:@"target="] && [e90_tok length] > 7) { e90_p_t = [e90_tok substringFromIndex:7]; }
+                    else if ([e90_tok hasPrefix:@"type="] && [e90_tok length] > 5) { e90_p_y = [e90_tok substringFromIndex:5]; }
+                    else if ([e90_tok hasPrefix:@"sel="] && [e90_tok length] > 4) { e90_p_s = [e90_tok substringFromIndex:4]; }
+                }
+                if (e90_p_t != nil && e90_p_y != nil && e90_p_s != nil) {
+                    if (e90_fi == 1) { [e90_known_persisted addObject:e90_pl]; }
+                    if (e90_is_cal) {
+                        // A calibration probe died here, so the ENTIRE (class,type) is unsafe:
+                        // calibration is the first thing any future run executes on that slot.
+                        [e90_cal_poison_slots addObject:[NSString stringWithFormat:@"target=%@ type=%u",
+                                                         e90_p_t, (unsigned)[e90_p_y intValue]]];
+                    } else {
+                        [e90_poison addObject:[NSString stringWithFormat:@"target=%@ type=%u sel=%u",
+                                               e90_p_t, (unsigned)[e90_p_y intValue], (unsigned)[e90_p_s intValue]]];
+                    }
+                } else {
+                    e90_poison_malformed++;
+                    if ([e90_poison_bad_lines count] < 8) { [e90_poison_bad_lines addObject:e90_pl]; }
+                }
+            }
+        }
+        e90_always([NSString stringWithFormat:@"JB90-E: poison files present=%d of 2; selector entries=%lu cal-poisoned slots=%lu malformed=%d",
+                    e90_poison_files_present, (unsigned long)[e90_poison count],
+                    (unsigned long)[e90_cal_poison_slots count], e90_poison_malformed]);
+        if (e90_poison_malformed > 0) {
+            e90_always([NSString stringWithFormat:@"JB90-E: MALFORMED poison lines (these protect NOTHING): %@",
+                        [e90_poison_bad_lines componentsJoinedByString:@" | "]]);
+        }
+
+        // ── CURSOR REPLAY ───────────────────────────────────────────────────────────────
+        // The cursor is an fsync'd PRE/POST journal walked IN ORDER, not as a set difference:
+        // a selector probed successfully in run 1 and fatal in run 2 appears in both sets and a
+        // difference would miss it. One pending PRE at a time; any PRE still pending when the
+        // next PRE arrives, or at EOF, is an orphan -- the process died between the call and
+        // its result. Orphans are poison.
+        //
+        // Audit-1 e90-05 / audit-2 E90-03: CALPRE/CALPOST are now walked on their OWN pending
+        // slot. The original ignored them on the stated grounds that a fatal calibration probe
+        // should be "reconsidered by hand" -- but nothing implemented any such reconsideration,
+        // so the actual behaviour was to re-issue the identical fatal call on the next run, and
+        // the run after that, forever: one panic became a panic loop. The two auditors differ
+        // on granularity (skip the calibration SELECTOR vs skip the whole SLOT); the slot-level
+        // version is taken, because calibration runs before anything else on a slot and a
+        // partially calibrated slot cannot be interpreted anyway.
+        //
+        // Audit-2 E90-04: the file is SIZE-CHECKED before being read. It grows ~2 fsync'd lines
+        // per call, about 3.6k lines a run, is never rotated, and was slurped whole and split
+        // into an NSArray of NSStrings before the first budget check -- an unbounded transient
+        // allocation in a jetsam-sensitive process, i.e. the survivability mechanism was itself
+        // a way to lose the run. Over the cap it is not parsed, the distilled orphan file above
+        // carries the knowledge, and the oversized cursor is retired.
+        NSMutableSet *e90_orphans = [NSMutableSet set];
+        NSMutableSet *e90_cal_orphans = [NSMutableSet set];
+        NSString *e90_cursor_name = @"JB90-E-cursor.log";
+        NSString *e90_cursor_path = [NSHomeDirectory() stringByAppendingPathComponent:
+                                     [NSString stringWithFormat:@"Documents/%@", e90_cursor_name]];
+        const unsigned long long e90_cursor_max_bytes = 4ULL * 1024ULL * 1024ULL;
+        unsigned long long e90_cursor_bytes = 0ULL;
+        NSDictionary *e90_cattrs = [[NSFileManager defaultManager] attributesOfItemAtPath:e90_cursor_path error:NULL];
+        BOOL e90_cursor_exists = (e90_cattrs != nil);
+        if (e90_cattrs != nil) { e90_cursor_bytes = (unsigned long long)[e90_cattrs fileSize]; }
+        int e90_cursor_pre = 0, e90_cursor_post = 0, e90_cursor_calpre = 0, e90_cursor_calpost = 0;
+        if (e90_cursor_exists && e90_cursor_bytes > e90_cursor_max_bytes) {
+            e90_cursor_degraded = 1;
+            e90_always([NSString stringWithFormat:@"JB90-E: cursor is %llu bytes (> %llu) and was NOT parsed; the skip list comes from the distilled orphan file alone. DEGRADED.",
+                        e90_cursor_bytes, e90_cursor_max_bytes]);
+        } else if (e90_cursor_exists) {
+            NSString *e90_cursor_txt = [NSString stringWithContentsOfFile:e90_cursor_path encoding:NSUTF8StringEncoding error:NULL];
+            if (e90_cursor_txt == nil) {
+                e90_cursor_degraded = 1;
+                e90_always(@"JB90-E: cursor exists but did not decode as UTF-8; the skip list comes from the distilled orphan file alone. DEGRADED.");
+            } else {
+                NSArray *e90_clines = [e90_cursor_txt componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+                NSString *e90_pending = nil;
+                NSString *e90_cal_pending = nil;
+                for (NSUInteger e90_li = 0; e90_li < [e90_clines count]; e90_li++) {
+                    NSString *e90_cl = [(NSString *)e90_clines[e90_li] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                    if ([e90_cl length] == 0) { continue; }
+                    // "PRE target=X type=Y sel=Z" / "POST ... kr=0x........"
+                    // "CALPRE ..." / "CALPOST ... kr=0x........" / "REUSE ... kr=0x........"
+                    NSArray *e90_cc = [e90_cl componentsSeparatedByString:@" "];
+                    if ([e90_cc count] < 4) { continue; }
+                    NSString *e90_tag = (NSString *)e90_cc[0];
+                    NSString *e90_ckey = [NSString stringWithFormat:@"%@ %@ %@",
+                                          (NSString *)e90_cc[1], (NSString *)e90_cc[2], (NSString *)e90_cc[3]];
+                    if ([e90_tag isEqualToString:@"PRE"]) {
+                        e90_cursor_pre++;
+                        if (e90_pending != nil) { [e90_orphans addObject:e90_pending]; }
+                        e90_pending = e90_ckey;
+                    } else if ([e90_tag isEqualToString:@"POST"]) {
+                        e90_cursor_post++;
+                        if (e90_pending != nil && [e90_pending isEqualToString:e90_ckey]) { e90_pending = nil; }
+                    } else if ([e90_tag isEqualToString:@"CALPRE"]) {
+                        e90_cursor_calpre++;
+                        if (e90_cal_pending != nil) { [e90_cal_orphans addObject:e90_cal_pending]; }
+                        e90_cal_pending = e90_ckey;
+                    } else if ([e90_tag isEqualToString:@"CALPOST"]) {
+                        e90_cursor_calpost++;
+                        if (e90_cal_pending != nil && [e90_cal_pending isEqualToString:e90_ckey]) { e90_cal_pending = nil; }
+                    }
+                    // REUSE lines record a selector SERVED from calibration. No call was made,
+                    // so they can never be orphan candidates and are not replayed.
+                }
+                if (e90_pending != nil) { [e90_orphans addObject:e90_pending]; }
+                if (e90_cal_pending != nil) { [e90_cal_orphans addObject:e90_cal_pending]; }
+            }
+        }
+        e90_always([NSString stringWithFormat:@"JB90-E: cursor %@ bytes=%llu PRE=%d POST=%d CALPRE=%d CALPOST=%d sweep_orphans=%lu cal_orphans=%lu degraded=%d",
+                    e90_cursor_exists ? @"present" : @"absent", e90_cursor_bytes,
+                    e90_cursor_pre, e90_cursor_post, e90_cursor_calpre, e90_cursor_calpost,
+                    (unsigned long)[e90_orphans count], (unsigned long)[e90_cal_orphans count],
+                    e90_cursor_degraded]);
+        if ([e90_orphans count] > 0) {
+            e90_always([NSString stringWithFormat:@"JB90-E: ORPHANED sweep calls (previous run died inside these; treated as poison): %@",
+                        [[e90_orphans allObjects] componentsJoinedByString:@" | "]]);
+        }
+        if ([e90_cal_orphans count] > 0) {
+            e90_always([NSString stringWithFormat:@"JB90-E: ORPHANED CALIBRATION calls -- each poisons its ENTIRE (class,type) slot, which will be reported NOT_EVALUATED rather than probed blind: %@",
+                        [[e90_cal_orphans allObjects] componentsJoinedByString:@" | "]]);
+        }
+
+        // Distil what was just learned into the compact orphan file BEFORE anything else can
+        // kill us, then retire an oversized cursor. Only lines not already held are appended,
+        // so the file stops growing once the knowledge is stable.
+        for (NSString *e90_o in [e90_orphans allObjects]) {
+            if (![e90_known_persisted containsObject:e90_o]) { isr_append_log(e90_orphan_name, e90_o); e90_orphans_persisted++; }
+            [e90_poison addObject:e90_o];
+        }
+        for (NSString *e90_co in [e90_cal_orphans allObjects]) {
+            NSString *e90_cline = [NSString stringWithFormat:@"CALORPHAN %@", e90_co];
+            if (![e90_known_persisted containsObject:e90_cline]) { isr_append_log(e90_orphan_name, e90_cline); e90_orphans_persisted++; }
+            NSRange e90_csr = [e90_co rangeOfString:@" sel="];
+            if (e90_csr.location != NSNotFound) { [e90_cal_poison_slots addObject:[e90_co substringToIndex:e90_csr.location]]; }
+        }
+        int e90_cursor_retired = 0;
+        if (e90_cursor_exists && e90_cursor_bytes > e90_cursor_max_bytes) {
+            if ([[NSFileManager defaultManager] removeItemAtPath:e90_cursor_path error:NULL]) { e90_cursor_retired = 1; }
+        }
+        NSMutableSet *e90_skip = e90_poison;   // selector-level skip set: poison + sweep orphans
+        e90_always([NSString stringWithFormat:@"JB90-E: skip set = %lu selector(s); cal-poisoned slots = %lu; newly persisted orphan lines = %d; cursor retired = %d",
+                    (unsigned long)[e90_skip count], (unsigned long)[e90_cal_poison_slots count],
+                    e90_orphans_persisted, e90_cursor_retired]);
+        // The replay can be the expensive part on a device that has run this many times. If it
+        // ate the budget, say so rather than walking into the sweep with no time left.
+        if (e90_elapsed_ms() >= e90_budget_ms) {
+            e90_budget_exhausted = 1; e90_halt = YES;
+            e90_always(@"JB90-E: the cursor replay alone exhausted the wall-clock budget; no target was probed.");
+        }
+
+        // ── TARGET TABLE ────────────────────────────────────────────────────────────────
+        // Audit-1 e90-02: the original "expect" column conflated two different classes. The
+        // value read back by IOObjectGetClass is the class of the matched PROVIDER, while
+        // IOSurfaceRootUserClient is what the provider instantiates in newUserClient and is
+        // never visible from userspace -- so the old line printed
+        // "registry class=IOSurfaceRoot (expected IOSurfaceRootUserClient)" on every successful
+        // run, a permanent apparent mismatch, while the IOGPU and IOMobileFramebuffer rows put
+        // a PROVIDER class in the same column. One column, two incompatible meanings, and
+        // nothing ever compared them: a match that silently landed on a different provider
+        // would have been opened, swept and filed under the wrong driver with no field able to
+        // say NO. The column is split, and the provider comparison is a check that can FAIL.
+        // JB89-C established the matching classes: AGXAcceleratorG14P is reached by matching
+        // IOGPU, AppleCLCD2 by matching IOMobileFramebuffer. Those two rows exist here only so
+        // the stage gate is a real implemented gate rather than a comment; with the gate closed
+        // they are recorded SKIPPED_STAGE_GATE and are not matched, not opened, not probed.
+        NSArray *e90_targets = @[
+            @{@"match": @"IOSurfaceRoot",          @"provider": @"IOSurfaceRoot",          @"userclient": @"IOSurfaceRootUserClient", @"types": @[@0],                     @"stage3": @NO},
+            @{@"match": @"AppleM2ScalerCSCDriver", @"provider": @"AppleM2ScalerCSCDriver", @"userclient": @"AppleM2ScalerCSCDriverUserClient", @"types": @[@0, @1, @2, @3, @4, @5], @"stage3": @NO},
+            @{@"match": @"IOGPU",                  @"provider": @"AGXAcceleratorG14P",     @"userclient": @"AGXDeviceUserClient",     @"types": @[@1],                     @"stage3": @YES},
+            @{@"match": @"IOMobileFramebuffer",    @"provider": @"AppleCLCD2",             @"userclient": @"AppleCLCD2UserClient",    @"types": @[@0, @1, @2, @3, @4, @5], @"stage3": @YES}
+        ];
+
+        const int e90_sel_max = 255;                 // sweep 0..255 inclusive
+        const int e90_sel_span = e90_sel_max + 1;    // 256; the coverage cross-check's RHS
+        const uint32_t e90_oor_a = 0xFFFFu;
+        const uint32_t e90_oor_b = 0xFFFFFFu;
+        const int e90_cal_low_n = 4;                 // calibration also probes selectors 0..3
+        const int e90_invoke_guard_max = 8;          // see the invocation guard, audit-2 E90-02
+
+        if (e90_ready && !e90_halt && !isr_stopped()) {
+            // kIOMainPortDefault is documented as a synonym for NULL, so MACH_PORT_NULL is the
+            // portable spelling and the kIOMasterPortDefault/kIOMainPortDefault rename never
+            // enters this file.
+            const unsigned int e90_mainport = (unsigned int)0;
+            const unsigned int e90_selftask = mach_task_self();
+
+            for (NSUInteger e90_ti = 0; e90_ti < [e90_targets count]; e90_ti++) {
+                if (e90_halt) { break; }
+                // Hoisted out of the loop header so a stop is RECORDED, not merely obeyed.
+                if (isr_stopped()) { e90_aborted_by_stop = 1; e90_halt = YES; break; }
+
+                NSDictionary *e90_tgt = (NSDictionary *)e90_targets[e90_ti];
+                NSString *e90_mcls = (NSString *)e90_tgt[@"match"];
+                NSString *e90_pexp = (NSString *)e90_tgt[@"provider"];
+                NSString *e90_ucls = (NSString *)e90_tgt[@"userclient"];
+                NSArray *e90_types = (NSArray *)e90_tgt[@"types"];
+                BOOL e90_is_stage3 = [(NSNumber *)e90_tgt[@"stage3"] boolValue];
+
+                if (e90_is_stage3 && !e90_stage3_open) {
+                    NSMutableDictionary *e90_gated = [NSMutableDictionary dictionary];
+                    e90_gated[@"match_class"] = e90_mcls;
+                    e90_gated[@"provider_class_expected"] = e90_pexp;
+                    e90_gated[@"userclient_class_context_only"] = e90_ucls;
+                    // Audit-1 e90-06: the gate record used to carry no key at all, so the
+                    // backfill could never find it even when present. It is keyed <class>:gate.
+                    e90_gated[@"key"] = [NSString stringWithFormat:@"%@:gate", e90_mcls];
+                    e90_gated[@"target_verdict"] = @"SKIPPED_STAGE_GATE";
+                    e90_gated[@"oracle"] = @"NOT_EVALUATED";
+                    e90_gated[@"reason"] = @"JB90-ENABLE-STAGE3 absent; not matched, not opened, not probed";
+                    [e90_target_results addObject:e90_gated];
+                    for (NSUInteger e90_gi = 0; e90_gi < [e90_types count]; e90_gi++) {
+                        NSString *e90_gk = [NSString stringWithFormat:@"%@:t%u", e90_mcls,
+                                            (unsigned)[(NSNumber *)e90_types[e90_gi] unsignedIntValue]];
+                        e90_oracle_mute[e90_gk] = @(-1);
+                        e90_oracle_state[e90_gk] = @"SKIPPED_STAGE_GATE";
+                    }
+                    e90_always([NSString stringWithFormat:@"JB90-E: [%@ -> %@] SKIPPED_STAGE_GATE (gate closed, by design)", e90_mcls, e90_pexp]);
+                    continue;
+                }
+
+                // ── locate the service ──────────────────────────────────────────────────
+                CFMutableDictionaryRef e90_dict = e90_f_match([e90_mcls UTF8String]);
+                unsigned int e90_iter = 0;
+                unsigned int e90_svc = 0;
+                int e90_svc_seen = 0;
+                NSString *e90_svc_class = @"<unknown>";
+                kern_return_t e90_krm = KERN_FAILURE;
+                if (e90_dict != NULL) {
+                    // IOServiceGetMatchingServices consumes one reference on the dictionary.
+                    e90_krm = e90_f_getsvcs(e90_mainport, e90_dict, &e90_iter);
+                    if (e90_krm == KERN_SUCCESS && e90_iter != 0) {
+                        e90_svc = e90_f_next(e90_iter);
+                        if (e90_svc != 0) {
+                            e90_svc_seen = 1;
+                            if (e90_f_objclass != NULL) {
+                                char e90_cname[128];
+                                memset(e90_cname, 0, sizeof(e90_cname));
+                                if (e90_f_objclass(e90_svc, e90_cname) == KERN_SUCCESS) {
+                                    e90_cname[sizeof(e90_cname) - 1] = '\0';
+                                    NSString *e90_cs = [NSString stringWithUTF8String:e90_cname];
+                                    if (e90_cs != nil) { e90_svc_class = e90_cs; }
+                                }
+                            }
+                        }
+                        // Audit-1 e90-10 / audit-2 E90-05c: release FIRST, then test the bound.
+                        // "while ((extra = next()) != 0 && drain < 64)" evaluated the fetch
+                        // before the bound, so on the iteration where the bound was reached it
+                        // had already taken a +1 reference on object 65 and then exited without
+                        // releasing it -- a leaked mach port send right, in the very loop whose
+                        // comment claimed to enforce release discipline.
+                        unsigned int e90_extra = 0; int e90_drain = 0;
+                        while ((e90_extra = e90_f_next(e90_iter)) != 0) {
+                            e90_f_release(e90_extra);
+                            e90_drain++;
+                            if (e90_drain >= 1024) { break; }
+                        }
+                        e90_svc_seen += e90_drain;
+                        e90_f_release(e90_iter);
+                    } else if (e90_iter != 0) {
+                        e90_f_release(e90_iter);
+                    }
+                }
+                if (e90_svc == 0) {
+                    NSMutableDictionary *e90_nf = [NSMutableDictionary dictionary];
+                    e90_nf[@"match_class"] = e90_mcls;
+                    e90_nf[@"provider_class_expected"] = e90_pexp;
+                    e90_nf[@"key"] = [NSString stringWithFormat:@"%@:nosvc", e90_mcls];
+                    e90_nf[@"target_verdict"] = @"SERVICE_NOT_FOUND";
+                    e90_nf[@"oracle"] = @"NOT_EVALUATED";
+                    e90_nf[@"getmatching_kr"] = [NSString stringWithFormat:@"0x%08X", (unsigned int)e90_krm];
+                    [e90_target_results addObject:e90_nf];
+                    for (NSUInteger e90_ni = 0; e90_ni < [e90_types count]; e90_ni++) {
+                        NSString *e90_nk = [NSString stringWithFormat:@"%@:t%u", e90_mcls,
+                                            (unsigned)[(NSNumber *)e90_types[e90_ni] unsignedIntValue]];
+                        e90_oracle_mute[e90_nk] = @(-1);
+                        e90_oracle_state[e90_nk] = @"SERVICE_NOT_FOUND";
+                    }
+                    e90_always([NSString stringWithFormat:@"JB90-E: [%@] SERVICE_NOT_FOUND (matching=%@ getsvcs=0x%08X %@) -- no selector claim is made for this class",
+                                e90_mcls, (e90_dict != NULL) ? @"OK" : @"NULL", (unsigned int)e90_krm, e90_decode((unsigned int)e90_krm)]);
+                    continue;
+                }
+
+                // Provider-class cross-check. This CAN fail: a match that landed on a provider
+                // we did not expect is named instead of being silently swept under the wrong
+                // driver's heading. The user-client class is carried as context ONLY and is
+                // explicitly labelled not checkable from userspace.
+                NSString *e90_class_check;
+                if (e90_f_objclass == NULL) { e90_class_check = @"UNKNOWN_IOObjectGetClass_unresolved"; }
+                else if ([e90_svc_class isEqualToString:@"<unknown>"]) { e90_class_check = @"UNKNOWN_IOObjectGetClass_failed"; }
+                else if ([e90_svc_class isEqualToString:e90_pexp]) { e90_class_check = @"MATCH"; }
+                else { e90_class_check = @"MISMATCH"; e90_class_mismatches++; }
+                e90_always([NSString stringWithFormat:@"JB90-E: [%@] service found (%d matched); provider class actual=%@ expected=%@ check=%@; user-client class %@ is context only and is NOT observable from userspace",
+                            e90_mcls, e90_svc_seen, e90_svc_class, e90_pexp, e90_class_check, e90_ucls]);
+                if ([e90_class_check isEqualToString:@"MISMATCH"]) {
+                    e90_always([NSString stringWithFormat:@"JB90-E: [%@] PROVIDER CLASS MISMATCH -- every selector result below is attributed to %@, not to %@", e90_mcls, e90_svc_class, e90_pexp]);
+                }
+
+                // ── per user-client type ────────────────────────────────────────────────
+                for (NSUInteger e90_yi = 0; e90_yi < [e90_types count]; e90_yi++) {
+                    if (e90_halt) { break; }
+                    if (isr_stopped()) { e90_aborted_by_stop = 1; e90_halt = YES; break; }
+                    if (e90_elapsed_ms() >= e90_budget_ms) { e90_budget_exhausted = 1; e90_halt = YES; break; }
+
+                    uint32_t e90_type = (uint32_t)[(NSNumber *)e90_types[e90_yi] unsignedIntValue];
+                    NSString *e90_tkey = [NSString stringWithFormat:@"%@:t%u", e90_mcls, (unsigned)e90_type];
+                    NSString *e90_slotkey = [NSString stringWithFormat:@"target=%@ type=%u", e90_mcls, (unsigned)e90_type];
+
+                    NSMutableDictionary *e90_r = [NSMutableDictionary dictionary];
+                    e90_r[@"match_class"] = e90_mcls;
+                    e90_r[@"provider_class_expected"] = e90_pexp;
+                    e90_r[@"provider_class_actual"] = e90_svc_class;
+                    e90_r[@"provider_class_check"] = e90_class_check;
+                    e90_r[@"userclient_class_context_only"] = e90_ucls;
+                    e90_r[@"type"] = @(e90_type);
+                    e90_r[@"key"] = e90_tkey;
+                    e90_r[@"target_verdict"] = @"NOT_EVALUATED";   // overwritten only by a real measurement
+                    e90_r[@"oracle"] = @"NOT_EVALUATED";
+                    e90_r[@"badargument_is_interpretable"] = @NO;  // raised only by a LIVE oracle
+                    e90_oracle_mute[e90_tkey] = @(-1);
+                    e90_oracle_state[e90_tkey] = @"NOT_EVALUATED";
+
+                    // Enforcement half of the calibration-poison fix: a slot whose CALIBRATION
+                    // died in a previous run is never reopened, because calibration is the
+                    // first thing that runs on a slot.
+                    if ([e90_cal_poison_slots containsObject:e90_slotkey]) {
+                        e90_r[@"target_verdict"] = @"CALIBRATION_POISONED_SLOT_NOT_EVALUATED";
+                        e90_r[@"reason"] = @"a calibration probe on this slot left a dangling CALPRE in a previous run; the slot is not opened";
+                        e90_oracle_state[e90_tkey] = @"CALIBRATION_POISONED";
+                        [e90_target_results addObject:e90_r];
+                        e90_skipped_poison++;
+                        e90_always([NSString stringWithFormat:@"JB90-E: [%@] CALIBRATION_POISONED_SLOT_NOT_EVALUATED -- a previous run died inside this slot's calibration; not opened, not probed. Clear it by hand in %@ once understood.",
+                                    e90_tkey, e90_orphan_name]);
+                        continue;
+                    }
+
+                    unsigned int e90_conn = 0;
+                    kern_return_t e90_kro = e90_f_open(e90_svc, e90_selftask, e90_type, &e90_conn);
+                    e90_r[@"open_kr"] = [NSString stringWithFormat:@"0x%08X", (unsigned int)e90_kro];
+                    e90_r[@"open_kr_name"] = e90_decode((unsigned int)e90_kro);
+                    if (e90_kro != KERN_SUCCESS || e90_conn == 0) {
+                        // Audit-2 E90-05b: a failing IOServiceOpen that still handed back a
+                        // non-zero connect handle used to leak that port.
+                        if (e90_conn != 0) { e90_f_close(e90_conn); e90_r[@"closed_failed_open_handle"] = @YES; }
+                        e90_r[@"target_verdict"] = @"OPEN_FAILED";
+                        e90_oracle_state[e90_tkey] = @"OPEN_FAILED";
+                        [e90_target_results addObject:e90_r];
+                        e90_emit([NSString stringWithFormat:@"JB90-E: [%@] OPEN_FAILED 0x%08X %@", e90_tkey, (unsigned int)e90_kro, e90_decode((unsigned int)e90_kro)]);
+                        continue;
+                    }
+
+                    // Call scaffolding. Both output counts are IN/OUT and are reset before
+                    // EVERY call. Zero of each is requested on purpose: this is a probing pass
+                    // and nothing should be copied out of the kernel.
+                    // Audit-2 E90-15: the original comment claimed the buffers are non-NULL "so
+                    // that a driver which dereferences without checking the count hits our
+                    // stack rather than address zero". That is wrong and backwards. The kernel
+                    // does not dereference these userspace pointers; IOConnectCallMethod copies
+                    // out through the Mach reply, and it is the declared CAPACITY of 0 that
+                    // prevents any copy-out. Silent userspace stack corruption would be worse
+                    // than a clean fault, not better. The capacities are the protection.
+                    // DO NOT raise e90_out_cnt or e90_out_struct_cnt without resizing these two
+                    // buffers to match.
+                    uint64_t e90_out_scalars[8];
+                    unsigned char e90_out_struct[64];
+                    memset(e90_out_scalars, 0, sizeof(e90_out_scalars));
+                    memset(e90_out_struct, 0, sizeof(e90_out_struct));
+                    uint32_t e90_out_cnt = 0;
+                    size_t e90_out_struct_cnt = 0;
+
+                    // ── CALIBRATION, BEFORE THE SWEEP ───────────────────────────────────
+                    // Two certainly-out-of-range selectors (0xFFFF, 0xFFFFFF) establish the
+                    // "no such entry" baseline; four low selectors (0,1,2,3) show whether
+                    // anything in range answers DIFFERENTLY. Logged individually and uncapped:
+                    // they decide how every other line of this target is to be read.
+                    unsigned int e90_cal_a = 0, e90_cal_b = 0;
+                    unsigned int e90_cal_lowkr[4];
+                    for (int e90_z = 0; e90_z < e90_cal_low_n; e90_z++) { e90_cal_lowkr[e90_z] = 0xFFFFFFFFu; }
+                    BOOL e90_cal_done = NO;
+                    BOOL e90_cal_poisoned = NO;
+                    int e90_target_invocations = 0;   // KERN_SUCCESS replies: the guard's input
+
+                    {
+                        uint32_t e90_calsel[6];
+                        e90_calsel[0] = e90_oor_a; e90_calsel[1] = e90_oor_b;
+                        e90_calsel[2] = 0u; e90_calsel[3] = 1u; e90_calsel[4] = 2u; e90_calsel[5] = 3u;
+                        unsigned int e90_calkr[6];
+                        for (int e90_k = 0; e90_k < 6; e90_k++) { e90_calkr[e90_k] = 0xFFFFFFFFu; }
+                        int e90_cal_ok = 0;
+                        for (int e90_k = 0; e90_k < 6; e90_k++) {
+                            if (isr_stopped()) { e90_aborted_by_stop = 1; e90_halt = YES; break; }
+                            if (e90_elapsed_ms() >= e90_budget_ms) { e90_budget_exhausted = 1; e90_halt = YES; break; }
+                            NSString *e90_ckey2 = [NSString stringWithFormat:@"target=%@ type=%u sel=%u",
+                                                   e90_mcls, (unsigned)e90_type, (unsigned)e90_calsel[e90_k]];
+                            if ([e90_skip containsObject:e90_ckey2]) {
+                                e90_always([NSString stringWithFormat:@"JB90-E: [%@] calibration probe sel=%u is POISONED -- calibration cannot be completed for this target", e90_tkey, (unsigned)e90_calsel[e90_k]]);
+                                e90_skipped_poison++;
+                                e90_cal_poisoned = YES;
+                                break;
+                            }
+                            isr_append_log(e90_cursor_name, [NSString stringWithFormat:@"CALPRE %@", e90_ckey2]);
+                            e90_out_cnt = 0;            // IN/OUT, reset before EVERY call
+                            e90_out_struct_cnt = 0;     // IN/OUT, reset before EVERY call
+                            kern_return_t e90_kr = e90_f_call(e90_conn, e90_calsel[e90_k],
+                                                              NULL, 0,
+                                                              NULL, 0,
+                                                              e90_out_scalars, &e90_out_cnt,
+                                                              e90_out_struct, &e90_out_struct_cnt);
+                            e90_cal_calls_made++;
+                            isr_append_log(e90_cursor_name, [NSString stringWithFormat:@"CALPOST %@ kr=0x%08X", e90_ckey2, (unsigned int)e90_kr]);
+                            e90_calkr[e90_k] = (unsigned int)e90_kr;
+                            if (e90_kr == KERN_SUCCESS) { e90_target_invocations++; e90_success_total++; }
+                            e90_cal_ok++;
+                        }
+                        if (e90_cal_ok == 6) {
+                            e90_cal_a = e90_calkr[0]; e90_cal_b = e90_calkr[1];
+                            for (int e90_z = 0; e90_z < e90_cal_low_n; e90_z++) { e90_cal_lowkr[e90_z] = e90_calkr[e90_z + 2]; }
+                            e90_cal_done = YES;
+                        }
+                        e90_r[@"calibration_probes_completed"] = @(e90_cal_ok);
+                    }
+
+                    if (!e90_cal_done) {
+                        // A partial calibration is NOT a mute oracle and NOT an empty selector
+                        // set. It is an absence of measurement and is labelled as such.
+                        e90_r[@"target_verdict"] = @"CALIBRATION_TRUNCATED_NOT_EVALUATED";
+                        e90_r[@"oracle"] = @"NOT_EVALUATED";
+                        e90_r[@"calibration_truncation_reason"] = e90_cal_poisoned ? @"a calibration selector is on the poison/orphan list"
+                                                                 : (e90_aborted_by_stop ? @"isr_stopped"
+                                                                 : (e90_budget_exhausted ? @"wall-clock budget" : @"unknown"));
+                        e90_oracle_state[e90_tkey] = @"CALIBRATION_TRUNCATED";
+                        [e90_target_results addObject:e90_r];
+                        e90_always([NSString stringWithFormat:@"JB90-E: [%@] CALIBRATION_TRUNCATED_NOT_EVALUATED reason=%@ -- nothing is concluded about this target, in particular NOT that it is mute",
+                                    e90_tkey, (NSString *)e90_r[@"calibration_truncation_reason"]]);
+                        e90_f_close(e90_conn);
+                        continue;
+                    }
+
+                    e90_r[@"cal_sel_0xFFFF"]   = [NSString stringWithFormat:@"0x%08X %@", e90_cal_a, e90_decode(e90_cal_a)];
+                    e90_r[@"cal_sel_0xFFFFFF"] = [NSString stringWithFormat:@"0x%08X %@", e90_cal_b, e90_decode(e90_cal_b)];
+                    e90_r[@"cal_sel_0"] = [NSString stringWithFormat:@"0x%08X %@", e90_cal_lowkr[0], e90_decode(e90_cal_lowkr[0])];
+                    e90_r[@"cal_sel_1"] = [NSString stringWithFormat:@"0x%08X %@", e90_cal_lowkr[1], e90_decode(e90_cal_lowkr[1])];
+                    e90_r[@"cal_sel_2"] = [NSString stringWithFormat:@"0x%08X %@", e90_cal_lowkr[2], e90_decode(e90_cal_lowkr[2])];
+                    e90_r[@"cal_sel_3"] = [NSString stringWithFormat:@"0x%08X %@", e90_cal_lowkr[3], e90_decode(e90_cal_lowkr[3])];
+
+                    BOOL e90_oor_agree = (e90_cal_a == e90_cal_b);
+                    BOOL e90_ambiguous = !e90_oor_agree;          // no baseline exists at all
+                    BOOL e90_oor_is_badarg = (e90_cal_a == e90_badarg_code || e90_cal_b == e90_badarg_code);
+                    BOOL e90_low_matches_oor = (e90_oor_agree &&
+                                                e90_cal_lowkr[0] == e90_cal_a && e90_cal_lowkr[1] == e90_cal_a &&
+                                                e90_cal_lowkr[2] == e90_cal_a && e90_cal_lowkr[3] == e90_cal_a);
+                    BOOL e90_mute = (!e90_ambiguous && (e90_oor_is_badarg || e90_low_matches_oor));
+                    unsigned int e90_baseline = e90_cal_a;        // meaningful only when !ambiguous
+                    // Audit-1 e90-08: the basis is recorded as DATA, and the sentence no longer
+                    // asserts a mechanism the measurement cannot establish.
+                    NSString *e90_mute_basis = e90_ambiguous
+                        ? @"n/a: calibration ambiguous, the two out-of-range probes disagree"
+                        : (e90_oor_is_badarg
+                           ? @"out-of-range itself returns BadArgument, so BadArgument cannot mean 'exists' on this client"
+                           : (e90_low_matches_oor
+                              ? @"selectors 0..3 are indistinguishable from out-of-range: EITHER externalMethod is overridden (no generic pre-check) OR the dispatch table has no entry at 0..3; the sweep can refute this"
+                              : @"n/a: oracle live"));
+                    e90_r[@"cal_oor_agree"] = e90_oor_agree ? @YES : @NO;
+                    e90_r[@"cal_oor_is_badargument"] = e90_oor_is_badarg ? @YES : @NO;
+                    e90_r[@"cal_low_indistinguishable_from_oor"] = e90_low_matches_oor ? @YES : @NO;
+                    e90_r[@"cal_baseline"] = e90_ambiguous ? @"NONE_AMBIGUOUS" : [NSString stringWithFormat:@"0x%08X %@", e90_baseline, e90_decode(e90_baseline)];
+                    e90_r[@"mute_basis"] = e90_mute_basis;
+                    e90_oracle_mute[e90_tkey] = e90_ambiguous ? @(-1) : (e90_mute ? @1 : @0);
+                    e90_oracle_state[e90_tkey] = e90_ambiguous ? @"AMBIGUOUS" : (e90_mute ? @"MUTE" : @"LIVE");
+                    if (e90_mute) { [e90_mute_keys addObject:e90_tkey]; }
+
+                    e90_always([NSString stringWithFormat:@"JB90-E: [%@] CALIB oor(0xFFFF)=0x%08X %@ | oor(0xFFFFFF)=0x%08X %@ | sel0=0x%08X sel1=0x%08X sel2=0x%08X sel3=0x%08X",
+                                e90_tkey, e90_cal_a, e90_decode(e90_cal_a), e90_cal_b, e90_decode(e90_cal_b),
+                                e90_cal_lowkr[0], e90_cal_lowkr[1], e90_cal_lowkr[2], e90_cal_lowkr[3]]);
+                    if (e90_ambiguous) {
+                        e90_always([NSString stringWithFormat:@"JB90-E: [%@] CALIBRATION AMBIGUOUS: the two certainly-out-of-range probes DISAGREE (0x%08X vs 0x%08X), so there is no baseline. No existence claim can be made for this target; the sweep below is recorded as RAW CODES ONLY.",
+                                    e90_tkey, e90_cal_a, e90_cal_b]);
+                    } else if (e90_mute) {
+                        e90_always([NSString stringWithFormat:@"JB90-E: E_SELECTOR_ORACLE_MUTE target=%@ basis=%@", e90_tkey, e90_mute_basis]);
+                    } else {
+                        e90_always([NSString stringWithFormat:@"JB90-E: [%@] oracle LIVE: baseline(out-of-range)=0x%08X %@, BadArgument is discriminative here", e90_tkey, e90_baseline, e90_decode(e90_baseline)]);
+                    }
+
+                    // ── THE SWEEP ───────────────────────────────────────────────────────
+                    // The sweep runs even when calibration says MUTE or AMBIGUOUS, on purpose:
+                    // a reply that DIFFERS FROM THE BASELINE falsifies the mute diagnosis (see
+                    // the falsifier note in the header), and a calibration that nothing could
+                    // contradict would not be worth printing.
+                    NSMutableArray *e90_badargs = [NSMutableArray array];
+                    NSMutableArray *e90_successes = [NSMutableArray array];
+                    NSMutableArray *e90_nondet_sels = [NSMutableArray array];
+                    NSMutableDictionary *e90_hist = [NSMutableDictionary dictionary];
+                    int e90_target_calls = 0;        // real IOConnectCallMethod traps in the sweep
+                    int e90_target_reused = 0;       // slots served from the calibration reply
+                    int e90_target_skipped = 0;      // slots skipped as poison/orphan
+                    int e90_target_offbaseline = 0;  // replies != calibrated baseline (the falsifier)
+                    int e90_target_badarg_logged = 0;
+                    int e90_target_success_logged = 0;
+                    int e90_det_tested = 0;          // low selectors re-probed for determinism
+                    int e90_det_not_testable = 0;    // low selectors whose body may have run
+                    int e90_last_sel_called = -1;
+                    int e90_break_sel = -1;          // the index the loop broke AT; it was NOT called
+                    BOOL e90_sweep_broke = NO;
+                    BOOL e90_guard_tripped = NO;
+                    const int e90_badarg_log_cap = 12;
+                    const int e90_success_log_cap = 12;
+
+                    for (int e90_s = 0; e90_s <= e90_sel_max; e90_s++) {
+                        if (isr_stopped()) { e90_aborted_by_stop = 1; e90_halt = YES; e90_sweep_broke = YES; e90_break_sel = e90_s; break; }
+                        if (e90_elapsed_ms() >= e90_budget_ms) { e90_budget_exhausted = 1; e90_halt = YES; e90_sweep_broke = YES; e90_break_sel = e90_s; break; }
+                        // INVOCATION GUARD (audit-2 E90-02). KERN_SUCCESS means a kernel method
+                        // body just RAN with zero arguments, which is direct evidence that this
+                        // vector's safety premise -- "the arity pre-check stops the call before
+                        // the body" -- is FALSE for this client. The original recorded that and
+                        // carried on invoking up to 250 more unknown bodies on a phone somebody
+                        // depends on. Past the threshold the target is ABANDONED, and that is a
+                        // safety stop, explicitly not a selector-map result.
+                        if (e90_target_invocations >= e90_invoke_guard_max) {
+                            e90_guard_tripped = YES; e90_sweep_broke = YES; e90_break_sel = e90_s;
+                            e90_guard_trips++;
+                            e90_always([NSString stringWithFormat:@"JB90-E: [%@] INVOCATION GUARD TRIPPED at sel=%d after %d KERN_SUCCESS replies -- method bodies are demonstrably running, so this target is abandoned rather than invoking the rest. This is a SAFETY STOP, not a selector map.",
+                                        e90_tkey, e90_s, e90_target_invocations]);
+                            break;
+                        }
+
+                        NSString *e90_key = [NSString stringWithFormat:@"target=%@ type=%u sel=%d",
+                                             e90_mcls, (unsigned)e90_type, e90_s];
+                        if ([e90_skip containsObject:e90_key]) {
+                            e90_skipped_poison++;
+                            e90_target_skipped++;
+                            e90_emit([NSString stringWithFormat:@"JB90-E: [%@] sel=%d SKIPPED (poison/orphan)", e90_tkey, e90_s]);
+                            continue;
+                        }
+
+                        unsigned int e90_code = 0xFFFFFFFFu;
+                        BOOL e90_code_from_reuse = NO;
+
+                        if (e90_s < e90_cal_low_n) {
+                            // ── SELECTORS 0..3: THE ONE PLACE THE TWO AUDITS DISAGREED ──
+                            // Audit-1 e90-03 says never call them twice: a low index is the
+                            // likeliest home of a genuine (0,0,0)-arity method whose body runs,
+                            // so a second call doubles the kernel-fault exposure AND reads
+                            // driver state the first call already mutated.
+                            // Audit-2 E90-10 says the second call is a free determinism test
+                            // that the original paid for and threw away.
+                            // Both are right about different cases, and the calibration REPLY
+                            // itself decides which case we are in -- a checkable mechanism, not
+                            // a convention. If the calibration code is one of the four that can
+                            // only come from the dispatch lookup or the arity pre-check
+                            // (BadArgument / Unsupported / NoDevice / BadMessageID) then the
+                            // body provably was NOT entered, re-calling invokes nothing new,
+                            // and the determinism check runs. Any other code -- KERN_SUCCESS
+                            // above all, but equally a driver-specific error that can only have
+                            // come from inside the method -- means the body may have run, so we
+                            // REUSE the calibration reply and record the determinism check as
+                            // not testable here. Nothing is ever invoked twice to buy a check.
+                            unsigned int e90_calcode = e90_cal_lowkr[e90_s];
+                            BOOL e90_body_not_entered = (e90_calcode == e90_badarg_code ||
+                                                         e90_calcode == e90_unsup_code ||
+                                                         e90_calcode == e90_nodev_code ||
+                                                         e90_calcode == e90_badmsg_code);
+                            if (!e90_body_not_entered) {
+                                e90_code = e90_calcode;
+                                e90_code_from_reuse = YES;
+                                e90_target_reused++;
+                                e90_reused_total++;
+                                e90_det_not_testable++;
+                                isr_append_log(e90_cursor_name, [NSString stringWithFormat:@"REUSE %@ kr=0x%08X", e90_key, e90_code]);
+                            }
+                        }
+
+                        if (!e90_code_from_reuse) {
+                            // PRE, fsync'd, BEFORE the trap. If the device dies in the call
+                            // this line is the only record that names the culprit.
+                            isr_append_log(e90_cursor_name, [NSString stringWithFormat:@"PRE %@", e90_key]);
+                            e90_last_sel_called = e90_s;
+                            e90_out_cnt = 0;            // IN/OUT, reset before EVERY call
+                            e90_out_struct_cnt = 0;     // IN/OUT, reset before EVERY call
+                            kern_return_t e90_kr = e90_f_call(e90_conn, (uint32_t)e90_s,
+                                                              NULL, 0,          // zero scalar inputs
+                                                              NULL, 0,          // NULL struct input
+                                                              e90_out_scalars, &e90_out_cnt,
+                                                              e90_out_struct, &e90_out_struct_cnt);
+                            e90_calls_made++;           // counted at the call site
+                            e90_target_calls++;
+                            e90_code = (unsigned int)e90_kr;
+                            isr_append_log(e90_cursor_name, [NSString stringWithFormat:@"POST %@ kr=0x%08X", e90_key, e90_code]);
+
+                            if (e90_s < e90_cal_low_n) {
+                                // Determinism check: this index was answered once in
+                                // calibration and once here, and the two readings must agree.
+                                // If they do not, the selector map is not a stable property of
+                                // the driver and the whole target is reported NOT_EVALUATED.
+                                e90_det_tested++;
+                                if (e90_code != e90_cal_lowkr[e90_s]) {
+                                    [e90_nondet_sels addObject:@(e90_s)];
+                                    e90_always([NSString stringWithFormat:@"JB90-E: [%@] NONDETERMINISTIC sel=%d: calibration said 0x%08X %@ but the sweep says 0x%08X %@ -- this client's answers depend on call order or connection state",
+                                                e90_tkey, e90_s, e90_cal_lowkr[e90_s], e90_decode(e90_cal_lowkr[e90_s]), e90_code, e90_decode(e90_code)]);
+                                }
+                            }
+                        }
+
+                        NSString *e90_hk = [NSString stringWithFormat:@"0x%08X %@", e90_code, e90_decode(e90_code)];
+                        NSNumber *e90_prev = (NSNumber *)e90_hist[e90_hk];
+                        e90_hist[e90_hk] = @([e90_prev intValue] + 1);
+                        if (!e90_ambiguous && e90_code != e90_baseline) { e90_target_offbaseline++; }
+
+                        if (e90_code == e90_badarg_code) {
+                            [e90_badargs addObject:@(e90_s)];
+                            e90_badarg_total++;
+                            if (e90_target_badarg_logged < e90_badarg_log_cap) {
+                                e90_target_badarg_logged++;
+                                // Audit-2 E90-13: the existence claim is CONDITIONAL on the
+                                // oracle state. On a mute or ambiguous target BadArgument
+                                // carries no existence information by this vector's own
+                                // definition, and the original printed up to 24 lines reading
+                                // "SELECTOR EXISTS" for a measurement the same run had already
+                                // declared uninterpretable -- in the log file, which is the
+                                // surviving artefact after a kill.
+                                if (!e90_mute && !e90_ambiguous) {
+                                    e90_always([NSString stringWithFormat:@"JB90-E: [%@] sel=%d -> kIOReturnBadArgument  SELECTOR EXISTS (arity rejected, body not entered)", e90_tkey, e90_s]);
+                                } else {
+                                    e90_always([NSString stringWithFormat:@"JB90-E: [%@] sel=%d -> kIOReturnBadArgument  (oracle %@: NO existence claim is made)", e90_tkey, e90_s, e90_ambiguous ? @"AMBIGUOUS" : @"MUTE"]);
+                                }
+                            }
+                        } else if (e90_code == 0x00000000u) {
+                            // This one was actually INVOKED: our (0,0,0) shape matched its real
+                            // arity. Existence evidence, obtained by running kernel code -- and
+                            // the input to the invocation guard above.
+                            [e90_successes addObject:@(e90_s)];
+                            if (!e90_code_from_reuse) { e90_target_invocations++; e90_success_total++; }
+                            if (e90_target_success_logged < e90_success_log_cap) {
+                                e90_target_success_logged++;
+                                e90_always([NSString stringWithFormat:@"JB90-E: [%@] sel=%d -> KERN_SUCCESS  selector exists AND ITS BODY WAS INVOKED with (0 scalars,0 struct,0 out)%@", e90_tkey, e90_s, e90_code_from_reuse ? @" [reply reused from calibration; not called again]" : @""]);
+                            }
+                        } else {
+                            e90_emit([NSString stringWithFormat:@"JB90-E: [%@] sel=%d -> 0x%08X %@%@", e90_tkey, e90_s, e90_code, e90_decode(e90_code), e90_code_from_reuse ? @" [reused]" : @""]);
+                        }
+
+                        // Watchdog relief: 200us every 32 TRAPS. Guarded on >0 so it cannot
+                        // fire on the reuse iterations, where the trap counter has not moved.
+                        if (e90_target_calls > 0 && (e90_target_calls % 32) == 0) { usleep(200); }
+                    }
+                    BOOL e90_sweep_complete = !e90_sweep_broke;
+
+                    // ── CROSS-CHECKS THAT CAN ACTUALLY FAIL ─────────────────────────────
+                    // Audit-1 e90-01 / audit-2 E90-09: both of the original cross-checks were
+                    // true by construction. "distinct posted == calls" compared two statements
+                    // that sit in the same straight-line block of a loop with a unique monotone
+                    // index, and the badarg "recount" re-read the same increments through a
+                    // list appended in the same if-branch. The comment "It is not two readings
+                    // of the same counter" was false. Replaced by three checks with real
+                    // failure modes:
+                    //   XC1 coverage: calls + reused + skipped must equal the RANGE THE LOOP
+                    //       WALKED, whose right-hand side comes from the loop bound (or the
+                    //       recorded break index), not from the counters being checked.
+                    //       Note audit-2's version of this check (calls + skipped == 256) would
+                    //       itself mis-fire once reuse exists; reuse is a third coverage class
+                    //       and has to be in the sum.
+                    //   XC2 decoder: the histogram is keyed by a FORMATTED+DECODED string while
+                    //       the BadArgument list is built by INTEGER comparison. If the decoder
+                    //       ever stopped labelling 0xE00002C2 as kIOReturnBadArgument -- the one
+                    //       claim this whole deliverable rests on -- these disagree. The
+                    //       histogram total must also equal calls+reused.
+                    //   XC3 determinism: selectors 0..3 answered twice (where re-probing was
+                    //       provably body-free) must answer the same both times.
+                    int e90_range_walked = e90_sweep_complete ? e90_sel_span : ((e90_break_sel >= 0) ? e90_break_sel : 0);
+                    int e90_covered = e90_target_calls + e90_target_reused + e90_target_skipped;
+                    BOOL e90_range_ok = (e90_covered == e90_range_walked);
+                    if (!e90_range_ok) { e90_range_mismatches++; [e90_xcheck_failed_keys addObject:e90_tkey]; }
+                    int e90_hist_sum = 0;
+                    for (NSString *e90_hkk in [e90_hist allKeys]) { e90_hist_sum += [(NSNumber *)e90_hist[e90_hkk] intValue]; }
+                    int e90_hist_badarg = [(NSNumber *)e90_hist[e90_badarg_hkey] intValue];
+                    e90_badarg_hist_total += e90_hist_badarg;
+                    BOOL e90_hist_ok = (e90_hist_badarg == (int)[e90_badargs count]) &&
+                                       (e90_hist_sum == (e90_target_calls + e90_target_reused));
+                    if (!e90_hist_ok) { e90_hist_mismatches++; [e90_xcheck_failed_keys addObject:e90_tkey]; }
+                    BOOL e90_nondet = ([e90_nondet_sels count] > 0);
+                    if (e90_nondet) { e90_nondet_targets++; }
+
+                    e90_r[@"crosscheck_coverage"] = e90_range_ok ? @"MATCH" : @"MISMATCH";
+                    e90_r[@"crosscheck_coverage_lhs_calls_plus_reused_plus_skipped"] = @(e90_covered);
+                    e90_r[@"crosscheck_coverage_rhs_range_walked"] = @(e90_range_walked);
+                    e90_r[@"crosscheck_decoder"] = e90_hist_ok ? @"MATCH" : @"MISMATCH";
+                    e90_r[@"crosscheck_decoder_hist_badargument"] = @(e90_hist_badarg);
+                    e90_r[@"crosscheck_decoder_list_badargument"] = @([e90_badargs count]);
+                    e90_r[@"crosscheck_decoder_hist_sum"] = @(e90_hist_sum);
+                    e90_r[@"crosscheck_determinism"] = e90_nondet ? @"MISMATCH" : ((e90_det_tested > 0) ? @"MATCH" : @"NOT_TESTED");
+                    e90_r[@"determinism_selectors_retested"] = @(e90_det_tested);
+                    e90_r[@"determinism_selectors_not_testable_body_may_have_run"] = @(e90_det_not_testable);
+                    e90_r[@"determinism_disagreeing_selectors"] = e90_nondet_sels;
+                    if (!e90_range_ok) {
+                        e90_always([NSString stringWithFormat:@"JB90-E: [%@] COVERAGE CROSSCHECK MISMATCH calls=%d reused=%d skipped=%d sum=%d but the loop walked %d indices -- the per-selector record for this target is NOT trustworthy",
+                                    e90_tkey, e90_target_calls, e90_target_reused, e90_target_skipped, e90_covered, e90_range_walked]);
+                    }
+                    if (!e90_hist_ok) {
+                        e90_always([NSString stringWithFormat:@"JB90-E: [%@] DECODER CROSSCHECK MISMATCH hist[%@]=%d vs integer-built list=%lu, hist_sum=%d vs calls+reused=%d -- the code labelling and the raw predicate disagree",
+                                    e90_tkey, e90_badarg_hkey, e90_hist_badarg, (unsigned long)[e90_badargs count], e90_hist_sum, e90_target_calls + e90_target_reused]);
+                    }
+
+                    // Audit-1 e90-12: the highest BadArgument selector is this vector's headline
+                    // number (it is the dispatch-table-size read) and was taken from lastObject,
+                    // i.e. from an assumption that the array happens to be sorted. The same
+                    // block refuses that class of coupling for the printed lists; it is scanned.
+                    int e90_highest_badarg = -1;
+                    for (NSUInteger e90_hi = 0; e90_hi < [e90_badargs count]; e90_hi++) {
+                        int e90_bv = [(NSNumber *)e90_badargs[e90_hi] intValue];
+                        if (e90_bv > e90_highest_badarg) { e90_highest_badarg = e90_bv; }
+                    }
+
+                    // ── per-target bookkeeping and verdict ──────────────────────────────
+                    e90_r[@"sweep_calls"] = @(e90_target_calls);
+                    e90_r[@"sweep_reused_from_calibration"] = @(e90_target_reused);
+                    e90_r[@"sweep_skipped_poison"] = @(e90_target_skipped);
+                    e90_r[@"sweep_complete"] = e90_sweep_complete ? @YES : @NO;
+                    e90_r[@"last_selector_called"] = @(e90_last_sel_called);
+                    e90_r[@"replies_off_baseline"] = @(e90_target_offbaseline);
+                    e90_r[@"kern_success_replies_this_slot"] = @(e90_target_invocations);
+                    e90_r[@"code_histogram"] = e90_hist;
+                    e90_r[@"badargument_selectors"] = e90_badargs;
+                    e90_r[@"badargument_count"] = @([e90_badargs count]);
+                    e90_r[@"highest_badargument_selector"] = @(e90_highest_badarg);
+                    e90_r[@"success_selectors_invoked"] = e90_successes;
+                    e90_r[@"oracle"] = e90_ambiguous ? @"AMBIGUOUS" : (e90_mute ? @"MUTE" : @"LIVE");
+                    e90_r[@"badargument_list_is_lower_bound"] = @YES;   // see the false-negative note
+                    e90_r[@"badargument_is_interpretable"] = (!e90_mute && !e90_ambiguous) ? @YES : @NO;
+
+                    if (e90_guard_tripped) {
+                        e90_r[@"target_verdict"] = @"SWEEP_HALTED_BY_INVOCATION_GUARD_NOT_EVALUATED";
+                        e90_r[@"halt_reason"] = @"KERN_SUCCESS replies proved method bodies are being entered; the sweep was stopped for safety";
+                        e90_r[@"selectors_not_evaluated_at_or_above"] = @(e90_break_sel);
+                    } else if (!e90_sweep_complete) {
+                        // Audit-1 e90-09: the boundary is the index the loop BROKE AT, which was
+                        // not called; the old field named last_selector_attempted + an "above"
+                        // relation, and lagged further still when poison skips preceded the
+                        // break, so a reader reconstructing coverage would believe selectors
+                        // were measured that never were.
+                        e90_r[@"target_verdict"] = @"SWEEP_TRUNCATED_NOT_EVALUATED";
+                        e90_r[@"truncation_reason"] = e90_aborted_by_stop ? @"isr_stopped" : (e90_budget_exhausted ? @"wall-clock budget" : @"unknown");
+                        e90_r[@"selectors_not_evaluated_at_or_above"] = @(e90_break_sel);
+                    } else if (e90_nondet) {
+                        e90_r[@"target_verdict"] = @"ORACLE_NONDETERMINISTIC_NOT_EVALUATED";
+                    } else if (e90_ambiguous) {
+                        e90_r[@"target_verdict"] = @"CALIBRATION_AMBIGUOUS_NOT_EVALUATED";
+                    } else if (e90_mute && e90_target_offbaseline > 0) {
+                        e90_r[@"target_verdict"] = @"ORACLE_MUTE_CONTRADICTED";
+                    } else if (e90_mute) {
+                        e90_r[@"target_verdict"] = @"ORACLE_MUTE";
+                    } else if ([e90_badargs count] > 0) {
+                        e90_r[@"target_verdict"] = @"ORACLE_LIVE_SELECTORS_FOUND";
+                    } else if (e90_target_skipped > 0) {
+                        // Oracle live, nothing found, but part of the range was never called.
+                        // That is NOT the same claim as "this client has no selectors".
+                        e90_r[@"target_verdict"] = @"ORACLE_LIVE_NO_SELECTORS_INCOMPLETE_COVERAGE";
+                    } else {
+                        e90_r[@"target_verdict"] = @"ORACLE_LIVE_NO_SELECTORS";
+                    }
+                    if ([(NSString *)e90_r[@"target_verdict"] hasSuffix:@"NOT_EVALUATED"]) {
+                        e90_oracle_mute[e90_tkey] = @(-1);
+                        e90_oracle_state[e90_tkey] = (NSString *)e90_r[@"target_verdict"];
+                        e90_r[@"badargument_is_interpretable"] = @NO;
+                    }
+
+                    e90_always([NSString stringWithFormat:@"JB90-E: [%@] RESULT verdict=%@ oracle=%@ calls=%d reused=%d skipped=%d complete=%@ badarg=%lu highest=%d offbaseline=%d invoked=%d coverage=%@ decoder=%@ determinism=%@",
+                                e90_tkey, (NSString *)e90_r[@"target_verdict"],
+                                (NSString *)e90_r[@"oracle"], e90_target_calls, e90_target_reused,
+                                e90_target_skipped, e90_sweep_complete ? @"YES" : @"NO",
+                                (unsigned long)[e90_badargs count], e90_highest_badarg,
+                                e90_target_offbaseline, e90_target_invocations,
+                                (NSString *)e90_r[@"crosscheck_coverage"],
+                                (NSString *)e90_r[@"crosscheck_decoder"],
+                                (NSString *)e90_r[@"crosscheck_determinism"]]);
+                    if ([(NSNumber *)e90_r[@"badargument_is_interpretable"] boolValue]) {
+                        e90_always([NSString stringWithFormat:@"JB90-E: [%@] EXISTING selectors (BadArgument, LOWER BOUND -- a true (0,0,0)-arity method is invoked instead and shows as KERN_SUCCESS): %@",
+                                    e90_tkey, e90_join_nums(e90_badargs)]);
+                    } else {
+                        e90_always([NSString stringWithFormat:@"JB90-E: [%@] BadArgument selectors, RAW DATA ONLY (oracle=%@, no existence claim): %@",
+                                    e90_tkey, (NSString *)e90_r[@"oracle"], e90_join_nums(e90_badargs)]);
+                    }
+                    e90_always([NSString stringWithFormat:@"JB90-E: [%@] code histogram: %@", e90_tkey, e90_hist]);
+                    if ([e90_successes count] > 0) {
+                        e90_always([NSString stringWithFormat:@"JB90-E: [%@] selectors that returned KERN_SUCCESS (exist AND were invoked): %@", e90_tkey, e90_join_nums(e90_successes)]);
+                    }
+                    if (e90_target_badarg_logged >= e90_badarg_log_cap) {
+                        e90_always([NSString stringWithFormat:@"JB90-E: [%@] (individual BadArgument lines capped at %d; the full list is on the line above)", e90_tkey, e90_badarg_log_cap]);
+                    }
+                    if (e90_target_success_logged >= e90_success_log_cap) {
+                        e90_always([NSString stringWithFormat:@"JB90-E: [%@] (individual KERN_SUCCESS lines capped at %d; the full list is on the line above)", e90_tkey, e90_success_log_cap]);
+                    }
+
+                    [e90_target_results addObject:e90_r];
+                    isr_checkpoint(@"JB90-E-progress.json", @{@"key": e90_tkey,
+                                                              @"verdict": (NSString *)e90_r[@"target_verdict"],
+                                                              @"oracle": (NSString *)e90_r[@"oracle"],
+                                                              @"calls": @(e90_calls_made),
+                                                              @"elapsed_ms": @((int)e90_elapsed_ms())});
+
+                    e90_f_close(e90_conn);
+                }
+
+                e90_f_release(e90_svc);
+            }
+        } else if (e90_ready && !e90_halt) {
+            e90_aborted_by_stop = 1;
+            e90_always(@"JB90-E: isr_stopped() was already set before the first target; nothing measured.");
+        }
+
+        // ── BACKFILL OF SLOTS NEVER REACHED ─────────────────────────────────────────────
+        // A budget stop, an isr_stopped() or a failed dlsym gate leaves later (class,type)
+        // slots with NO record at all, and an absent record is exactly the silence that later
+        // gets read as "we looked and found nothing". Every expected slot that produced no
+        // record is written out explicitly as NOT_EVALUATED with its reason, and gets an
+        // explicit oracle entry so the downstream lookup cannot read nil as "not mute".
+        //
+        // Audit-1 e90-06: the gate decision for a stage-gated class is a real expected record
+        // (keyed <class>:gate) and is backfilled too -- the original added the gated class to
+        // the denominator and then `continue`d without ever checking that its record existed,
+        // although halting before the stage-3 rows is the EXPECTED case with a 150 s budget.
+        // Audit-2 E90-14b: the denominator no longer mixes units. e90_slots_inscope counts only
+        // (class,type) slots actually in scope this run; gated CLASSES are counted separately
+        // in e90_classes_gated, so "X of Y slots" is a real coverage fraction.
+        // Audit-1 e90-14 / audit-2 E90-14a: the reason chain names the dlsym case instead of
+        // recording a known cause as "cause not recorded", and is hoisted out of the loop.
+        NSString *e90_notreached_reason = (!e90_ready) ? @"dlsym gate failed; no target was reached"
+                                          : (e90_aborted_by_stop ? @"isr_stopped before this slot was reached"
+                                          : (e90_budget_exhausted ? @"wall-clock budget exhausted before this slot was reached"
+                                          : @"slot not reached; cause not recorded"));
+        int e90_slots_inscope = 0;
+        int e90_classes_gated = 0;
+        int e90_slots_backfilled = 0;
+        int e90_gate_records_backfilled = 0;
+        for (NSUInteger e90_bi = 0; e90_bi < [e90_targets count]; e90_bi++) {
+            NSDictionary *e90_bt = (NSDictionary *)e90_targets[e90_bi];
+            NSString *e90_bcls = (NSString *)e90_bt[@"match"];
+            NSArray *e90_btypes = (NSArray *)e90_bt[@"types"];
+            BOOL e90_bstage3 = [(NSNumber *)e90_bt[@"stage3"] boolValue];
+            NSMutableArray *e90_bkeys = [NSMutableArray array];
+            BOOL e90_bgate = (e90_bstage3 && !e90_stage3_open);
+            if (e90_bgate) {
+                e90_classes_gated++;
+                [e90_bkeys addObject:[NSString stringWithFormat:@"%@:gate", e90_bcls]];
+            } else {
+                for (NSUInteger e90_bj = 0; e90_bj < [e90_btypes count]; e90_bj++) {
+                    uint32_t e90_btype = (uint32_t)[(NSNumber *)e90_btypes[e90_bj] unsignedIntValue];
+                    [e90_bkeys addObject:[NSString stringWithFormat:@"%@:t%u", e90_bcls, (unsigned)e90_btype]];
+                }
+                e90_slots_inscope += (int)[e90_btypes count];
+            }
+            for (NSUInteger e90_bk = 0; e90_bk < [e90_bkeys count]; e90_bk++) {
+                NSString *e90_bkey = (NSString *)e90_bkeys[e90_bk];
+                NSString *e90_bnosvc = [NSString stringWithFormat:@"%@:nosvc", e90_bcls];
+                BOOL e90_seen = NO;
+                for (NSUInteger e90_bm = 0; e90_bm < [e90_target_results count]; e90_bm++) {
+                    NSDictionary *e90_br = (NSDictionary *)e90_target_results[e90_bm];
+                    NSString *e90_bhave = (NSString *)e90_br[@"key"];
+                    if (e90_bhave == nil) { continue; }
+                    // A SERVICE_NOT_FOUND record covers every type of its class.
+                    if ([e90_bhave isEqualToString:e90_bkey] || [e90_bhave isEqualToString:e90_bnosvc]) { e90_seen = YES; break; }
+                }
+                if (!e90_seen) {
+                    NSMutableDictionary *e90_bn = [NSMutableDictionary dictionary];
+                    e90_bn[@"match_class"] = e90_bcls;
+                    e90_bn[@"key"] = e90_bkey;
+                    e90_bn[@"target_verdict"] = @"NOT_EVALUATED";
+                    e90_bn[@"oracle"] = @"NOT_EVALUATED";
+                    e90_bn[@"badargument_is_interpretable"] = @NO;
+                    e90_bn[@"reason"] = e90_bgate ? [NSString stringWithFormat:@"stage-gated class never reached: %@", e90_notreached_reason]
+                                                  : e90_notreached_reason;
+                    [e90_target_results addObject:e90_bn];
+                    if (e90_bgate) { e90_gate_records_backfilled++; }
+                    else {
+                        e90_slots_backfilled++;
+                        e90_oracle_mute[e90_bkey] = @(-1);
+                        e90_oracle_state[e90_bkey] = @"NOT_EVALUATED";
+                    }
+                }
+            }
+        }
+        if (e90_slots_backfilled > 0 || e90_gate_records_backfilled > 0) {
+            e90_always([NSString stringWithFormat:@"JB90-E: %d of %d in-scope (class,type) slots were NEVER REACHED and are recorded as NOT_EVALUATED (not as 'no selectors'); %d of %d stage-gated classes never even reached their gate decision. reason=%@",
+                        e90_slots_backfilled, e90_slots_inscope, e90_gate_records_backfilled, e90_classes_gated, e90_notreached_reason]);
+        }
+        // Any slot that somehow produced a record but no oracle entry is still written out,
+        // so the downstream lookup is TOTAL over the slots this run had in scope.
+        for (NSUInteger e90_oi = 0; e90_oi < [e90_target_results count]; e90_oi++) {
+            NSDictionary *e90_orr = (NSDictionary *)e90_target_results[e90_oi];
+            NSString *e90_okey = (NSString *)e90_orr[@"key"];
+            if (e90_okey == nil) { continue; }
+            if ([e90_okey hasSuffix:@":gate"] || [e90_okey hasSuffix:@":nosvc"]) { continue; }
+            if (e90_oracle_state[e90_okey] == nil) {
+                e90_oracle_mute[e90_okey] = @(-1);
+                e90_oracle_state[e90_okey] = @"NOT_EVALUATED";
+            }
+        }
+
+        // ── AGGREGATION ─────────────────────────────────────────────────────────────────
+        // Audit-1 e90-07 / audit-2 E90-11: the original aggregator had ONE trailing else named
+        // e90_n_truncated, which absorbed genuinely truncated measurements, never-reached
+        // backfill slots and any verdict string a future edit might misspell -- three different
+        // facts, with three different remedies, published under a name that claimed the first.
+        // The buckets below are disjoint, named for exactly what they hold, and an unrecognised
+        // verdict gets its own bucket and a loud line, because it can only mean the aggregator
+        // has drifted from the producer several hundred lines above.
+        int e90_n_evaluated = 0, e90_n_mute = 0, e90_n_contradicted = 0;
+        int e90_n_live_found = 0, e90_n_live_empty = 0, e90_n_live_holes = 0;
+        int e90_n_truncated = 0, e90_n_never_reached = 0, e90_n_guard = 0;
+        int e90_n_ambiguous = 0, e90_n_nondet = 0, e90_n_calpoison = 0;
+        int e90_n_openfail = 0, e90_n_notfound = 0, e90_n_gated = 0, e90_n_unclassified = 0;
+        for (NSUInteger e90_ri = 0; e90_ri < [e90_target_results count]; e90_ri++) {
+            NSDictionary *e90_rr = (NSDictionary *)e90_target_results[e90_ri];
+            NSString *e90_rv = (NSString *)e90_rr[@"target_verdict"];
+            if (e90_rv == nil) { e90_n_unclassified++; }
+            else if ([e90_rv isEqualToString:@"SKIPPED_STAGE_GATE"]) { e90_n_gated++; }
+            else if ([e90_rv isEqualToString:@"SERVICE_NOT_FOUND"]) { e90_n_notfound++; }
+            else if ([e90_rv isEqualToString:@"OPEN_FAILED"]) { e90_n_openfail++; }
+            else if ([e90_rv isEqualToString:@"ORACLE_MUTE"]) { e90_n_mute++; e90_n_evaluated++; }
+            else if ([e90_rv isEqualToString:@"ORACLE_MUTE_CONTRADICTED"]) { e90_n_contradicted++; e90_n_evaluated++; }
+            else if ([e90_rv isEqualToString:@"ORACLE_LIVE_SELECTORS_FOUND"]) { e90_n_live_found++; e90_n_evaluated++; }
+            else if ([e90_rv isEqualToString:@"ORACLE_LIVE_NO_SELECTORS"]) { e90_n_live_empty++; e90_n_evaluated++; }
+            else if ([e90_rv isEqualToString:@"ORACLE_LIVE_NO_SELECTORS_INCOMPLETE_COVERAGE"]) { e90_n_live_holes++; e90_n_evaluated++; }
+            else if ([e90_rv isEqualToString:@"SWEEP_TRUNCATED_NOT_EVALUATED"]) { e90_n_truncated++; }
+            else if ([e90_rv isEqualToString:@"CALIBRATION_TRUNCATED_NOT_EVALUATED"]) { e90_n_truncated++; }
+            else if ([e90_rv isEqualToString:@"CALIBRATION_POISONED_SLOT_NOT_EVALUATED"]) { e90_n_calpoison++; }
+            else if ([e90_rv isEqualToString:@"CALIBRATION_AMBIGUOUS_NOT_EVALUATED"]) { e90_n_ambiguous++; }
+            else if ([e90_rv isEqualToString:@"ORACLE_NONDETERMINISTIC_NOT_EVALUATED"]) { e90_n_nondet++; }
+            else if ([e90_rv isEqualToString:@"SWEEP_HALTED_BY_INVOCATION_GUARD_NOT_EVALUATED"]) { e90_n_guard++; }
+            else if ([e90_rv isEqualToString:@"NOT_EVALUATED"]) { e90_n_never_reached++; }
+            else { e90_n_unclassified++; }
+        }
+        if (e90_n_unclassified > 0) {
+            e90_always([NSString stringWithFormat:@"JB90-E: %d target record(s) carry a verdict this aggregator does not recognise -- the summary counts below are INCOMPLETE and the per-target records are authoritative.", e90_n_unclassified]);
+        }
+
+        // ── UNIVERSAL-CLAIM PREDICATE ───────────────────────────────────────────────────
+        // Audit-2 E90-12: the original guard protected ONE verdict string and read TWO flags,
+        // so with the budget exhausted after a single measured target the run could publish
+        // ORACLE_MUTE_ALL -- a claim about ALL targets built from one. No universal NEGATIVE
+        // may be published unless every not-evaluated bucket is empty, no cross-check failed,
+        // no class was gated away, the run was neither stopped nor out of time, the cursor was
+        // not degraded, and the number of evaluated slots equals the number in scope.
+        BOOL e90_universal_ok = (e90_n_unclassified == 0 && e90_n_never_reached == 0 &&
+                                 e90_n_truncated == 0 && e90_n_guard == 0 && e90_n_ambiguous == 0 &&
+                                 e90_n_nondet == 0 && e90_n_calpoison == 0 && e90_n_openfail == 0 &&
+                                 e90_n_notfound == 0 && e90_n_gated == 0 &&
+                                 e90_budget_exhausted == 0 && e90_aborted_by_stop == 0 &&
+                                 e90_range_mismatches == 0 && e90_hist_mismatches == 0 &&
+                                 e90_class_mismatches == 0 && e90_cursor_degraded == 0 &&
+                                 e90_n_evaluated == e90_slots_inscope && e90_slots_inscope > 0);
+
+        if ([e90_verdict isEqualToString:@"DLSYM_FAIL"]) {
+            // leave it: nothing was measured and the cause is already named
+        } else if (e90_n_evaluated == 0 && (e90_aborted_by_stop || e90_budget_exhausted)) {
+            e90_verdict = e90_aborted_by_stop ? @"ABORTED_BY_STOP" : @"INCOMPLETE_NOT_EVALUATED";
+        } else if (e90_n_evaluated == 0 && (e90_n_openfail + e90_n_notfound) > 0) {
+            e90_verdict = @"NO_TARGETS_OPENED";
+        } else if (e90_n_evaluated == 0) {
+            e90_verdict = @"INCOMPLETE_NOT_EVALUATED";
+        } else if (e90_n_contradicted > 0) {
+            e90_verdict = @"ORACLE_MUTE_CONTRADICTED";
+        } else if (e90_n_live_found > 0 && e90_n_mute > 0) {
+            e90_verdict = @"MIXED_MUTE_AND_LIVE";
+        } else if (e90_n_live_found > 0) {
+            e90_verdict = @"SELECTORS_FOUND";
+        } else if (e90_n_mute > 0 && (e90_n_live_empty + e90_n_live_holes) == 0) {
+            e90_verdict = e90_universal_ok ? @"ORACLE_MUTE_ALL_EVALUATED_TARGETS" : @"ORACLE_MUTE_SO_FAR_PARTIAL_COVERAGE";
+        } else if ((e90_n_live_empty + e90_n_live_holes) > 0 && e90_n_mute == 0) {
+            // A negative is only published as universal when coverage permits it; otherwise the
+            // honest answer is that it was not evaluated. Truncation downgrades a NEGATIVE and
+            // never a positive.
+            if (!e90_universal_ok) { e90_verdict = @"INCOMPLETE_NOT_EVALUATED"; }
+            else { e90_verdict = (e90_n_live_holes > 0) ? @"ORACLE_LIVE_NO_SELECTORS_INCOMPLETE_COVERAGE" : @"ORACLE_LIVE_NO_SELECTORS"; }
+        } else {
+            e90_verdict = @"MIXED_MUTE_AND_LIVE";
+        }
+        // Audit-1 e90-16: an internal inconsistency must be visible in the single field most
+        // likely to be read in isolation. The original downgraded a negative on truncation but
+        // let a POSITIVE stand over a record the vector itself had declared untrustworthy.
+        if ((e90_range_mismatches > 0 || e90_hist_mismatches > 0 || e90_class_mismatches > 0) &&
+            ![e90_verdict isEqualToString:@"DLSYM_FAIL"]) {
+            e90_verdict = [NSString stringWithFormat:@"%@_WITH_FAILED_CROSSCHECK", e90_verdict];
+        }
+
+        // Run-level reconciliation BETWEEN TWO DIFFERENT DERIVATIONS, and nothing else: the
+        // left side counts BadArgument by integer comparison at the decision site, the right
+        // side sums the per-target histograms, which are keyed by the DECODER's formatted
+        // label. They disagree if the decoder's labelling of 0xE00002C2 ever parts company with
+        // the raw predicate. The original "recount" summed the very arrays the counter was
+        // appended to in the same if-branch and could not fail; this one can.
+        BOOL e90_recount_ok = (e90_badarg_hist_total == e90_badarg_total);
+
+        results[@"vecE_verdict"] = e90_verdict;
+        results[@"vecE_targets"] = e90_target_results;
+        results[@"vecE_oracle_mute"] = e90_oracle_mute;                 // @1 mute / @0 live / @(-1) NOT_EVALUATED
+        results[@"vecE_oracle_state"] = e90_oracle_state;               // MUTE/LIVE/AMBIGUOUS/... read THIS
+        results[@"vecE_oracle_mute_value_legend"] = @"1=MUTE, 0=LIVE, -1=NOT_EVALUATED (its boolValue is YES on purpose, so a careless consumer errs toward 'uninterpretable' rather than toward 'live')";
+        results[@"vecE_mute_targets"] = e90_mute_keys;
+        results[@"vecE_budget_exhausted"] = @(e90_budget_exhausted);
+        results[@"vecE_aborted_by_stop"] = @(e90_aborted_by_stop);
+        results[@"vecE_elapsed_ms"] = @((int)e90_elapsed_ms());
+        results[@"vecE_sweep_calls"] = @(e90_calls_made);
+        results[@"vecE_sweep_slots_reused_from_calibration"] = @(e90_reused_total);
+        results[@"vecE_calibration_calls"] = @(e90_cal_calls_made);
+        results[@"vecE_badargument_total_integer_predicate"] = @(e90_badarg_total);
+        results[@"vecE_badargument_total_decoder_histogram"] = @(e90_badarg_hist_total);
+        results[@"vecE_badargument_derivations_agree"] = e90_recount_ok ? @"MATCH" : @"MISMATCH";
+        results[@"vecE_kern_success_replies_total_cal_plus_sweep"] = @(e90_success_total);
+        results[@"vecE_invocation_guard_trips"] = @(e90_guard_trips);
+        results[@"vecE_invocation_guard_threshold"] = @(e90_invoke_guard_max);
+        results[@"vecE_skipped_poison_or_orphan"] = @(e90_skipped_poison);
+        results[@"vecE_poison_selector_entries"] = @([e90_poison count]);
+        results[@"vecE_poison_malformed_lines"] = @(e90_poison_malformed);
+        results[@"vecE_poison_malformed_samples"] = e90_poison_bad_lines;
+        results[@"vecE_calibration_poisoned_slots"] = [e90_cal_poison_slots allObjects];
+        results[@"vecE_cursor_orphans"] = [e90_orphans allObjects];
+        results[@"vecE_cursor_calibration_orphans"] = [e90_cal_orphans allObjects];
+        results[@"vecE_cursor_bytes"] = @(e90_cursor_bytes);
+        results[@"vecE_cursor_degraded"] = @(e90_cursor_degraded);
+        results[@"vecE_cursor_retired"] = @(e90_cursor_retired);
+        results[@"vecE_orphan_lines_persisted_this_run"] = @(e90_orphans_persisted);
+        results[@"vecE_stage3_gate_open"] = e90_stage3_open ? @YES : @NO;
+        results[@"vecE_targets_evaluated"] = @(e90_n_evaluated);
+        results[@"vecE_targets_mute"] = @(e90_n_mute);
+        results[@"vecE_targets_mute_contradicted"] = @(e90_n_contradicted);
+        results[@"vecE_targets_live_with_selectors"] = @(e90_n_live_found);
+        results[@"vecE_targets_live_no_selectors"] = @(e90_n_live_empty);
+        results[@"vecE_targets_live_no_selectors_incomplete_coverage"] = @(e90_n_live_holes);
+        results[@"vecE_targets_measurement_truncated"] = @(e90_n_truncated);
+        results[@"vecE_targets_never_reached"] = @(e90_n_never_reached);
+        results[@"vecE_targets_halted_by_invocation_guard"] = @(e90_n_guard);
+        results[@"vecE_targets_calibration_ambiguous"] = @(e90_n_ambiguous);
+        results[@"vecE_targets_nondeterministic"] = @(e90_n_nondet);
+        results[@"vecE_targets_calibration_poisoned"] = @(e90_n_calpoison);
+        results[@"vecE_targets_open_failed"] = @(e90_n_openfail);
+        results[@"vecE_targets_service_not_found"] = @(e90_n_notfound);
+        results[@"vecE_classes_stage_gated"] = @(e90_n_gated);
+        results[@"vecE_targets_unclassified_verdict"] = @(e90_n_unclassified);
+        results[@"vecE_coverage_crosscheck_failures"] = @(e90_range_mismatches);
+        results[@"vecE_decoder_crosscheck_failures"] = @(e90_hist_mismatches);
+        results[@"vecE_determinism_crosscheck_failures"] = @(e90_nondet_targets);
+        results[@"vecE_provider_class_mismatches"] = @(e90_class_mismatches);
+        results[@"vecE_crosscheck_failed_targets"] = e90_xcheck_failed_keys;
+        results[@"vecE_log_lines_suppressed"] = @(e90_suppressed);
+        results[@"vecE_target_slots_inscope"] = @(e90_slots_inscope);
+        results[@"vecE_target_slots_never_reached"] = @(e90_slots_backfilled);
+        results[@"vecE_classes_gated_total"] = @(e90_classes_gated);
+        results[@"vecE_gate_records_backfilled"] = @(e90_gate_records_backfilled);
+        results[@"vecE_universal_claim_permitted"] = e90_universal_ok ? @YES : @NO;
+        results[@"vecE_method"] = @"arity-mismatch selector-existence oracle: (0 scalars,0 struct,0 out); BadArgument=exists, Unsupported/NoDevice/BadMessageID=absent; mute falsified by any reply off the calibrated baseline";
+        results[@"vecE_caveat"] = @"BadArgument is a LOWER BOUND and is interpretable ONLY where oracle=LIVE: a selector whose true arity is (0,0,0) is invoked instead and shows as KERN_SUCCESS, and on MUTE/AMBIGUOUS targets BadArgument carries no existence information at all.";
+
+        // Checkpoint ONLY this vector's keys. isr_checkpoint runs NSJSONSerialization over
+        // whatever it is handed, and one non-JSON value left in the shared results dictionary
+        // by any sibling vector would make dataWithJSONObject return nil and silently drop the
+        // whole file -- which is precisely the on-disk record a panic would leave us with.
+        NSMutableDictionary *e90_ckpt = [NSMutableDictionary dictionary];
+        for (NSString *e90_k in [results allKeys]) {
+            if ([e90_k isKindOfClass:[NSString class]] && [e90_k hasPrefix:@"vecE_"]) {
+                e90_ckpt[e90_k] = results[e90_k];
+            }
+        }
+        if ([NSJSONSerialization isValidJSONObject:e90_ckpt]) {
+            isr_checkpoint(@"JB90-E.json", e90_ckpt);
+        } else {
+            e90_always(@"JB90-E: checkpoint skipped -- the vecE_ payload is not JSON-serialisable; JB90-E.log, JB90-E-cursor.log and JB90-E-orphans.txt remain the authoritative record.");
+        }
+
+        if (!e90_recount_ok) {
+            e90_always([NSString stringWithFormat:@"JB90-E: RECONCILIATION FAILED: BadArgument counted by integer predicate=%d but summed from the decoder-keyed histograms=%d -- the decoder's labelling and the raw code disagree; treat the per-target histograms as authoritative and investigate before believing any selector list.",
+                        e90_badarg_total, e90_badarg_hist_total]);
+        } else {
+            e90_always([NSString stringWithFormat:@"JB90-E: reconciliation OK: BadArgument by integer predicate=%d == sum of decoder-keyed histograms=%d (two different derivations)", e90_badarg_total, e90_badarg_hist_total]);
+        }
+        e90_always([NSString stringWithFormat:@"JB90-E SUMMARY: verdict=%@ universal_claim_permitted=%@ | evaluated=%d mute=%d contradicted=%d live_with_sel=%d live_empty=%d live_empty_holes=%d | truncated=%d never_reached=%d guard_halted=%d ambiguous=%d nondet=%d calpoison=%d openfail=%d notfound=%d gated_classes=%d unclassified=%d",
+                    e90_verdict, e90_universal_ok ? @"YES" : @"NO",
+                    e90_n_evaluated, e90_n_mute, e90_n_contradicted, e90_n_live_found,
+                    e90_n_live_empty, e90_n_live_holes, e90_n_truncated, e90_n_never_reached,
+                    e90_n_guard, e90_n_ambiguous, e90_n_nondet, e90_n_calpoison,
+                    e90_n_openfail, e90_n_notfound, e90_n_gated, e90_n_unclassified]);
+        e90_always([NSString stringWithFormat:@"JB90-E SUMMARY: sweep_calls=%d reused=%d cal_calls=%d badarg=%d invoked_ok=%d guard_trips=%d skipped_poison=%d | slots_inscope=%d never_reached=%d gated_classes=%d | xcheck fails: coverage=%d decoder=%d determinism=%d provider_class=%d | budget_exhausted=%d stop=%d cursor_degraded=%d elapsed=%dms suppressed=%d | stage3_gate=%@",
+                    e90_calls_made, e90_reused_total, e90_cal_calls_made, e90_badarg_total,
+                    e90_success_total, e90_guard_trips, e90_skipped_poison,
+                    e90_slots_inscope, e90_slots_backfilled, e90_classes_gated,
+                    e90_range_mismatches, e90_hist_mismatches, e90_nondet_targets, e90_class_mismatches,
+                    e90_budget_exhausted, e90_aborted_by_stop, e90_cursor_degraded,
+                    (int)e90_elapsed_ms(), e90_suppressed,
+                    e90_stage3_open ? @"OPEN" : @"CLOSED"]);
+        e90_always([NSString stringWithFormat:@"JB90-E VERDICT: %@", e90_verdict]);
+
+        // ═════════════════════════ RESUMEN JB90 ═════════════════════════════
+        // Seis respuestas en pocas lineas, para que la bitacora del dispositivo
+        // sea legible aunque el watchdog mate la app justo despues.
+        //
+        // PRECEDENCIA DE VEREDICTOS. Z es la unica medicion que puede invalidar a
+        // las demas, y lo hace en un sentido ACOTADO que se dice aqui con todas
+        // sus letras: si z90_scanner_trustworthy != 1, el clasificador de punteros
+        // de banda kernel NO quedo certificado, y entonces cualquier lectura de
+        // tipo "no se hallo ningun puntero de kernel" en ESTA corrida y en las
+        // anteriores (JB86/JB88/JB89-B) es un SILENCIO SIN INTERPRETAR, no una
+        // ausencia medida. Lo que Z NO invalida: los veredictos de B, C y D, que
+        // no escanean bytes sino que leen codigos de retorno, ni el mapa de E, que
+        // se construye con kern_return_t. Esos siguen en pie por su cuenta.
+        NSString *jb90_verdict = [NSString stringWithFormat:
+            @"SURFACE90_Z%d_A%d_B%d_C%d_D%d_E%d",
+            z90_scanner_trustworthy, a90_distinct_published, b90_f13_can_deny,
+            c90_nodes_opened_by_namelen2, d90_open_oracle_can_deny, e90_slots_inscope];
+        results[@"verdict"] = jb90_verdict;
+        results[@"verdict_precedence"] = (z90_scanner_trustworthy == 1)
+            ? @"Z_CERTIFIED: kernel-pointer scanner proven on planted positives and noise negatives; byte-scan silences in this run are measurements"
+            : @"Z_UNTRUSTWORTHY_SCANNER: the kernel-pointer classifier was NOT certified, so every 'no kernel pointer found' reading here and in JB86/JB88/JB89-B is an uninterpreted silence, not a measured absence. Return-code verdicts (B, C, D, E) are unaffected.";
+
+        log(@"JB90: ================= RESUMEN =================");
+        log([NSString stringWithFormat:@"JB90: Z escaner     confiable=%d  (%@)",
+             z90_scanner_trustworthy, z90_verdict]);
+        log([NSString stringWithFormat:@"JB90: A conexion    abiertas=%d clases_uc_distintas=%@ (%@)  tipo->clase: %@  (%@)",
+             a90_opened,
+             (a90_distinct_published >= 0) ? [NSString stringWithFormat:@"%d", a90_distinct_published] : @"NO_EVALUADO",
+             a90_distinct_state, a90_type_selects, a90_verdict]);
+        log([NSString stringWithFormat:@"JB90: B sandbox     llamadas=%d allow=%d deny=%d f13_puede_denegar=%d  C1=%@  (%@)",
+             b90_calls, b90_allow, b90_deny, b90_f13_can_deny, b90_c1_verdict, b90_verdict]);
+        log([NSString stringWithFormat:@"JB90: B motivo      %@", b90_why]);
+        log([NSString stringWithFormat:@"JB90: C meta-sysctl llamadas=%ld nodos_abiertos_namelen2=%d  (%@)",
+             c90_calls, c90_nodes_opened_by_namelen2, c90_verdict]);
+        log([NSString stringWithFormat:@"JB90: D denegacion  intentos=%d exitos=%d notpermitted=%d notprivileged=%d oraculo_puede_denegar=%d  (%@)",
+             d90_sweep_attempts, d90_sweep_success, d90_kr_notpermitted, d90_kr_notprivileged,
+             d90_open_oracle_can_deny, d90_verdict]);
+        log([NSString stringWithFormat:@"JB90: E selectores  llamadas=%d badargument=%d ranuras_en_alcance=%d  (%@)",
+             e90_calls_made, e90_badarg_total, e90_slots_inscope, e90_verdict]);
+        log([NSString stringWithFormat:@"JB90: VEREDICTO: %@", jb90_verdict]);
+
+        // Lecturas que es facil equivocar, dichas explicitamente para que la
+        // bitacora no se interprete mejor de lo que midio.
+        if (z90_scanner_trustworthy != 1) {
+            log(@"JB90: AVISO: el escaner de punteros de kernel NO quedo certificado.");
+            log(@"JB90: AVISO: entonces todo 'kptr=0' de esta corrida y de JB86/JB88/JB89-B");
+            log(@"JB90: AVISO: es un silencio sin interpretar, NO una ausencia medida.");
+        }
+        if (d90_open_oracle_can_deny != 1) {
+            log(@"JB90: AVISO: NINGUNA clase denego la apertura con notpermitted/notprivileged.");
+            log(@"JB90: AVISO: entonces el 'cero denegaciones' de JB89-C queda SIN CERTIFICAR:");
+            log(@"JB90: AVISO: no se demostro que IOServiceOpen pueda decir que no en este proceso.");
+        }
+        if (a90_distinct_published >= 0 && a90_distinct_published < a90_opened) {
+            log([NSString stringWithFormat:@"JB90: AVISO: %d aperturas corresponden a solo %d clases de user client distintas.",
+                 a90_opened, a90_distinct_published]);
+            log(@"JB90: AVISO: contar aperturas como superficies infla la cuenta. No son lo mismo.");
+        }
+        log(@"JB90: ALCANCE: no se enumero ninguna tabla externalMethod completa, no se mapeo");
+        log(@"JB90: ALCANCE: memoria de driver, y AGX/AppleCLCD2 quedaron fuera por el marcador.");
+        log(@"JB90: ALCANCE: JB90 no buscaba el slide y no lo encontro. Audito los instrumentos.");
+
+        isr_append_log(@"JB90-surface.log",
+                       [NSString stringWithFormat:@"VEREDICTO: %@", jb90_verdict]);
+        isr_append_log(@"JB90-surface.log", @"===== JB90 superficie: fin =====");
+        isr_checkpoint(@"JB90-surface-checkpoint.json", results);
+        log(@"JB90: [OK] Completado.");
         done(results);
     });
 }
