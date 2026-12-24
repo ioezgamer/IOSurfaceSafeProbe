@@ -629,5 +629,9 @@ void iosurface_kaslr_definitive(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull 
 /// JB88 — KASLR census: build identity + full sysctl MIB walk + dirfd enumeration + sandbox_check matrix
 void iosurface_kaslr_census(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB89 — KASLR follow-up: sandbox_check filter-13 control + sysctl enumeration by OID
+/// + IOServiceOpen re-test + CrashReporter re-enumeration + kern.slide read by OID
+void iosurface_kaslr_followup(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
