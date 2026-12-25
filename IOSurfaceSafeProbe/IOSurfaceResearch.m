@@ -71703,3 +71703,10574 @@ void iosurface_kaslr_surface(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
         done(results);
     });
 }
+
+
+#pragma mark - JB91: Recuperacion — datos ya medidos, blob de entitlements, identidad por registro y los controles que faltaban
+
+// JB91 no busca el slide. La adjudicacion de JB90 concluyo que la via del KASLR por
+// estas superficies esta contra un muro: la corrida obtuvo cero bytes derivados del
+// kernel, sysctl esta cerrado por los dos extremos y sandbox_check quedo retirado
+// como oraculo. Lo que NO esta agotado es la identidad del user client, y es barato.
+// JB91 es esa via, mas la recuperacion de todo lo que JB90 midio y tiro.
+//
+// Los cinco vectores son de RIESGO CERO por construccion: ninguno llama
+// IOConnectCallMethod, ninguno abre AGX ni AppleCLCD2, ninguno escribe un sysctl,
+// ninguno mapea memoria de driver y ninguno crea fichero fuera de Documents.
+//
+// Z  ESCANER CERTIFICADO Y PUBLICADO — el defecto central de JB90: certifico un
+//    clasificador de punteros de kernel y despues NADIE lo llamo, asi que la corrida
+//    examino cero bytes. Aqui el escaner se publica como facilidad compartida
+//    (z91_classify, z91_scan, z91_dump) con un contador vivo de bytes examinados, y
+//    los vectores B y L le pasan buferes llenados por el kernel. Es la primera vez
+//    en el proyecto que un silencio de bytes podra significar algo.
+// R  RECUPERAR LO YA MEDIDO — JB90 escribio todo en Documents y la interfaz tapo la
+//    mayor parte: 228 celdas de C3, 84 de C4, 40 filas de C, el informe de D y los
+//    seis histogramas de E. Nada se perdio. R los relee de los JSON y los reemite
+//    sin tope. Coste en llamadas al kernel: cero. Responde, entre otras, la unica
+//    pregunta que puede evaluar la columna del filtro 3 de JB88.
+// B  EL BLOB DE ENTITLEMENTS, LEIDO BIEN — JB90 midio su tamano (3461 bytes) y no lo
+//    trajo, porque el reintento estaba condicionado a un magic que la ruta de bufer
+//    corto nunca entrega: codigo muerto, no un paso omitido. B reintenta sin condicion
+//    ante ERANGE, vuelca los 32 bytes crudos antes de interpretar nada, y contrasta
+//    el censo del blob contra SecTaskCopyValueForEntitlement.
+// L  LAS HOJAS sysctl, CON SU CONTENIDO — JB90 leyo 20 hojas y publico solo sus
+//    longitudes, descartando buferes llenados por el kernel con el escaner certificado
+//    en el mismo proceso. L las relee, las vuelca y se las pasa a z91_scan. Incluye
+//    el control que JB90-B probo imprescindible y JB90-C no hizo: un nombre de sysctl
+//    INVENTADO contra el meta-nodo {0,3}. Si resuelve, el 38/40 no mide nada.
+// P  NOMBRAR EL USER CLIENT SIN LA FAMILIA MIG io_object_t — en este sistema toda
+//    rutina de esa familia rechazo los 14 handles de conexion. P va por dos rutas que
+//    no la tocan: las propiedades del proveedor en el IORegistry (IOUserClientClass,
+//    IOUserClientEntitlements) y un recorrido de hijos del proveedor con las seis
+//    conexiones del escalador VIVAS A LA VEZ, con una linea base antes de abrir.
+// S  LOS DOS CONTROLES QUE CIERRAN LA ATRIBUCION — el DENY del filtro 1 de JB90 se
+//    midio con argumentos que NO son rutas, y el filtro 1 es SANDBOX_FILTER_PATH, asi
+//    que no separa "resuelve el nombre" de "rechaza el argumento". S corre el 2x2 que
+//    si lo separa, y contrasta los filtros 0 y 1 contra verdad de terreno que esta
+//    misma corrida ya establecio.
+//
+// Regla epistemica que gobierna los cinco: tres estados, nunca dos. MEDIDO-POSITIVO,
+// MEDIDO-NEGATIVO y NO-EVALUADO son distintos, y un control que falla convierte toda
+// lectura de ese instrumento en NO-EVALUADO, nunca en un hallazgo negativo.
+void iosurface_kaslr_recover(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        atomic_store(&g_isr_stop, false);
+        NSMutableDictionary *results = [NSMutableDictionary dictionary];
+        results[@"probe"] = @"JB91_recover";
+
+        log(@"JB91: ===== RECUPERACION Y ATRIBUCION =====");
+        log(@"JB91: Z=escaner publicado  R=releer lo ya medido  B=blob entitlements");
+        log(@"JB91: L=hojas sysctl con contenido  P=identidad por registro  S=controles sandbox");
+        log(@"JB91: Riesgo cero: sin IOConnectCallMethod, sin AGX/AppleCLCD2, sin escrituras.");
+        isr_append_log(@"JB91-recover.log", @"===== JB91 recuperacion: inicio =====");
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // VECTOR Z — THE CERTIFIED KERNEL-POINTER CLASSIFIER, PUBLISHED AS A SHARED FACILITY
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // Z RUNS FIRST and is the ONLY vector whose symbols the siblings may call. It publishes
+        // z91_classify, z91_scan, z91_dump, z91_bytes_examined and z91_scanner_trustworthy at
+        // this scope, certifies them before any sibling leans on them, and owns the run's
+        // bytes-examined ledger.
+        //
+        // WHY THIS VECTOR EXISTS AT ALL. JB90's Vector Z certified a scanner and then NOTHING IN
+        // THE RUN EVER CALLED IT: every z90_scan / z90_classify call site in that probe is inside
+        // Vector Z itself, so JB90 examined ZERO bytes of kernel-derived data and not one of its
+        // byte-scan silences was admissible under its own rule.
+        //
+        // WHAT THE FILE ACTUALLY SAYS TODAY, CHECKED RATHER THAN RECALLED. An earlier revision of
+        // this comment asserted that IOSurfaceResearch.m:71620 publishes a footer claim reading
+        // "byte-scan silences in this run are measurements", and that this vector was retracting
+        // it. THAT ASSERTION WAS FALSE and is withdrawn here. :71620 is a Vector E SUMMARY
+        // stringWithFormat (sweep_calls / badarg / stage3_gate), not a footer, and the string it
+        // was said to publish no longer exists anywhere in the file. The footer key is
+        // results[@"verdict_precedence"] at :71648-71656, and it ALREADY carries an explicit
+        // CORRECTION comment: on the certified branch it now reads Z_CERTIFIED_BUT_UNUSED — "a
+        // certified instrument that examined nothing licenses no silence ... exactly as Z's own
+        // SCOPE requires" — which AGREES with Z's SCOPE text at :63081-63084. There is no live
+        // contradiction left to retract. Verified by reading those lines, not from memory.
+        //
+        // SO THE JOB IS NOT A RETRACTION, IT IS AN INSTRUMENT. JB90's correction was prose, and
+        // prose regresses. This vector makes the question answerable by a NUMBER: z91_bytes_examined
+        // is a real, running, vector-owned ledger that only z91_scan can increment, and the footer
+        // publishes its final value. If the siblings hand it nothing, the ledger says so and every
+        // silence in this run is NOT_EVALUATED by arithmetic rather than by anyone's good intentions.
+        //
+        // PRE-COMMITTED NEGATIVE OUTCOME FOR THIS VECTOR, written before the code below:
+        //   If ANY gate in the list at the bottom fails, z91_scanner_trustworthy is set to 0,
+        //   the verdict is Z91_UNTRUSTWORTHY_SCANNER, and EVERY band-hit count produced anywhere
+        //   in this run — mine or any sibling's — is VOID. Not "zero", not "nothing found":
+        //   VOID, because the instrument that produced it was never shown to see. A failing Z
+        //   also voids every "found nothing" in the run. That is the outcome that counts as this
+        //   vector failing to find anything, and it is reachable: see the reachability notes on
+        //   the verdict ladder.
+        //
+        // WHAT THIS VECTOR DOES NOT MEASURE is stated in full at the end of the block (SCOPE).
+        // ═══════════════════════════════════════════════════════════════════════════════════
+
+        enum {
+            z91_NCASES       = 16,      // planted certification values
+            z91_CELL_BYTES   = 64,      // isolation cell per planted value
+            z91_CELL_BUF     = z91_NCASES * z91_CELL_BYTES,   // 1024
+            z91_PLANT_A      = 16,      // 8-byte-ALIGNED plant offset in a cell (16 % 8 == 0)
+            z91_PLANT_B      = 36,      // 4-byte-MISALIGNED plant offset       (36 % 8 == 4)
+            z91_FILLER       = 0x5A,    // filler byte; 0x5A5A5A5A5A5A5A5A classifies 0
+            z91_SCAN_SLOTS   = 5,       // class codes 0..4
+            z91_DETAIL_CAP   = 36,      // ROUTINE detail lines to the in-app UI (disk is uncapped)
+            z91_HIT_UI_CAP   = 64,      // per-call band-hit lines to the UI before disk-only
+            z91_HIT_DISK_CAP = 512,     // per-call band-hit lines to DISK before counting only
+            z91_PAC_DISK_CAP = 128,     // per-call PAC-candidate lines to DISK before counting only
+            z91_DUMP_UI_CAP  = 48,      // hex-dump rows to the UI across the whole run
+            z91_OFFLIST_CAP  = 64,      // band offsets retained per z91_scan call
+            z91_DUMP_ROW     = 16,      // bytes per hex-dump row
+            z91_RW_ADDRS     = 3,       // real userland addresses used as a negative control
+            z91_NOT_EVAL     = -1       // the NOT-EVALUATED sentinel for every int counter here
+        };
+
+        // Per-call statistics published alongside z91_scan. A sibling that wants more than the
+        // hit count reads these IMMEDIATELY after its own call — they are overwritten by the
+        // next call, by design, so that a stale read is impossible to mistake for a fresh one.
+        //
+        // CORRECTION CARRIED FROM AUDIT. The previous shape declared z91_cls as unsigned int and
+        // left it at five ZEROS on both refusal paths, so a sibling reading the buckets after a
+        // -1 return saw five measured-looking zeros — indistinguishable from a completed walk in
+        // which every window classified 0. That is rule A (three states, never two) violated
+        // inside the one facility that exists to enforce rule A. The field is now long so it can
+        // carry the sentinel, and BOTH the buckets and the window count are reset to
+        // z91_NOT_EVAL on EVERY entry, before any refusal can return, and put BACK to
+        // z91_NOT_EVAL on the abandoned-on-stop path. They hold 0 only when a walk really ran.
+        typedef struct {
+            long z91_cls[z91_SCAN_SLOTS];   // windows per class code 0..4, or -1 = NOT_EVALUATED
+            long z91_windows;               // windows examined, or -1 = NOT_EVALUATED
+        } z91_scanstats_t;
+
+        // ---- published state ---------------------------------------------------------------
+        // __block because z91_scan and z91_dump write them from inside a block literal. The
+        // declared types are exactly those the sibling vectors were told to expect: long and int.
+        __block long z91_bytes_examined     = 0;    // THE LEDGER. Only z91_scan increments it.
+        __block int  z91_scanner_trustworthy = 0;   // 1 only if every gate below passes.
+
+        // ---- vector-private bookkeeping -----------------------------------------------------
+        __block int  z91_ui_lines           = 0;    // routine detail lines actually shown
+        __block int  z91_ui_suppressed      = 0;    // routine detail lines withheld from the UI
+        __block int  z91_scan_calls         = 0;    // z91_scan entries that completed a walk
+        __block int  z91_scan_refusals      = 0;    // z91_scan entries that returned -1
+        __block int  z91_scan_abandoned     = 0;    // walks abandoned because isr_stopped() fired
+        __block long z91_scan_windows_total = 0;    // windows walked across every completed call
+        __block long z91_scan_hits_total    = 0;    // band hits across every completed call
+        __block int  z91_scan_oor           = 0;    // classifier returned a code outside 0..4
+        __block int  z91_hit_ui_suppressed  = 0;    // band-hit lines withheld from the UI only
+        __block long z91_hit_disk_suppressed = 0;   // band-hit lines past the per-call DISK budget
+        __block long z91_pac_candidates     = 0;    // windows that band ONLY after a PAC strip
+        __block long z91_pac_disk_suppressed = 0;   // PAC lines past the per-call DISK budget
+        __block long z91_tail_bytes_total   = 0;    // bytes credited to the ledger but never classified
+        __block int  z91_dump_calls         = 0;
+        __block int  z91_dump_refusals      = 0;
+        __block long z91_dump_rows_total    = 0;    // rows written to disk
+        __block int  z91_dump_ui_rows       = 0;    // rows shown in the UI
+        __block long z91_dump_ui_suppressed = 0;    // rows written to disk but withheld from UI
+        __block int  z91_dump_truncated     = 0;    // a dump stopped early on isr_stopped()
+        __block z91_scanstats_t z91_last;
+        memset(&z91_last, 0, sizeof(z91_last));
+        for (int z91_init = 0; z91_init < z91_SCAN_SLOTS; z91_init++) {
+            z91_last.z91_cls[z91_init] = (long)z91_NOT_EVAL;
+        }
+        z91_last.z91_windows = (long)z91_NOT_EVAL;
+
+        NSMutableArray *z91_pub_band_offsets    = [NSMutableArray array];  // filled by z91_scan
+        NSMutableArray *z91_inline_band_offsets = [NSMutableArray array];  // filled by the inline walk
+        NSMutableArray *z91_gate_failures       = [NSMutableArray array];
+        NSMutableArray *z91_case_rows           = [NSMutableArray array];
+
+        int      z91_aborted       = 0;
+        NSString *z91_stopped_stage = @"none";
+        NSString *z91_verdict       = @"NOT_EVALUATED";
+
+        // Gates whose condition CANNOT be true for this build. They are retained as guards
+        // against a future edit and are named with an _IDENTITY_GUARD suffix so that nobody —
+        // human or adjudicator — counts them as checks that passed. Rule E: if a check cannot
+        // fail for this build, say so in the log and do not call it a check. This list is
+        // published verbatim in results so the claim is auditable off-device.
+        NSMutableArray *z91_identity_guards = [NSMutableArray array];
+        [z91_identity_guards addObject:@"p1_case_count_IDENTITY_GUARD"];
+        [z91_identity_guards addObject:@"p1_positive_case_count_IDENTITY_GUARD"];
+        [z91_identity_guards addObject:@"p1_negative_case_count_IDENTITY_GUARD"];
+        [z91_identity_guards addObject:@"p1_classifier_out_of_range_IDENTITY_GUARD"];
+        [z91_identity_guards addObject:@"p2_window_loop_disagrees_with_its_own_bound_IDENTITY_GUARD"];
+        [z91_identity_guards addObject:@"p2_clean_window_count_IDENTITY_GUARD"];
+        [z91_identity_guards addObject:@"p2_classifier_out_of_range_IDENTITY_GUARD"];
+        [z91_identity_guards addObject:@"band_offset_list_truncated_comparison_not_elementwise_IDENTITY_GUARD"];
+        [z91_identity_guards addObject:@"p4_refusal_check_count_IDENTITY_GUARD"];
+        [z91_identity_guards addObject:@"p4_acceptance_check_count_IDENTITY_GUARD"];
+        [z91_identity_guards addObject:@"published_scan_out_of_range_class_code_IDENTITY_GUARD"];
+
+        // ---- emitters -----------------------------------------------------------------------
+        // CORRECTION TO JB90. JB90's z90_emit wrote a line to disk ONLY while it was under the
+        // UI cap, so a suppressed line was lost from BOTH artifacts — that is how JB90's Vector C
+        // lost four measured sysctl rows with nothing but a counter to show for it. Here EVERY
+        // line reaches isr_append_log (which fsyncs, so it survives a watchdog or jetsam kill)
+        // and the cap governs the in-app view ONLY. Suppression is always counted and the count
+        // is always reported, including when it is zero.
+        void (^z91_hot)(NSString *) = ^(NSString *z91_line) {        // decisive: never capped
+            if (z91_line == nil) { return; }
+            log(z91_line);
+            isr_append_log(@"JB91-recover.log", z91_line);
+        };
+        void (^z91_emit)(NSString *) = ^(NSString *z91_line) {       // routine detail: UI-capped
+            if (z91_line == nil) { return; }
+            isr_append_log(@"JB91-recover.log", z91_line);
+            if (z91_ui_lines < z91_DETAIL_CAP) { z91_ui_lines++; log(z91_line); }
+            else { z91_ui_suppressed++; }
+        };
+        // Publishes a counter with the NOT-EVALUATED sentinel substituted when the phase that
+        // would have produced it never ran. 0 therefore always means "measured, and clean".
+        NSNumber *(^z91_num)(BOOL, long) = ^NSNumber *(BOOL z91_evaluated, long z91_value) {
+            return z91_evaluated ? @(z91_value) : @(z91_NOT_EVAL);
+        };
+
+        z91_hot(@"JB91-Z: ===== VECTOR Z: certifying and PUBLISHING the kernel-pointer scanner =====");
+        z91_hot(@"JB91-Z: runs FIRST. z91_classify / z91_scan / z91_dump are callable by every sibling.");
+        z91_hot(@"JB91-Z: EXPECTED: PASS. A FAIL here VOIDS every band-hit count and every silence in this run.");
+        z91_hot(@"JB91-Z: LEDGER: z91_bytes_examined is a RUNNING total OWNED BY THIS VECTOR and "
+                 "incremented ONLY by z91_scan. Siblings add to it by calling z91_scan; they must never "
+                 "assign to it. The FOOTER publishes its final value as vecZ_bytes_examined, because a "
+                 "sibling may still be adding to it after Z returns.");
+        z91_hot(@"JB91-Z: ADMISSIBILITY (pre-committed): a sibling's 'found nothing' is a NEGATIVE only "
+                 "if (a) that sibling's own z91_scan call returned >= 0, (b) the final ledger MINUS "
+                 "vecZ_selftest_bytes is non-zero, and (c) the bytes it scanned are not register, isa or "
+                 "otherwise PAC-signed pointer residue (see the PAC blind spot below). Otherwise it is "
+                 "NOT_EVALUATED, however large the ledger is.");
+        z91_hot(@"JB91-Z: ON JB90, CHECKED NOT RECALLED: JB90 ran this ledger at zero -- every z90_scan / "
+                 "z90_classify call site in that probe is inside its own Vector Z -- so it examined zero "
+                 "kernel-derived bytes. Its footer key results[verdict_precedence] "
+                 "(IOSurfaceResearch.m:71648-71656) ALREADY carries that correction and reads "
+                 "Z_CERTIFIED_BUT_UNUSED, agreeing with Z's SCOPE text at :63081-63084. This vector "
+                 "retracts nothing; it replaces prose with a number so the next round cannot regress.");
+
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // THE ONE CANONICAL CLASSIFIER — z91_classify()
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // Reused VERBATIM from JB90 (IOSurfaceResearch.m:63125-63132). Deliberately not
+        // "improved": the project's problem has never been the predicate, it has been five
+        // hand-rolled copies of it. There is exactly one, it is a block so that siblings call it
+        // rather than re-implement it, and it captures nothing, so calling it from any sibling in
+        // this scope is safe.
+        //
+        // RETURN CODES
+        //   0  none              — not a kernel pointer by any rule below
+        //   1  kernel-text-band  — bits 63..36 all set, i.e. 0xFFFFFFF0_xxxxxxxx and above
+        //   2  kernel-data-band  — 0xFFFFFE00_xxxxxxxx .. 0xFFFFFEFF_xxxxxxxx
+        //   3  all-ones noise    — exactly 0xFFFFFFFFFFFFFFFF
+        //   4  sign-extension    — 0xFFFFFFFF_xxxxxxxx, a negative 32-bit int widened to 64
+        //
+        // ORDER IS LOAD-BEARING AND IS KEPT. The text mask 0xFFFFFFF0_00000000 is TRUE for
+        // all-ones and TRUE for every sign-extended negative. Subtract the noise classes first or
+        // the classifier reports the integers -1 and -16 as kernel text — the bug sitting
+        // unguarded elsewhere in this file at :19775, :20206 and :23260 today, and in the same
+        // shape at :18746, :19321, :19488, :19626, :19901, :20103 and :23294: a bare
+        // (val & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL with neither the all-ones nor
+        // the sign-extension case subtracted first.
+        // THOSE LINE NUMBERS WERE VERIFIED BY GREP OVER THIS FILE, NOT RECALLED. An earlier
+        // revision of this comment cited :19759, :20190 and :23244, which are respectively a
+        // local declaration, a comment about a 4KB read and a bare closing brace. A citation that
+        // resolves to unrelated code invites a reader to discount the whole argument, and this
+        // comment is the only place the project's blind-spot argument lives.
+        //
+        // WHY THE PRECEDENCE IS SAFE — the correction JB90 owed and never wrote.
+        // JB90 documented the precedence as a trade with a cost ("KNOWN AND ACCEPTED BLIND SPOT")
+        // and left the size of the cost unstated. It is stateable. Class 4 fires only when bits
+        // 63..32 are ALL ones, i.e. the top word is exactly 0xFFFFFFFF. Kernel text on this target
+        // is addressed 0xFFFFFFF0_xxxxxxxx, whose top word is 0xFFFFFFF0 — four bits short of all
+        // ones. 0xFFFFFFF0 != 0xFFFFFFFF, so the sign-extension rule CANNOT swallow a genuine
+        // kernel text pointer of that form; it can only swallow a pointer in the top 4 GiB of
+        // TTBR1 space, 0xFFFFFFFF_00000000..0xFFFFFFFF_FFFFFFFF. That is the whole cost, and it is
+        // a region kernel text is not expected to occupy here.
+        // THIS IS LABELLED A HYPOTHESIS, NOT A FINDING, because this run measures no kernel
+        // address of any kind. It rests on the published form of iOS kernel text addresses, not on
+        // anything observed in this process. THE OBSERVATION THAT WOULD KILL IT: any corroborated
+        // kernel text pointer, from this project or elsewhere on iPhone14,3 / iOS 27.0, whose top
+        // 32 bits are 0xFFFFFFFF. If that is ever seen, class 4 must be narrowed (e.g. to require
+        // a small magnitude in the low word) and every class-4 tally in this project re-read.
+        // Phase 2 below MEASURES how often the diversion actually fires on the certification
+        // layout and publishes the count, so the blind spot is a number in the log rather than a
+        // sentence in a comment — JB90 exercised it twice and never said so.
+        int (^z91_classify)(uint64_t) = ^int(uint64_t z91_value) {
+            if (z91_value == 0ULL) { return 0; }
+            if (z91_value == 0xFFFFFFFFFFFFFFFFULL) { return 3; }
+            if ((z91_value & 0xFFFFFFFF00000000ULL) == 0xFFFFFFFF00000000ULL) { return 4; }
+            if ((z91_value & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL) { return 1; }
+            if ((z91_value & 0xFFFFFF0000000000ULL) == 0xFFFFFE0000000000ULL) { return 2; }
+            return 0;
+        };
+        NSString *(^z91_class_name)(int) = ^NSString *(int z91_code) {
+            switch (z91_code) {
+                case 0: return @"none";
+                case 1: return @"kernel-text-band";
+                case 2: return @"kernel-data-band";
+                case 3: return @"all-ones-noise";
+                case 4: return @"sign-extension-noise";
+                default: break;
+            }
+            return @"OUT-OF-RANGE";
+        };
+
+        // THE SECOND BLIND SPOT, AND THE ONE THAT WOULD HAVE DEFEATED THIS VECTOR'S PURPOSE.
+        // z91_classify tests the RAW 64-bit word. A kernel pointer that has passed through a
+        // pointer-authentication signing site carries its signature in bits 63..48, so a genuine
+        // 0xFFFFFFF0_xxxxxxxx arrives as 0xNNNN_FFF0_xxxxxxxx and classifies 0. The two most
+        // likely kernel-derived buffers a sibling can obtain on this device — thread-register
+        // residue and an Objective-C / IOKit isa or struct field — are exactly the PAC-bearing
+        // cases, and this project already knows it: the same strip idiom sits at
+        // IOSurfaceResearch.m:25224 (v | 0xFFFF000000000000ULL) and :29034
+        // (isa & 0x0000007FFFFFFFFEULL). Without the counter below, a PAC-shaped silence would be
+        // laundered by this vector's own ledger arithmetic into a MEASURED-NEGATIVE — the precise
+        // JB90 failure the round exists to retire, one layer deeper.
+        // THE STRIPPED PREDICATE IS REPORTED, NEVER GATED, AND NEVER COUNTED AS A BAND HIT,
+        // because forcing sixteen bits to ones onto arbitrary data manufactures matches exactly
+        // as the stride manufactures straddle artifacts. A non-zero count is a CANDIDATE needing
+        // corroboration, never a leak.
+        // DO NOT COPY THE SPELLING AT :25230. That site tests
+        // (stripped & 0xFFFFFF0000000000ULL) == 0xFFFFFFF000000000ULL, whose mask clears bits
+        // 39..36 while the comparand sets them, so the condition is unsatisfiable and
+        // PAC_STRIP_KERNEL there is dead code. Verified by reading the line. The predicate below
+        // uses matched mask/comparand pairs.
+        int (^z91_pac_band)(uint64_t) = ^int(uint64_t z91_raw) {
+            uint64_t z91_stripped = z91_raw | 0xFFFF000000000000ULL;
+            if ((z91_stripped & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL) { return 1; }
+            if ((z91_stripped & 0xFFFFFF0000000000ULL) == 0xFFFFFE0000000000ULL) { return 2; }
+            return 0;
+        };
+
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // THE PUBLISHED SCANNER — z91_scan()
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        //   int z91_scan(const void *buffer, size_t length, NSString *label)
+        //     >= 0  the number of band hits (class 1 or class 2) in the buffer
+        //     -1    NOT_EVALUATED: NULL buffer, or a buffer shorter than one 8-byte window, or a
+        //           walk abandoned because isr_stopped() fired with bytes still unexamined.
+        //
+        // -1 IS NOT A NEGATIVE RESULT. It is a refusal. A caller that prints "0 kernel pointers"
+        // after a -1 is printing a silence it has not earned, which is the precise failure this
+        // vector exists to stop. The two silences are different values on purpose: 0 means the
+        // whole buffer was walked and nothing banded; -1 means no walk happened.
+        //
+        // STRIDE 4, NOT 8, and memcpy rather than a cast. A real IOKit structure routinely puts a
+        // uint32 immediately before a 64-bit pointer, so an 8-stride walk reads that pointer split
+        // across two windows and never sees it. An unaligned 64-bit load through a uint64_t* is
+        // undefined behaviour; memcpy is also the same read path the per-value phase uses, so both
+        // phases certify one mechanism.
+        //
+        // THE LEDGER CONTRACT, AND THE TAIL THE NAME USED TO HIDE. On a completed walk the FULL
+        // length handed in is added to z91_bytes_examined, because "bytes handed to the scanner"
+        // is the quantity the admissibility rule is phrased over. But the walk stops at the last
+        // offset with off + 8 <= len, so for any length that is not a multiple of 4 the trailing
+        // bytes are CREDITED AND NEVER CLASSIFIED — not hypothetical for this project, since the
+        // csops entitlement blob JB90 measured is 3461 bytes, whose last window starts at 3452 and
+        // ends at 3460, leaving byte 3460 credited and unread. The shortfall is now counted in
+        // z91_tail_bytes_total and published, so the name cannot lie:
+        //   classified bytes = ledger - selftest bytes - tail.
+        // On ANY refusal path the ledger is left untouched, so a sibling cannot buy admissibility
+        // with a failed allocation. Both refusal signatures are self-tested below against a
+        // before/after snapshot of the ledger itself.
+        //
+        // STOP HANDLING. If isr_stopped() fires mid-walk the call ABANDONS and returns -1 rather
+        // than returning a partial count. A partial count is a readable-looking negative over a
+        // buffer that was never finished, and that is worse than no answer.
+        //
+        // WATCHDOG BUDGET — A NAMED DEVIATION FROM "NEVER CAP A DECISIVE LINE". isr_append_log
+        // does open+write+fsync+close PER LINE. This block is PUBLISHED, so the loop bound is the
+        // CALLER's length and the hit count is bounded only by the caller's data: a sibling that
+        // hands in a few hundred KB of pointer-dense driver-derived bytes would produce thousands
+        // of fsyncs on a dispatch worker — milliseconds each — and the artifact that exists to
+        // survive a watchdog kill would be the thing that causes one. Z's own 255-window buffers
+        // never expose this; the first sibling with a real buffer does. So per-call DISK budgets
+        // exist, they are stated, and whatever they withhold is reported in a loud, uncapped line
+        // naming the exact number: the hits themselves are still counted in the return value and
+        // in the class buckets, and the offsets are still retained up to z91_OFFLIST_CAP. Nothing
+        // is discarded silently. The in-app view takes a tighter cap again, also counted.
+        // The window body also runs inside an @autoreleasepool, because one autoreleased NSString
+        // per hit with no pool would grow unbounded until the block returned.
+        int (^z91_scan)(const void *, size_t, NSString *) =
+            ^int(const void *z91_buffer, size_t z91_length, NSString *z91_label) {
+            NSString *z91_lbl = (z91_label != nil) ? z91_label : @"<unlabelled>";
+
+            // Reset the published per-call stats on EVERY entry, BEFORE any refusal can return,
+            // to NOT_EVALUATED and not to zero, so a caller reusing them across calls cannot read
+            // a stale value, nor a refusal, as a measured zero.
+            for (int z91_slot = 0; z91_slot < z91_SCAN_SLOTS; z91_slot++) {
+                z91_last.z91_cls[z91_slot] = (long)z91_NOT_EVAL;
+            }
+            z91_last.z91_windows = (long)z91_NOT_EVAL;
+            [z91_pub_band_offsets removeAllObjects];
+
+            if (z91_buffer == NULL || z91_length < 8) {
+                z91_scan_refusals++;
+                isr_append_log(@"JB91-recover.log", [NSString stringWithFormat:
+                    @"JB91-Z: scan REFUSED label=%@ buf=%@ len=%zu -> -1 NOT_EVALUATED "
+                     "(ledger UNCHANGED at %ld bytes; buckets left at NOT_EVALUATED, not 0)",
+                    z91_lbl, (z91_buffer == NULL) ? @"NULL" : @"non-NULL",
+                    z91_length, z91_bytes_examined]);
+                return -1;
+            }
+
+            // A walk is now certain to start, so the buckets become measurable zeros.
+            for (int z91_slot = 0; z91_slot < z91_SCAN_SLOTS; z91_slot++) { z91_last.z91_cls[z91_slot] = 0L; }
+
+            const unsigned char *z91_p = (const unsigned char *)z91_buffer;
+            long z91_windows = 0;
+            int  z91_hits = 0;
+            int  z91_hit_ui_shown = 0;
+            int  z91_hit_ui_held = 0;
+            int  z91_hit_disk_held = 0;
+            int  z91_pac_this_call = 0;
+            int  z91_pac_disk_held = 0;
+            int  z91_stopped_mid = 0;
+            for (size_t z91_off = 0; z91_off + 8 <= z91_length; z91_off += 4) {
+                if (isr_stopped()) { z91_stopped_mid = 1; break; }
+                @autoreleasepool {
+                    uint64_t z91_word = 0ULL;
+                    memcpy(&z91_word, z91_p + z91_off, 8);
+                    int z91_code = z91_classify(z91_word);
+                    if (z91_code >= 0 && z91_code <= 4) { z91_last.z91_cls[z91_code] += 1L; }
+                    else { z91_scan_oor++; }
+                    z91_windows++;
+                    // PAC BLIND SPOT — MEASURED AND REPORTED, NEVER COUNTED AS A BAND HIT.
+                    // Only windows the RAW predicate called 0 are offered to the stripped one, so
+                    // this never double-counts a real band hit and never reclassifies the
+                    // all-ones or sign-extension plants (they are codes 3 and 4, not 0).
+                    if (z91_code == 0 && z91_pac_band(z91_word) != 0) {
+                        z91_pac_candidates++;
+                        z91_pac_this_call++;
+                        if (z91_pac_this_call <= z91_PAC_DISK_CAP) {
+                            isr_append_log(@"JB91-recover.log", [NSString stringWithFormat:
+                                @"JB91-Z: PAC-CANDIDATE (NOT a band hit) label=%@ off=%zu raw=0x%016llX "
+                                 "stripped=0x%016llX class_after_strip=%d -- raw classified 0; this is an "
+                                 "UPPER BOUND full of noise and requires corroboration",
+                                z91_lbl, z91_off, (unsigned long long)z91_word,
+                                (unsigned long long)(z91_word | 0xFFFF000000000000ULL),
+                                z91_pac_band(z91_word)]);
+                        } else {
+                            z91_pac_disk_held++;
+                            z91_pac_disk_suppressed++;
+                        }
+                    }
+                    if (z91_code == 1 || z91_code == 2) {
+                        z91_hits++;
+                        if ([z91_pub_band_offsets count] < (NSUInteger)z91_OFFLIST_CAP) {
+                            [z91_pub_band_offsets addObject:@((long)z91_off)];
+                        }
+                        if (z91_hits <= z91_HIT_DISK_CAP) {
+                            NSString *z91_hitline = [NSString stringWithFormat:
+                                @"JB91-Z: *** BAND HIT label=%@ off=%zu val=0x%016llX class=%d(%@)",
+                                z91_lbl, z91_off, (unsigned long long)z91_word,
+                                z91_code, z91_class_name(z91_code)];
+                            isr_append_log(@"JB91-recover.log", z91_hitline);
+                            if (z91_hit_ui_shown < z91_HIT_UI_CAP) { z91_hit_ui_shown++; log(z91_hitline); }
+                            else { z91_hit_ui_held++; z91_hit_ui_suppressed++; }
+                        } else {
+                            z91_hit_disk_held++;
+                            z91_hit_disk_suppressed++;
+                        }
+                    }
+                }
+            }
+
+            if (z91_stopped_mid) {
+                // Work remained. Refuse rather than hand back a partial count, and put the
+                // published buckets BACK to NOT_EVALUATED beside the window count, so a caller
+                // cannot read the partial tallies as a measured distribution.
+                z91_scan_abandoned++;
+                z91_scan_refusals++;
+                for (int z91_slot = 0; z91_slot < z91_SCAN_SLOTS; z91_slot++) {
+                    z91_last.z91_cls[z91_slot] = (long)z91_NOT_EVAL;
+                }
+                z91_last.z91_windows = (long)z91_NOT_EVAL;
+                NSString *z91_abline = [NSString stringWithFormat:
+                    @"JB91-Z: scan ABANDONED on stop label=%@ len=%zu windows_done=%ld -> -1 "
+                     "NOT_EVALUATED (ledger UNCHANGED at %ld bytes; a partial count is NOT a result)",
+                    z91_lbl, z91_length, z91_windows, z91_bytes_examined];
+                log(z91_abline);
+                isr_append_log(@"JB91-recover.log", z91_abline);
+                return -1;
+            }
+
+            z91_last.z91_windows = z91_windows;
+            // The ledger credits bytes HANDED IN; the walk covers only up to the last window
+            // start. Counting the shortfall keeps the published name from lying.
+            {
+                long z91_covered = (z91_windows > 0) ? ((z91_windows - 1L) * 4L + 8L) : 0L;
+                long z91_tail    = (long)z91_length - z91_covered;
+                if (z91_tail > 0) {
+                    z91_tail_bytes_total += z91_tail;
+                    isr_append_log(@"JB91-recover.log", [NSString stringWithFormat:
+                        @"JB91-Z: LEDGER TAIL label=%@ len=%zu covered=%ld unexamined_tail=%ld "
+                         "(credited to the ledger, NOT classified)",
+                        z91_lbl, z91_length, z91_covered, z91_tail]);
+                }
+            }
+            z91_bytes_examined     += (long)z91_length;
+            z91_scan_windows_total += z91_windows;
+            z91_scan_hits_total    += (long)z91_hits;
+            z91_scan_calls++;
+
+            NSString *z91_sum = [NSString stringWithFormat:
+                @"JB91-Z: scan label=%@ len=%zu windows=%ld hits=%d classes=[%ld,%ld,%ld,%ld,%ld] "
+                 "pac_candidates=%d(NOT hits) ledger_now=%ld ui_held_this_call=%d",
+                z91_lbl, z91_length, z91_windows, z91_hits,
+                z91_last.z91_cls[0], z91_last.z91_cls[1], z91_last.z91_cls[2],
+                z91_last.z91_cls[3], z91_last.z91_cls[4],
+                z91_pac_this_call, z91_bytes_examined, z91_hit_ui_held];
+            log(z91_sum);
+            isr_append_log(@"JB91-recover.log", z91_sum);
+            if (z91_hit_ui_held > 0) {
+                NSString *z91_held = [NSString stringWithFormat:
+                    @"JB91-Z: *** %d band-hit line(s) for label=%@ were written to JB91-recover.log "
+                     "but withheld from this view. NOTHING WAS DISCARDED.",
+                    z91_hit_ui_held, z91_lbl];
+                log(z91_held);
+                isr_append_log(@"JB91-recover.log", z91_held);
+            }
+            if (z91_hit_disk_held > 0) {
+                NSString *z91_dh = [NSString stringWithFormat:
+                    @"JB91-Z: *** %d band-hit line(s) for label=%@ EXCEEDED the %d-line per-call disk "
+                     "budget and were NOT written. The hits ARE counted in the returned total and in "
+                     "the class buckets; only their individual lines are missing. A buffer this "
+                     "band-dense must be re-scanned in smaller pieces to recover them.",
+                    z91_hit_disk_held, z91_lbl, (int)z91_HIT_DISK_CAP];
+                log(z91_dh);
+                isr_append_log(@"JB91-recover.log", z91_dh);
+            }
+            if (z91_pac_disk_held > 0) {
+                NSString *z91_ph = [NSString stringWithFormat:
+                    @"JB91-Z: *** %d PAC-candidate line(s) for label=%@ EXCEEDED the %d-line per-call "
+                     "disk budget and were NOT written. They ARE counted in vecZ_pac_candidates.",
+                    z91_pac_disk_held, z91_lbl, (int)z91_PAC_DISK_CAP];
+                log(z91_ph);
+                isr_append_log(@"JB91-recover.log", z91_ph);
+            }
+            return z91_hits;
+        };
+
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // THE PUBLISHED DUMPER — z91_dump()
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // Hex + ASCII, 16 bytes per row. Every row is written to the fsynced log; the in-app view
+        // takes at most z91_DUMP_UI_CAP rows ACROSS THE WHOLE RUN because a dump is routine
+        // detail, not a decisive line. The number withheld is counted and reported, always.
+        // A NULL buffer or a zero length is a REFUSAL, counted separately from "dumped nothing".
+        // If isr_stopped() fires mid-dump the dump stops and sets z91_dump_truncated, so a short
+        // dump can never be mistaken for a short buffer.
+        void (^z91_dump)(const void *, size_t, NSString *) =
+            ^(const void *z91_buffer, size_t z91_length, NSString *z91_label) {
+            NSString *z91_lbl = (z91_label != nil) ? z91_label : @"<unlabelled>";
+            if (z91_buffer == NULL || z91_length == 0) {
+                z91_dump_refusals++;
+                NSString *z91_rline = [NSString stringWithFormat:
+                    @"JB91-Z: dump REFUSED label=%@ buf=%@ len=%zu -> NOT_EVALUATED (no rows)",
+                    z91_lbl, (z91_buffer == NULL) ? @"NULL" : @"non-NULL", z91_length];
+                log(z91_rline);
+                isr_append_log(@"JB91-recover.log", z91_rline);
+                return;
+            }
+            z91_dump_calls++;
+            const unsigned char *z91_p = (const unsigned char *)z91_buffer;
+            NSString *z91_head = [NSString stringWithFormat:
+                @"JB91-Z: dump label=%@ len=%zu rows=%zu", z91_lbl, z91_length,
+                (z91_length + (size_t)z91_DUMP_ROW - 1) / (size_t)z91_DUMP_ROW];
+            log(z91_head);
+            isr_append_log(@"JB91-recover.log", z91_head);
+            for (size_t z91_base = 0; z91_base < z91_length; z91_base += (size_t)z91_DUMP_ROW) {
+                if (isr_stopped()) {
+                    z91_dump_truncated = 1;
+                    NSString *z91_tline = [NSString stringWithFormat:
+                        @"JB91-Z: dump TRUNCATED on stop label=%@ at +%zu of %zu",
+                        z91_lbl, z91_base, z91_length];
+                    log(z91_tline);
+                    isr_append_log(@"JB91-recover.log", z91_tline);
+                    break;
+                }
+                @autoreleasepool {
+                    size_t z91_n = z91_length - z91_base;
+                    if (z91_n > (size_t)z91_DUMP_ROW) { z91_n = (size_t)z91_DUMP_ROW; }
+                    NSMutableString *z91_hex = [NSMutableString string];
+                    char z91_ascii[z91_DUMP_ROW + 1];
+                    for (size_t z91_k = 0; z91_k < z91_n; z91_k++) {
+                        unsigned char z91_b = z91_p[z91_base + z91_k];
+                        [z91_hex appendFormat:@"%02X ", (unsigned int)z91_b];
+                        z91_ascii[z91_k] = (z91_b >= 0x20 && z91_b <= 0x7E) ? (char)z91_b : '.';
+                    }
+                    z91_ascii[z91_n] = '\0';
+                    NSString *z91_astr = [NSString stringWithUTF8String:z91_ascii];
+                    if (z91_astr == nil) { z91_astr = @"<non-utf8>"; }
+                    NSString *z91_row = [NSString stringWithFormat:
+                        @"JB91-Z: dump %@ +%04zu  %@ |%@|", z91_lbl, z91_base, z91_hex, z91_astr];
+                    isr_append_log(@"JB91-recover.log", z91_row);
+                    z91_dump_rows_total++;
+                    if (z91_dump_ui_rows < z91_DUMP_UI_CAP) { z91_dump_ui_rows++; log(z91_row); }
+                    else { z91_dump_ui_suppressed++; }
+                }
+            }
+        };
+
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // THE CERTIFICATION SET — JB90 Phase 1's sixteen values, unchanged
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // Kept value-for-value and expectation-for-expectation from IOSurfaceResearch.m:63284-63307
+        // so that a disagreement between this run and JB90 is a real disagreement and not a
+        // difference of table. Six positives must fire with their EXACT code; ten negatives must
+        // not band. Cases 11 and 14 are the ones that catch a mask a nibble too wide or an
+        // endianness error; cases 4, 6 and 12 are the ones that make the precedence falsifiable.
+        const uint64_t z91_case_val[z91_NCASES] = {
+            0x0000000000000000ULL,   //  0 NEG — zero
+            0xFFFFFFF007004000ULL,   //  1 POS — classic iOS kernel text base
+            0xFFFFFE0012345678ULL,   //  2 POS — kernel data / physmap band
+            0xFFFFFFF0ABCDEF00ULL,   //  3 POS — text band, high nibbles set
+            0xFFFFFFFFFFFFFFFFULL,   //  4 NEG — all ones
+            0x00000001041A8000ULL,   //  5 NEG — synthetic userland address
+            0xFFFFFFFFFFFFFFF0ULL,   //  6 NEG — sign-extended -16
+            0x4847464544434241ULL,   //  7 NEG — ASCII "ABCDEFGH" little-endian
+            0x3837363534333231ULL,   //  8 NEG — ASCII "12345678"
+            0x2020202020202020ULL,   //  9 NEG — eight spaces
+            0xFFFFFFF000000000ULL,   // 10 POS — exact text-band floor
+            0x00000000FFFFFFF0ULL,   // 11 NEG — text pointer with bytes reversed
+            0xFFFFFFFFF0000000ULL,   // 12 NEG — another sign-extended form
+            0xFFFFFE0000000000ULL,   // 13 POS — exact data-band floor
+            0xFFFFFD0012345678ULL,   // 14 NEG — one unit BELOW the data band
+            0xFFFFFFF8DEADBEEFULL    // 15 POS — upper text band, self-consistency
+        };
+        const int z91_case_exp[z91_NCASES] = { 0,1,2,1,3,0,4,0,0,0,1,0,4,2,0,1 };
+        const char *z91_case_name[z91_NCASES] = {
+            "zero", "text_classic_base", "data_band_mid", "text_high_nibbles",
+            "all_ones", "userland_synthetic", "signext_minus16", "ascii_ABCDEFGH",
+            "ascii_12345678", "ascii_spaces", "text_band_floor", "byteswapped_text",
+            "signext_wide", "data_band_floor", "just_below_data_band", "text_band_upper"
+        };
+
+        // Expectations DERIVED from the table and from the declared geometry, never from the scan.
+        // This is the independent side of the gates below that HAVE an independent side; the ones
+        // that do not are named _IDENTITY_GUARD and are not reported as checks.
+        int z91_table_pos_cases = 0;
+        for (int z91_ti = 0; z91_ti < z91_NCASES; z91_ti++) {
+            if (z91_case_exp[z91_ti] == 1 || z91_case_exp[z91_ti] == 2) { z91_table_pos_cases++; }
+        }
+        const int  z91_expected_plant_band  = 2 * z91_table_pos_cases;                   // 12
+        const long z91_windows_arith        = ((long)z91_CELL_BUF - 8L) / 4L + 1L;       // 255
+        const long z91_first_band_off_exp   = (long)z91_CELL_BYTES + (long)z91_PLANT_A;  // 80
+        const long z91_straddle_geom_exp    = 4L * (long)z91_NCASES;                     // 64
+        const long z91_plant_geom_exp       = 2L * (long)z91_NCASES;                     // 32
+        const long z91_clean_geom_exp       = z91_windows_arith - z91_straddle_geom_exp
+                                                                - z91_plant_geom_exp;    // 159
+
+        // ---- phase-1 tallies ----
+        BOOL z91_p1_done = NO;
+        int z91_p1_run = 0, z91_p1_exact = 0, z91_p1_oor = 0;
+        int z91_p1_pos_total = 0, z91_p1_pos_fired = 0, z91_p1_pos_exact = 0;
+        int z91_p1_neg_total = 0, z91_p1_neg_banded = 0, z91_p1_neg_exact = 0;
+        // ---- phase-1b (PAC blindness demonstration) tallies ----
+        BOOL z91_p1b_done = NO;
+        int z91_pacdemo_rows = 0, z91_pacdemo_blind = 0, z91_pacdemo_recovered = 0;
+        // ---- phase-2 tallies ----
+        BOOL z91_p2_done = NO;
+        long z91_p2_windows = 0;
+        unsigned int z91_p2_cls[z91_SCAN_SLOTS];
+        int z91_p2_oor = 0;
+        long z91_p2_plant = 0, z91_p2_plant_exact = 0, z91_p2_plant_band = 0;
+        long z91_p2_align = 0, z91_p2_align_exact = 0, z91_p2_misalign = 0, z91_p2_misalign_exact = 0;
+        long z91_p2_pos_missed = 0, z91_p2_neg_banded = 0;
+        long z91_p2_clean = 0, z91_p2_clean_band = 0;
+        long z91_p2_straddle = 0, z91_p2_straddle_band = 0;
+        long z91_p2_band_windows = 0;    // ALL banded windows, whatever their category
+        long z91_p2_pac = 0;             // PAC candidates seen by the inline walk
+        long z91_p2_first_band = -2;     // -2 = walk completed and nothing banded; -1 = NOT_EVALUATED
+        long z91_tmask_windows = 0, z91_tmask_diverted = 0;
+        long z91_tmask_div_allones = 0, z91_tmask_div_signext = 0;
+        long z91_tmask_straddle = 0, z91_tmask_straddle_div = 0;
+        // ---- phase-2b tallies ----
+        BOOL z91_p2b_done = NO;
+        int  z91_pub_hits = z91_NOT_EVAL, z91_pub_slot_mismatch = 0;
+        long z91_pub_windows = (long)z91_NOT_EVAL;
+        int  z91_off_match = 0, z91_off_mismatch = 0, z91_off_countdiff = 0;
+        int  z91_pub_offcount = z91_NOT_EVAL, z91_inline_offcount = z91_NOT_EVAL;
+        NSArray *z91_pub_off_published = nil;
+        // ---- phase-3 (real-world negative control) tallies ----
+        BOOL z91_p3_done = NO;
+        int  z91_rw_evaluated = 0, z91_rw_clean = 0, z91_rw_banded = 0;
+        int  z91_rw_scan_hits = z91_NOT_EVAL;
+        int  z91_sym_stripped = 0;
+        // ---- phase-4 (refusal signatures + acceptance control) tallies ----
+        // TWO propositions, TWO counter pairs, TWO gate names. Pooling them, as an earlier
+        // revision did, lets the ACCEPTANCE control fail under the name "refusal_signature_wrong",
+        // which asserts the opposite defect and points an adjudicator at the wrong mechanism.
+        BOOL z91_p4_done = NO;
+        int  z91_ref_checks = 0, z91_ref_ok = 0;   // refusal signatures ONLY (NULL, 4-byte)
+        int  z91_acc_checks = 0, z91_acc_ok = 0;   // acceptance control ONLY (8-byte, must be walked)
+        // ---- phase-5 (dumper exercise) tallies ----
+        BOOL z91_p5_done = NO;
+        long z91_dump_rows_before = 0, z91_dump_rows_after = 0;
+        int  z91_dump_refusal_seen = 0;
+
+        memset(z91_p2_cls, 0, sizeof(z91_p2_cls));
+
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // PHASE 1 — direct classification of the sixteen planted values
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // PRE-COMMITTED EXPECTATION: 16/16 exact; 6 positives fire with exact codes; 0 of the 10
+        // negatives band. Any deviation IS the answer, not a defect in the test.
+        // The value is written into a byte array and read back with memcpy rather than handed to
+        // the classifier as a literal, so this phase exercises the same load path the walk uses.
+        if (isr_stopped()) {
+            z91_aborted = 1;
+            z91_stopped_stage = @"before-phase1";
+        } else {
+            z91_hot(@"JB91-Z: PHASE 1 — direct classification of 16 planted values (JB90's table, unchanged)");
+            for (int z91_i = 0; z91_i < z91_NCASES; z91_i++) {
+                if (isr_stopped()) { z91_aborted = 1; z91_stopped_stage = @"phase1"; break; }
+                unsigned char z91_tmp[8];
+                uint64_t z91_rb = 0ULL;
+                memcpy(z91_tmp, &z91_case_val[z91_i], 8);
+                memcpy(&z91_rb, z91_tmp, 8);
+                int z91_got = z91_classify(z91_rb);
+                int z91_exp = z91_case_exp[z91_i];
+                BOOL z91_is_pos = (z91_exp == 1 || z91_exp == 2);
+                BOOL z91_banded = (z91_got == 1 || z91_got == 2);
+
+                z91_p1_run++;
+                if (z91_got < 0 || z91_got > 4) { z91_p1_oor++; }
+                if (z91_got == z91_exp) { z91_p1_exact++; }
+                if (z91_is_pos) {
+                    z91_p1_pos_total++;
+                    if (z91_banded) { z91_p1_pos_fired++; }
+                    if (z91_got == z91_exp) { z91_p1_pos_exact++; }
+                } else {
+                    z91_p1_neg_total++;
+                    if (z91_banded) { z91_p1_neg_banded++; }
+                    if (z91_got == z91_exp) { z91_p1_neg_exact++; }
+                }
+
+                NSString *z91_nm = [NSString stringWithUTF8String:z91_case_name[z91_i]];
+                if (z91_nm == nil) { z91_nm = @"<non-utf8>"; }
+                NSString *z91_line = [NSString stringWithFormat:
+                    @"JB91-Z: case %02d %@ 0x%016llX %@ exp=%d(%@) got=%d(%@) %@",
+                    z91_i, z91_nm, (unsigned long long)z91_case_val[z91_i],
+                    z91_is_pos ? @"POS" : @"NEG",
+                    z91_exp, z91_class_name(z91_exp), z91_got, z91_class_name(z91_got),
+                    (z91_got == z91_exp) ? @"OK" : @"*** MISMATCH ***"];
+                // A mismatch is decisive and bypasses the UI cap; an OK row is routine detail.
+                if (z91_got == z91_exp) { z91_emit(z91_line); } else { z91_hot(z91_line); }
+
+                NSMutableDictionary *z91_row = [NSMutableDictionary dictionary];
+                z91_row[@"idx"]      = @(z91_i);
+                z91_row[@"name"]     = z91_nm;
+                z91_row[@"value"]    = [NSString stringWithFormat:@"0x%016llX",
+                                        (unsigned long long)z91_case_val[z91_i]];
+                z91_row[@"kind"]     = z91_is_pos ? @"POSITIVE" : @"NEGATIVE";
+                z91_row[@"expected"] = @(z91_exp);
+                z91_row[@"observed"] = @(z91_got);
+                z91_row[@"match"]    = (z91_got == z91_exp) ? @YES : @NO;
+                [z91_case_rows addObject:z91_row];
+            }
+            if (z91_aborted == 0) { z91_p1_done = YES; }
+        }
+        // Printed unconditionally and marked evaluated=, because with the phase skipped these read
+        // "fired=0/0 ... banded=0/0", which a human scanning the on-disk log takes for a clean pass.
+        z91_hot([NSString stringWithFormat:
+            @"JB91-Z: P1 POSITIVES fired=%d/%d exact=%d/%d (fired means class 1 or 2) evaluated=%@",
+            z91_p1_pos_fired, z91_p1_pos_total, z91_p1_pos_exact, z91_p1_pos_total,
+            z91_p1_done ? @"YES" : @"NO"]);
+        z91_hot([NSString stringWithFormat:
+            @"JB91-Z: P1 NEGATIVES falsely_banded=%d/%d (want 0) exact=%d/%d out_of_range=%d evaluated=%@",
+            z91_p1_neg_banded, z91_p1_neg_total, z91_p1_neg_exact, z91_p1_neg_total,
+            z91_p1_oor, z91_p1_done ? @"YES" : @"NO"]);
+
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // PHASE 1b — DEMONSTRATING the PAC blind spot instead of asserting it
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // Rule F says a believed mechanism must be labelled a hypothesis with its killing
+        // observation named. The PAC blind spot can do better than that here, because it is
+        // demonstrable in-process at zero risk: take each of the six planted POSITIVES, overwrite
+        // bits 63..48 with a fake 16-bit signature, and show that z91_classify — the block every
+        // sibling will call — returns 0 on a value that IS a kernel pointer. Then show the
+        // stripped predicate recovers it.
+        // THIS IS A DEMONSTRATION, NOT A CHECK, AND IT IS NOT GATED. Both outcomes are fixed by
+        // arithmetic for any fake signature other than 0xFFFF (0x1234FFF0 is neither 0xFFFFFFFF
+        // nor 0xFFFFFFF_, so class 4 and class 1 both miss; OR-ing 0xFFFF back restores the top
+        // word exactly), so it cannot come back any other way and must not be counted as a passed
+        // control. What it buys is that the blind spot is now a measured row in the log rather
+        // than a sentence in a comment, and the admissibility rule's clause (c) has evidence.
+        // PRE-COMMITTED: 6 rows, 6 blind, 6 recovered.
+        if (z91_aborted == 0 && !isr_stopped()) {
+            z91_hot(@"JB91-Z: PHASE 1b — PAC blind spot DEMONSTRATED (reported, deliberately NOT gated)");
+            for (int z91_i = 0; z91_i < z91_NCASES; z91_i++) {
+                if (isr_stopped()) { z91_aborted = 1; z91_stopped_stage = @"phase1b"; break; }
+                if (!(z91_case_exp[z91_i] == 1 || z91_case_exp[z91_i] == 2)) { continue; }
+                uint64_t z91_signed_ptr = (z91_case_val[z91_i] & 0x0000FFFFFFFFFFFFULL)
+                                        | 0x1234000000000000ULL;
+                int z91_raw_code   = z91_classify(z91_signed_ptr);
+                int z91_strip_code = z91_pac_band(z91_signed_ptr);
+                z91_pacdemo_rows++;
+                if (z91_raw_code == 0) { z91_pacdemo_blind++; }
+                if (z91_strip_code == z91_case_exp[z91_i]) { z91_pacdemo_recovered++; }
+                z91_emit([NSString stringWithFormat:
+                    @"JB91-Z: P1b case %02d true=0x%016llX pac=0x%016llX raw_class=%d(%@) "
+                     "stripped_class=%d(%@) blind=%@ recovered=%@",
+                    z91_i, (unsigned long long)z91_case_val[z91_i],
+                    (unsigned long long)z91_signed_ptr,
+                    z91_raw_code, z91_class_name(z91_raw_code),
+                    z91_strip_code, z91_class_name(z91_strip_code),
+                    (z91_raw_code == 0) ? @"YES" : @"NO",
+                    (z91_strip_code == z91_case_exp[z91_i]) ? @"YES" : @"NO"]);
+            }
+            if (z91_aborted == 0) { z91_p1b_done = YES; }
+        } else if (z91_aborted == 0) {
+            // Same reachability argument as phase 2b's single else-arm, and applied here for the
+            // same reason: phase 1 sets z91_p1_done whenever z91_aborted is still 0 after its
+            // loop, and sets z91_aborted on every other path, so (z91_aborted == 0) implies
+            // (z91_p1_done == YES). A "phase 1 did not complete" arm here would be UNREACHABLE BY
+            // CONSTRUCTION — the JB89 defect class — so it is not written. The only reachable
+            // reason to arrive here is a stop that landed between the two phases.
+            z91_aborted = 1;
+            z91_stopped_stage = @"before-phase1b";
+            z91_hot(@"JB91-Z: P1b NOT_EVALUATED -- stop fired between phase 1 and phase 1b.");
+        }
+        z91_hot([NSString stringWithFormat:
+            @"JB91-Z: P1b PAC BLIND SPOT rows=%d blind_to_raw_predicate=%d recovered_by_strip=%d "
+             "evaluated=%@ -- REPORTED, NOT GATED: both outcomes are fixed by arithmetic for this "
+             "fake signature, so this is a demonstration and NOT a passed control.",
+            z91_pacdemo_rows, z91_pacdemo_blind, z91_pacdemo_recovered,
+            z91_p1b_done ? @"YES" : @"NO"]);
+
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // PHASE 2 — stride-4 INLINE walk over a planted buffer (aligned AND misaligned plants)
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // Phase 1 proves the PREDICATE. Phase 2 proves the WALK: that a 4-byte stride actually
+        // visits and correctly classifies a pointer at an offset that is not 8-aligned. Aligned
+        // and misaligned plants are counted SEPARATELY, because that is the headline claim of the
+        // design and a claim with no counter of its own cannot be reported as the thing that failed.
+        //
+        // LAYOUT: 16 cells of 64 bytes, each holding the SAME value twice — at +16 (8-ALIGNED) and
+        // at +36 (36 % 8 == 4, MISALIGNED). Everything else is filler 0x5A, whose 8-byte window
+        // 0x5A5A5A5A5A5A5A5A classifies 0; filler 0x00 or 0xFF would have manufactured class 3 and
+        // class 4 hits out of nothing. Geometry reused from JB90 so the numbers are comparable.
+        //
+        // THREE WINDOW CATEGORIES, decided from a byte map rather than hard-coded offsets, so the
+        // categorisation cannot drift from the layout:
+        //   PLANT    — window starts exactly on a planted value. The assertion set.
+        //   STRADDLE — window overlaps a plant without starting on one. REPORTED, not gated clean.
+        //   CLEAN    — window lies wholly in filler. Must produce ZERO band hits.
+        //
+        // THE STRADDLE FINDING, carried forward because it is the single most important operational
+        // fact this vector hands the rest of the run: a stride-4 walk necessarily reads windows made
+        // of half one value and half another, and such a window can classify as kernel text with NO
+        // kernel pointer present. With 0xFFFFFFFFFFFFFFF0 planted at +16, the window at +12 reads
+        // 0xFFFFFFF05A5A5A5A — a textbook class-1 hit manufactured out of filler and a negative
+        // integer. A RAW BAND-HIT COUNT IS THEREFORE NOT EVIDENCE OF A KERNEL POINTER, and any
+        // sibling that reports one must report it as a candidate, not a leak.
+        //
+        // PRE-COMMITTED NUMBERS (derived by hand from the layout and the table BEFORE the run, and
+        // identical to JB90's measured values, which is what makes a disagreement meaningful):
+        //   windows 255; classes [231,12,4,2,6]; plants 32 (16 aligned + 16 misaligned), all exact;
+        //   plant band hits 12 == 2 x 6 positives; clean 159, 0 banded; straddle 64, 4 banded;
+        //   TOTAL banded windows 16; first band at offset 80; straddle artifacts at 396, 416, 716,
+        //   736, all 0xFFFFFFF05A5A5A5A; PAC candidates 0 — no window in this layout bands only
+        //   after a strip, because the strip is offered ONLY windows the raw predicate called 0,
+        //   which excludes the all-ones and sign-extension plants (classes 3 and 4).
+        // GATED: geometry that has an independent derivation, plant exactness, clean silence, the
+        // >=1 stride positive control, and the first-band offset. NOT GATED: the exact artifact
+        // count 4, because an artifact count must not be able to void a run on its own; the PAC
+        // candidate count; and the blind-spot diversion counts.
+        //
+        // THE BLIND SPOT, MEASURED. JB90 declared the sign-extension-before-text precedence a
+        // known blind spot and never counted how often it fired. It fired twice in JB90's own
+        // Phase 2 and the log never said so. Here every window whose top 36 bits are set is
+        // counted (z91_tmask_windows) along with those the precedence diverts away from class 1
+        // (z91_tmask_diverted), split by where they went. PRE-COMMITTED: 20 windows satisfy the
+        // text mask; 8 are diverted (2 to all-ones, 6 to sign-extension); of the 6 straddle windows
+        // that satisfy the mask, 4 reach class 1 and 2 are diverted. These are REPORTED, not gated:
+        // they characterise the instrument, they do not certify it.
+        //
+        // STACK BUDGET, stated because five sibling vectors share this frame on a dispatch worker
+        // thread (512 KiB, not the main thread's 1 MiB). Vector Z contributes 1024 (cells) + 1024
+        // (map) + 1024 (expat) + 32 (dump probe) + 24 (real-address probe) + 8 (short probe) =
+        // 3136 bytes of C arrays. JB90's Z spent 7680; the noise and ASCII regions were dropped
+        // because phase 2b now certifies the published block directly, which is what those regions
+        // were a weaker proxy for. No single vector is the problem; the sum across five is, and
+        // this is the largest single contributor, so the next author can see what is left.
+        // Deliberately NOT static: the probe can be re-entered if a run is started twice, and
+        // shared mutable statics would silently cross-contaminate two runs' byte maps.
+        unsigned char z91_cells[z91_CELL_BUF];
+        unsigned char z91_map[z91_CELL_BUF];    // 1 = this byte belongs to a planted value
+        int8_t        z91_expat[z91_CELL_BUF];  // >= 0 at a plant START: that plant's expected code
+        memset(z91_cells, (int)z91_FILLER, sizeof(z91_cells));
+        memset(z91_map, 0, sizeof(z91_map));
+        memset(z91_expat, -1, sizeof(z91_expat));
+
+        if (z91_aborted == 0 && !isr_stopped()) {
+            for (int z91_i = 0; z91_i < z91_NCASES; z91_i++) {
+                int z91_b = z91_i * z91_CELL_BYTES;
+                memcpy(z91_cells + z91_b + z91_PLANT_A, &z91_case_val[z91_i], 8);
+                memcpy(z91_cells + z91_b + z91_PLANT_B, &z91_case_val[z91_i], 8);
+                for (int z91_k = 0; z91_k < 8; z91_k++) {
+                    z91_map[z91_b + z91_PLANT_A + z91_k] = 1;
+                    z91_map[z91_b + z91_PLANT_B + z91_k] = 1;
+                }
+                z91_expat[z91_b + z91_PLANT_A] = (int8_t)z91_case_exp[z91_i];
+                z91_expat[z91_b + z91_PLANT_B] = (int8_t)z91_case_exp[z91_i];
+            }
+            z91_hot(@"JB91-Z: PHASE 2 — stride-4 INLINE walk, every value planted ALIGNED(+16) and MISALIGNED(+36)");
+            for (size_t z91_off = 0; z91_off + 8 <= (size_t)z91_CELL_BUF; z91_off += 4) {
+                if (isr_stopped()) { z91_aborted = 1; z91_stopped_stage = @"phase2"; break; }
+                uint64_t z91_word = 0ULL;
+                memcpy(&z91_word, z91_cells + z91_off, 8);
+                int z91_code = z91_classify(z91_word);
+                z91_p2_windows++;
+                // Out-of-range codes are bucketed SEPARATELY rather than clamped. Unreachable for
+                // the classifier as written (every return is a literal 0..4) — a guard against a
+                // future edit, NOT a source of falsifiability for any cross-check.
+                if (z91_code >= 0 && z91_code <= 4) { z91_p2_cls[z91_code] += 1u; }
+                else { z91_p2_oor++; }
+                if (z91_code == 0 && z91_pac_band(z91_word) != 0) { z91_p2_pac++; }
+                BOOL z91_banded = (z91_code == 1 || z91_code == 2);
+                if (z91_banded) {
+                    // Counted HERE, where bandedness is decided, not inside the category arms.
+                    // The published-vs-inline hit gate needs ALL banded windows: plant, straddle
+                    // AND clean. Summing only plant + straddle made a filler band hit fire the
+                    // published-scan gate as well as p2_filler_produced_band_hit, blaming the
+                    // PUBLISHED block for a finding made by the INLINE walk.
+                    z91_p2_band_windows++;
+                    if (z91_p2_first_band < 0) { z91_p2_first_band = (long)z91_off; }
+                    if ([z91_inline_band_offsets count] < (NSUInteger)z91_OFFLIST_CAP) {
+                        [z91_inline_band_offsets addObject:@((long)z91_off)];
+                    }
+                }
+                BOOL z91_tmask = ((z91_word & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL);
+                if (z91_tmask) {
+                    z91_tmask_windows++;
+                    if (z91_code != 1) {
+                        z91_tmask_diverted++;
+                        if (z91_code == 3) { z91_tmask_div_allones++; }
+                        if (z91_code == 4) { z91_tmask_div_signext++; }
+                    }
+                }
+                int z91_e = (int)z91_expat[z91_off];
+                if (z91_e >= 0) {
+                    z91_p2_plant++;
+                    if (z91_code == z91_e) { z91_p2_plant_exact++; }
+                    if (z91_banded) { z91_p2_plant_band++; }
+                    if ((z91_off % 8) == 0) {
+                        z91_p2_align++;
+                        if (z91_code == z91_e) { z91_p2_align_exact++; }
+                    } else {
+                        z91_p2_misalign++;
+                        if (z91_code == z91_e) { z91_p2_misalign_exact++; }
+                    }
+                    if ((z91_e == 1 || z91_e == 2) && !z91_banded) {
+                        z91_p2_pos_missed++;
+                        z91_hot([NSString stringWithFormat:
+                            @"JB91-Z: *** MISSED POSITIVE off=%zu val=0x%016llX exp=%d got=%d",
+                            z91_off, (unsigned long long)z91_word, z91_e, z91_code]);
+                    }
+                    if (!(z91_e == 1 || z91_e == 2) && z91_banded) {
+                        z91_p2_neg_banded++;
+                        z91_hot([NSString stringWithFormat:
+                            @"JB91-Z: *** FALSE POSITIVE off=%zu val=0x%016llX exp=%d got=%d",
+                            z91_off, (unsigned long long)z91_word, z91_e, z91_code]);
+                    }
+                } else {
+                    int z91_touch = 0;
+                    for (int z91_k = 0; z91_k < 8; z91_k++) {
+                        if (z91_map[z91_off + z91_k] != 0) { z91_touch = 1; break; }
+                    }
+                    if (z91_touch) {
+                        z91_p2_straddle++;
+                        if (z91_tmask) {
+                            z91_tmask_straddle++;
+                            if (z91_code != 1) { z91_tmask_straddle_div++; }
+                        }
+                        if (z91_banded) {
+                            z91_p2_straddle_band++;
+                            z91_emit([NSString stringWithFormat:
+                                @"JB91-Z: straddle artifact off=%zu cell=%zu val=0x%016llX class=%d(%@) "
+                                 "-- manufactured by the stride, NOT a planted pointer",
+                                z91_off, z91_off / (size_t)z91_CELL_BYTES,
+                                (unsigned long long)z91_word, z91_code, z91_class_name(z91_code)]);
+                        }
+                    } else {
+                        z91_p2_clean++;
+                        if (z91_banded) {
+                            z91_p2_clean_band++;
+                            z91_hot([NSString stringWithFormat:
+                                @"JB91-Z: *** FILLER BANDED off=%zu val=0x%016llX class=%d",
+                                z91_off, (unsigned long long)z91_word, z91_code]);
+                        }
+                    }
+                }
+            }
+            if (z91_aborted == 0) {
+                z91_p2_done = YES;
+                // -2 is KEPT, NOT collapsed onto -1. -2 means "the walk completed and nothing
+                // banded" — a MEASURED negative. -1 is reserved run-wide for NOT_EVALUATED, and
+                // results[@"vecZ_unevaluated_sentinel_note"] tells every reader that -1 means the
+                // measurement did not run. An earlier revision collapsed -2 to -1 here, which
+                // published ONE value for TWO different facts under a legend that contradicts one
+                // of them: a reader obeying the legend would have read a completed, clean walk as
+                // "did not run". That is JB90's footer-versus-scope contradiction reproduced
+                // inside the vector written to retire it. The gate below fires on either
+                // sentinel, unchanged, because neither equals z91_first_band_off_exp.
+            }
+        } else if (z91_aborted == 0) {
+            z91_aborted = 1;
+            z91_stopped_stage = @"before-phase2";
+        }
+
+        z91_hot([NSString stringWithFormat:
+            @"JB91-Z: P2 windows_loop=%ld windows_arith=%ld(IDENTITY, not an independent derivation "
+             "-- same loop bound, same constant; see the gate comment) plants=%ld/%ld exact=%ld "
+             "aligned=%ld/%ld misaligned=%ld/%ld evaluated=%@",
+            z91_p2_windows, z91_windows_arith, z91_p2_plant, z91_plant_geom_exp, z91_p2_plant_exact,
+            z91_p2_align_exact, z91_p2_align, z91_p2_misalign_exact, z91_p2_misalign,
+            z91_p2_done ? @"YES" : @"NO"]);
+        z91_hot([NSString stringWithFormat:
+            @"JB91-Z: P2 plant_band=%ld(table says %d) missed_pos=%ld false_pos=%ld clean=%ld/%ld "
+             "clean_band=%ld(want 0) straddle=%ld/%ld straddle_band=%ld band_windows_total=%ld "
+             "first_band_off=%ld(want %ld; -2 means walked and nothing banded, -1 means NOT_EVALUATED)",
+            z91_p2_plant_band, z91_expected_plant_band, z91_p2_pos_missed, z91_p2_neg_banded,
+            z91_p2_clean, z91_clean_geom_exp, z91_p2_clean_band, z91_p2_straddle,
+            z91_straddle_geom_exp, z91_p2_straddle_band, z91_p2_band_windows,
+            z91_p2_first_band, z91_first_band_off_exp]);
+        z91_hot([NSString stringWithFormat:
+            @"JB91-Z: P2 classes none=%u text=%u data=%u allones=%u signext=%u out_of_range=%d "
+             "pac_candidates=%ld(want 0 here; REPORTED, not gated) "
+             "(bucket sum vs windows is an IDENTITY for this classifier, NOT a test -- it is "
+             "retained as a guard against a future edit and is not reported as a passed check)",
+            z91_p2_cls[0], z91_p2_cls[1], z91_p2_cls[2], z91_p2_cls[3], z91_p2_cls[4],
+            z91_p2_oor, z91_p2_pac]);
+        z91_hot([NSString stringWithFormat:
+            @"JB91-Z: P2 BLIND SPOT MEASURED text_mask_windows=%ld diverted_from_class1=%ld "
+             "(to all-ones=%ld, to sign-extension=%ld); of straddle windows %ld match the mask and "
+             "%ld are diverted. JB90 exercised this twice and never counted it. REPORTED, NOT GATED.",
+            z91_tmask_windows, z91_tmask_diverted, z91_tmask_div_allones, z91_tmask_div_signext,
+            z91_tmask_straddle, z91_tmask_straddle_div]);
+
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // PHASE 2b — certify the PUBLISHED z91_scan against the inline walk, ELEMENTWISE
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // Phase 2 walked with inline code. The block the siblings will actually call is z91_scan,
+        // and an uncertified publication is how this project got an instrument nobody checked.
+        // Give z91_scan an 8-byte stride, or a bound of `off < len`, and every gate above still
+        // passes while every sibling silently loses exactly the misaligned pointers the 4-byte
+        // stride exists to catch. So: two INDEPENDENT implementations, compared elementwise.
+        // They CAN disagree, and a disagreement is a gate failure.
+        // Compared: the hit count, the window count, the five class buckets slot by slot, and the
+        // ORDERED LIST OF BAND OFFSETS position by position. The offset list is the part that
+        // actually constrains the stride — counts alone would pass an 8-stride walk that happened
+        // to find the same number of aligned plants.
+        // BOTH LISTS ARE PRINTED AND PUBLISHED, agreeing or not. An elementwise comparison that
+        // keeps only its own verdict cannot be re-derived off-device by anyone, which is how JB90
+        // lost its straddle decomposition and its twenty kernel buffers: the lists are the only
+        // artifact from which a reader can reconstruct the walk's geometry independently, they are
+        // small (16 entries in the predicted run, capped at z91_OFFLIST_CAP), and printing them
+        // only on DISAGREEMENT would mean an agreeing run published nothing anyone can check.
+        // The snapshot is taken IMMEDIATELY, because z91_scan clears its offset list on every entry.
+        if (z91_aborted == 0 && z91_p2_done && !isr_stopped()) {
+            z91_hot(@"JB91-Z: PHASE 2b — published z91_scan vs the inline walk, elementwise");
+            z91_pub_hits = z91_scan(z91_cells, (size_t)z91_CELL_BUF, @"Z-selftest-planted-layout");
+            NSArray *z91_pub_off = [z91_pub_band_offsets copy];
+            z91_pub_off_published = z91_pub_off;
+            z91_pub_windows = z91_last.z91_windows;
+            z91_pub_slot_mismatch = 0;
+            for (int z91_s = 0; z91_s < z91_SCAN_SLOTS; z91_s++) {
+                if (z91_last.z91_cls[z91_s] != (long)z91_p2_cls[z91_s]) {
+                    z91_pub_slot_mismatch++;
+                    z91_hot([NSString stringWithFormat:
+                        @"JB91-Z: *** PUBLISHED SCAN DISAGREES class=%d inline=%u published=%ld",
+                        z91_s, z91_p2_cls[z91_s], z91_last.z91_cls[z91_s]]);
+                }
+            }
+            z91_pub_offcount    = (int)[z91_pub_off count];
+            z91_inline_offcount = (int)[z91_inline_band_offsets count];
+            z91_hot([NSString stringWithFormat:
+                @"JB91-Z: P2b INLINE band offsets (%d): %@",
+                z91_inline_offcount, [z91_inline_band_offsets componentsJoinedByString:@","]]);
+            z91_hot([NSString stringWithFormat:
+                @"JB91-Z: P2b PUBLISHED band offsets (%d): %@",
+                z91_pub_offcount, [z91_pub_off componentsJoinedByString:@","]]);
+            if (z91_pub_offcount != z91_inline_offcount) {
+                z91_off_countdiff = 1;
+                z91_hot([NSString stringWithFormat:
+                    @"JB91-Z: *** BAND-OFFSET LIST LENGTHS DIFFER inline=%d published=%d",
+                    z91_inline_offcount, z91_pub_offcount]);
+            } else {
+                for (int z91_oi = 0; z91_oi < z91_pub_offcount; z91_oi++) {
+                    long z91_a = [[z91_inline_band_offsets objectAtIndex:(NSUInteger)z91_oi] longValue];
+                    long z91_c2 = [[z91_pub_off objectAtIndex:(NSUInteger)z91_oi] longValue];
+                    if (z91_a == z91_c2) { z91_off_match++; }
+                    else {
+                        z91_off_mismatch++;
+                        z91_hot([NSString stringWithFormat:
+                            @"JB91-Z: *** BAND OFFSET %d DIFFERS inline=%ld published=%ld",
+                            z91_oi, z91_a, z91_c2]);
+                    }
+                }
+            }
+            // A stop DURING the published call makes z91_scan refuse (-1, windows -1). That is an
+            // ABORT, not a disagreement between two implementations, and it must not be allowed to
+            // fire the elementwise gates under a defect-shaped name.
+            if (z91_pub_hits < 0 || z91_pub_windows < 0) {
+                z91_aborted = 1;
+                z91_stopped_stage = @"phase2b-published-scan";
+                z91_hot(@"JB91-Z: P2b NOT_EVALUATED -- the published scan refused mid-walk (stop). "
+                         "This is an abort, NOT a scanner disagreement.");
+            } else {
+                z91_p2b_done = YES;
+            }
+            z91_hot([NSString stringWithFormat:
+                @"JB91-Z: P2b published hits=%d(inline banded windows=%ld) windows=%ld(inline %ld) "
+                 "class_slot_mismatches=%d offsets matched=%d mismatched=%d count_diff=%d "
+                 "(offsets compared: inline=%d published=%d)",
+                z91_pub_hits, z91_p2_band_windows, z91_pub_windows,
+                z91_p2_windows, z91_pub_slot_mismatch, z91_off_match, z91_off_mismatch,
+                z91_off_countdiff, z91_inline_offcount, z91_pub_offcount]);
+        } else if (z91_aborted == 0) {
+            // NOTE: there is no "phase 2 incomplete but not aborted" state to test for. Phase 2
+            // sets z91_p2_done whenever z91_aborted is still 0 after its loop, and its own entry
+            // else-arm sets z91_aborted when the walk is skipped, so on every path
+            // (z91_aborted == 0) implies (z91_p2_done == YES). A separate `!z91_p2_done` arm here
+            // would be UNREACHABLE BY CONSTRUCTION and would also mislabel this one — an earlier
+            // revision carried exactly that arm, and the reachable case fell through to be
+            // recorded as "before-phase2b" anyway. The only reachable reason to be here is a stop
+            // that landed between the two phases, and that is what is recorded.
+            z91_aborted = 1;
+            z91_stopped_stage = @"before-phase2b";
+            z91_hot(@"JB91-Z: P2b NOT_EVALUATED -- stop fired between phase 2 and phase 2b.");
+        }
+
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // PHASE 3 — REAL-WORLD userland negative control (the one JB90 never had)
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // JB90 tested the userland band with ONE SYNTHETIC CONSTANT it chose itself
+        // (0x00000001041A8000, case 5), which proves only that the classifier agrees with the
+        // author about a number the author wrote down. This phase feeds it three addresses THIS
+        // PROCESS actually holds, from three different regions:
+        //   row 0  the address of a local on this dispatch worker's stack   (TTBR0 stack mapping)
+        //   row 1  the address of a live Foundation object on the heap      (malloc zone)
+        //   row 2  the address of memcpy, resolved with dlsym               (dyld shared cache text)
+        // All three must classify 0. Row 2 is the sharpest of the three: a shared-cache text
+        // address is the most pointer-shaped datum available to an unprivileged process, and if
+        // the band constants were ever widened it would fire there first.
+        // The three are then written into one 24-byte buffer and pushed through the PUBLISHED
+        // z91_scan, so the walk — not just the predicate — is exercised on real addresses and
+        // must report 0 band hits.
+        // HONEST STRENGTH, per the rule that a check which cannot fail must say so: on any arm64
+        // user-space mapping these addresses are low and classify 0 with near-certainty, so this
+        // control is WEAK as evidence about the band edges. What it can actually catch is a
+        // classifier whose masks have been inverted or whose band constants have been edited, and
+        // a dlsym that cannot resolve. It says NOTHING about kernel addresses, and it is not
+        // offered as evidence that the bands are correctly placed.
+        // NOT_EVALUATED is a real outcome here: if dlsym returns NULL, row 2 is NOT_EVALUATED and
+        // is NOT counted as a passed control.
+        if (z91_aborted == 0 && !isr_stopped()) {
+            z91_hot(@"JB91-Z: PHASE 3 — real userland addresses from this process as a negative control");
+            volatile uint64_t z91_stack_cell = 0x5A5A5A5A5A5A5A5AULL;
+            uint64_t z91_rw_addr[z91_RW_ADDRS];
+            const char *z91_rw_name[z91_RW_ADDRS] = { "stack_local", "heap_object", "sharedcache_text_memcpy" };
+            int z91_rw_ok[z91_RW_ADDRS];
+            z91_rw_addr[0] = (uint64_t)(uintptr_t)&z91_stack_cell;
+            z91_rw_addr[1] = (uint64_t)(uintptr_t)(__bridge void *)results;
+            void *z91_sym = dlsym(RTLD_DEFAULT, "memcpy");
+            // ABI GUARD, stated because the control's documented meaning depends on it. On arm64e
+            // dyld returns function pointers signed with the IA key, so the raw value carries a
+            // pointer-authentication code in the upper VA bits and is NOT an address: logging it
+            // as addr= would print a signature, and classifying it would classify a PAC rather
+            // than a shared-cache text address. The current build is plain arm64 (project.yml
+            // sets no ARCHS), where dlsym returns the address unchanged -- but that is a build
+            // SETTING, not a fact, and this is a vector whose whole claim is that nothing rests
+            // on an unstated assumption. So the strip is compiled in wherever ptrauth is enabled,
+            // and which way it went is published either way.
+            // The pointer is only ever read as a NUMBER; it is never called, so no function-pointer
+            // typedef and no variadic ABI is involved anywhere in Vector Z.
+#if __has_feature(ptrauth_calls)
+            if (z91_sym != NULL) {
+                z91_sym = __builtin_ptrauth_strip(z91_sym, 0 /* ptrauth_key_asia */);
+                z91_sym_stripped = 1;
+            }
+#endif
+            z91_rw_addr[2] = (uint64_t)(uintptr_t)z91_sym;
+            z91_rw_ok[0] = 1; z91_rw_ok[1] = 1; z91_rw_ok[2] = (z91_sym != NULL) ? 1 : 0;
+            z91_hot([NSString stringWithFormat:
+                @"JB91-Z: P3 row 2 ptrauth_strip_applied=%d (0 = plain arm64 build, dlsym returns "
+                 "the raw address; 1 = arm64e, the IA signature was stripped before classifying)",
+                z91_sym_stripped]);
+
+            for (int z91_r = 0; z91_r < z91_RW_ADDRS; z91_r++) {
+                if (isr_stopped()) { z91_aborted = 1; z91_stopped_stage = @"phase3"; break; }
+                NSString *z91_rn = [NSString stringWithUTF8String:z91_rw_name[z91_r]];
+                if (z91_rn == nil) { z91_rn = @"<non-utf8>"; }
+                if (z91_rw_ok[z91_r] == 0 || z91_rw_addr[z91_r] == 0ULL) {
+                    z91_hot([NSString stringWithFormat:
+                        @"JB91-Z: P3 row %d %@ addr=UNAVAILABLE -> NOT_EVALUATED (not a passed control)",
+                        z91_r, z91_rn]);
+                } else {
+                    int z91_code = z91_classify(z91_rw_addr[z91_r]);
+                    z91_rw_evaluated++;
+                    if (z91_code == 0) { z91_rw_clean++; } else { z91_rw_banded++; }
+                    z91_hot([NSString stringWithFormat:
+                        @"JB91-Z: P3 row %d %@ addr=0x%016llX class=%d(%@) %@",
+                        z91_r, z91_rn, (unsigned long long)z91_rw_addr[z91_r],
+                        z91_code, z91_class_name(z91_code),
+                        (z91_code == 0) ? @"OK (userland, correctly not banded)"
+                                        : @"*** REAL USERLAND ADDRESS BANDED ***"]);
+                }
+            }
+            if (z91_aborted == 0) {
+                // Push the same real addresses through the PUBLISHED walk. Zeroed first, so an
+                // unavailable row contributes a zero word rather than stack residue.
+                unsigned char z91_rw_buf[z91_RW_ADDRS * 8];
+                memset(z91_rw_buf, 0, sizeof(z91_rw_buf));
+                for (int z91_r = 0; z91_r < z91_RW_ADDRS; z91_r++) {
+                    if (z91_rw_ok[z91_r] != 0) { memcpy(z91_rw_buf + (z91_r * 8), &z91_rw_addr[z91_r], 8); }
+                }
+                z91_rw_scan_hits = z91_scan(z91_rw_buf, sizeof(z91_rw_buf), @"Z-selftest-real-userland-addrs");
+                // -1 here can only come from a stop (the buffer is non-NULL and 24 bytes long), so
+                // it is an abort and never a finding about userland addresses.
+                if (z91_rw_scan_hits < 0) {
+                    z91_aborted = 1;
+                    z91_stopped_stage = @"phase3-published-scan";
+                    z91_hot(@"JB91-Z: P3 NOT_EVALUATED -- the published scan refused mid-walk (stop).");
+                } else {
+                    z91_p3_done = YES;
+                }
+                z91_hot([NSString stringWithFormat:
+                    @"JB91-Z: P3 rows evaluated=%d of %d clean=%d banded=%d(want 0) | published scan over "
+                     "the same %zu real bytes: hits=%d(want 0) windows=%ld",
+                    z91_rw_evaluated, (int)z91_RW_ADDRS, z91_rw_clean, z91_rw_banded,
+                    sizeof(z91_rw_buf), z91_rw_scan_hits, z91_last.z91_windows]);
+                // Rows 0 and 1 are a stack local and a live dictionary: neither can be
+                // unavailable, and the loop only completes when no stop fired, so with phase 3
+                // completed z91_rw_evaluated is ALWAYS 2 or 3. A "fewer than 2 rows evaluated"
+                // GATE would therefore be unreachable by construction and is NOT in the gate
+                // list; an unresolved dlsym costs row 2 only. That outcome is said out loud here
+                // instead of being hidden behind a gate that cannot fire.
+                if (z91_rw_evaluated != z91_RW_ADDRS) {
+                    z91_hot([NSString stringWithFormat:
+                        @"JB91-Z: P3 NOTE %d of %d real-address rows were evaluated; the remainder are "
+                         "NOT_EVALUATED, are NOT counted as passed controls, and no gate fires on this.",
+                        z91_rw_evaluated, (int)z91_RW_ADDRS]);
+                }
+            }
+        } else if (z91_aborted == 0) {
+            z91_aborted = 1;
+            z91_stopped_stage = @"before-phase3";
+        }
+
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // PHASE 4 — the refusal signatures, checked against the LEDGER ITSELF
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // z91_scan(NULL, 64, ...) and z91_scan(buf, 4, ...) must BOTH return -1 and must BOTH
+        // leave z91_bytes_examined untouched. The ledger is snapshotted before and after each
+        // call, so this is a check on the actual accumulator and not on a counter that happens to
+        // sit next to it. If a refusal ever paid into the ledger, a sibling could buy
+        // admissibility with a failed allocation — a silence it never earned. Neither of those two
+        // calls can abort: both return at the refusal guard, before the walk and before any
+        // isr_stopped() test.
+        // THE ACCEPTANCE CONTROL ON THE REFUSAL RULE, counted SEPARATELY: an 8-byte buffer is the
+        // SHORTEST evaluable input, exactly one window. It must be EVALUATED — return >= 0 and
+        // move the ledger by exactly 8 — otherwise the refusal boundary is swallowing valid
+        // buffers and every short sibling read would silently become NOT_EVALUATED. Without this
+        // row, a scanner that refused everything would pass phase 4. It gets its OWN counters and
+        // its OWN gate name, because it tests the OPPOSITE proposition from the two rows above:
+        // pooled with them, a failure here would be published as "refusal_signature_wrong", which
+        // asserts that the signatures were wrong when in fact they were right and the ACCEPTANCE
+        // was wrong — an adjudicator reading the gate list alone would be pointed at the wrong
+        // mechanism.
+        // THIS ROW IS THE ONE PHASE-4 CALL THAT CAN ABORT, because it walks. An earlier revision
+        // was the only phase whose published-scan call had no stop guard, contrary to its own
+        // claim that guards sat at 2b, 3 and 5. A stop landing inside it makes z91_scan abandon
+        // and return -1, which must NOT fire the acceptance gate under a defect-shaped name:
+        // without the guard below, a user tapping stop would be published as a DEMONSTRABLY
+        // DEFECTIVE SCANNER and vecZ_void_notice would declare every band-hit count in the run
+        // VOID for a defect that never happened. z91_scan_abandoned moves only on a stop, so a
+        // before/after snapshot of it separates abort from defect unambiguously.
+        if (z91_aborted == 0 && !isr_stopped()) {
+            z91_hot(@"JB91-Z: PHASE 4 — refusal signatures and the acceptance control, verified against the ledger");
+            unsigned char z91_small[8];
+            memset(z91_small, (int)z91_FILLER, sizeof(z91_small));
+
+            long z91_before = z91_bytes_examined;
+            int  z91_rc = z91_scan(NULL, 64, @"Z-selftest-refusal-NULL");
+            long z91_after = z91_bytes_examined;
+            z91_ref_checks++;
+            BOOL z91_rok = (z91_rc == -1 && z91_after == z91_before);
+            if (z91_rok) { z91_ref_ok++; }
+            z91_hot([NSString stringWithFormat:
+                @"JB91-Z: P4 scan(NULL,64) rc=%d(want -1) ledger %ld->%ld (want unchanged) %@",
+                z91_rc, z91_before, z91_after, z91_rok ? @"OK" : @"*** FAIL ***"]);
+
+            z91_before = z91_bytes_examined;
+            z91_rc = z91_scan(z91_small, 4, @"Z-selftest-refusal-short");
+            z91_after = z91_bytes_examined;
+            z91_ref_checks++;
+            z91_rok = (z91_rc == -1 && z91_after == z91_before);
+            if (z91_rok) { z91_ref_ok++; }
+            z91_hot([NSString stringWithFormat:
+                @"JB91-Z: P4 scan(buf,4) rc=%d(want -1) ledger %ld->%ld (want unchanged) %@",
+                z91_rc, z91_before, z91_after, z91_rok ? @"OK" : @"*** FAIL ***"]);
+
+            int z91_aband_before = z91_scan_abandoned;
+            z91_before = z91_bytes_examined;
+            z91_rc = z91_scan(z91_small, 8, @"Z-selftest-shortest-evaluable");
+            z91_after = z91_bytes_examined;
+            if (z91_rc < 0 && z91_scan_abandoned > z91_aband_before) {
+                z91_aborted = 1;
+                z91_stopped_stage = @"phase4-published-scan";
+                z91_hot(@"JB91-Z: P4 NOT_EVALUATED -- the published scan abandoned the 8-byte acceptance "
+                         "control on stop. This is an ABORT, NOT a refusal-boundary defect, and it must "
+                         "not be published as one.");
+            } else {
+                z91_acc_checks++;
+                BOOL z91_aok = (z91_rc >= 0 && z91_after == z91_before + 8L && z91_last.z91_windows == 1L);
+                if (z91_aok) { z91_acc_ok++; }
+                z91_hot([NSString stringWithFormat:
+                    @"JB91-Z: P4 ACCEPTANCE CONTROL scan(buf,8) rc=%d(want >=0) windows=%ld(want 1) "
+                     "ledger %ld->%ld (want +8) %@",
+                    z91_rc, z91_last.z91_windows, z91_before, z91_after,
+                    z91_aok ? @"OK" : @"*** FAIL: the refusal boundary is eating valid buffers ***"]);
+                z91_p4_done = YES;
+            }
+        } else if (z91_aborted == 0) {
+            z91_aborted = 1;
+            z91_stopped_stage = @"before-phase4";
+        }
+
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // PHASE 5 — exercise the PUBLISHED dumper, so no sibling is the first to run it
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // POSITIVE CONTROL: a 32-byte buffer must produce exactly 2 rows on disk.
+        // NEGATIVE CONTROL: z91_dump(NULL, 32, ...) must produce 0 rows and raise the refusal
+        // counter. Both can fail; if either does, a sibling's dump of a kernel-derived buffer is
+        // not to be trusted either, so the gate treats it as a scanner-wide failure.
+        if (z91_aborted == 0 && !isr_stopped()) {
+            z91_hot(@"JB91-Z: PHASE 5 — exercising the published z91_dump (positive and negative control)");
+            unsigned char z91_dbuf[32];
+            for (int z91_k = 0; z91_k < 32; z91_k++) { z91_dbuf[z91_k] = (unsigned char)(0x41 + (z91_k % 26)); }
+            z91_dump_rows_before = z91_dump_rows_total;
+            z91_dump(z91_dbuf, sizeof(z91_dbuf), @"Z-selftest-dump");
+            z91_dump_rows_after = z91_dump_rows_total;
+            int z91_ref_before = z91_dump_refusals;
+            long z91_rows_before_null = z91_dump_rows_total;
+            z91_dump(NULL, 32, @"Z-selftest-dump-NULL");
+            z91_dump_refusal_seen = ((z91_dump_refusals == z91_ref_before + 1) &&
+                                     (z91_dump_rows_total == z91_rows_before_null)) ? 1 : 0;
+            // A dump cut short by a stop is an ABORT. Letting it fire dump_row_count_wrong would
+            // report a working dumper as a broken one and void the run for the wrong reason.
+            if (z91_dump_truncated != 0) {
+                z91_aborted = 1;
+                z91_stopped_stage = @"phase5-dump";
+            } else {
+                z91_p5_done = YES;
+            }
+            z91_hot([NSString stringWithFormat:
+                @"JB91-Z: P5 dump rows %ld->%ld (want +2) | NULL refusal signature %@ "
+                 "| ui_rows=%d ui_suppressed=%ld truncated=%d",
+                z91_dump_rows_before, z91_dump_rows_after,
+                z91_dump_refusal_seen ? @"OK" : @"*** FAIL ***",
+                z91_dump_ui_rows, z91_dump_ui_suppressed, z91_dump_truncated]);
+        } else if (z91_aborted == 0) {
+            z91_aborted = 1;
+            z91_stopped_stage = @"before-phase5";
+        }
+
+        // Everything above this line is SELF-TEST. The ledger must now be split, because the
+        // admissibility rule is about KERNEL-DERIVED bytes and these are bytes this vector planted
+        // itself. Counting self-test bytes as examined bytes would let a sibling's silence become
+        // admissible on the strength of my own planted buffer — which is JB90's failure mode
+        // wearing a different hat. The grand total stays honest; the subtraction is published, in
+        // the log and in results, so the footer and the adjudicator can do it.
+        const long z91_selftest_bytes = z91_bytes_examined;
+        z91_hot([NSString stringWithFormat:
+            @"JB91-Z: LEDGER SPLIT self_test_bytes=%ld (planted by Z, NOT kernel-derived) "
+             "unexamined_tail_so_far=%ld. Every byte above the self-test figure in the final "
+             "vecZ_bytes_examined was handed in by a sibling. OPERATIVE bytes = final_total - %ld, "
+             "and CLASSIFIED bytes = that minus the run-wide tail. A sibling's silence is a "
+             "NEGATIVE only while the operative figure is > 0, that sibling's own scan returned "
+             ">= 0 (never -1), and the bytes were not PAC-signed pointer residue.",
+            z91_selftest_bytes, z91_tail_bytes_total, z91_selftest_bytes]);
+
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // THE GATE — every failure is named; nothing is summarised away
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // A cut-short run must NOT be able to produce a 1, so each phase flag is itself a gate and
+        // every substantive condition is guarded by its phase flag: an abort reports
+        // "phaseN_not_completed" rather than a pile of misleading specific failures. A missing
+        // measurement is never positive evidence.
+        //
+        // TWO RULES WERE APPLIED TO THIS LIST AND BOTH ARE STATED OUT LOUD:
+        //  (1) A CONDITION THAT CANNOT BE TRUE FOR THIS BUILD IS NOT A CHECK. Where it is still
+        //      worth keeping as a guard against a future edit, its name ends _IDENTITY_GUARD and
+        //      it is listed in vecZ_identity_guard_gates; where it is dead by construction (its
+        //      own phase flag implies its negation) it is REMOVED and the reachable condition it
+        //      was shadowing is named instead. Phase 1b is excluded from the gate list entirely
+        //      for the same reason: its two outcomes are fixed by arithmetic.
+        //  (2) A CONDITION THAT CAN ONLY CO-FIRE WITH ANOTHER IS NOT A SECOND FINDING. It is
+        //      logged, not added to the list, so vecZ_gate_failure_count cannot report one defect
+        //      under three names.
+        if (!z91_p1_done)  { [z91_gate_failures addObject:@"phase1_not_completed"]; }
+        if (!z91_p2_done)  { [z91_gate_failures addObject:@"phase2_not_completed"]; }
+        if (!z91_p2b_done) { [z91_gate_failures addObject:@"phase2b_not_completed"]; }
+        if (!z91_p3_done)  { [z91_gate_failures addObject:@"phase3_not_completed"]; }
+        if (!z91_p4_done)  { [z91_gate_failures addObject:@"phase4_not_completed"]; }
+        if (!z91_p5_done)  { [z91_gate_failures addObject:@"phase5_not_completed"]; }
+
+        if (z91_p1_done) {
+            // The first three are IDENTITY GUARDS: with the phase completed the loop always ran
+            // all 16 cases, and the positive/negative split is a property of a CONSTANT table.
+            if (z91_p1_run != z91_NCASES)                { [z91_gate_failures addObject:@"p1_case_count_IDENTITY_GUARD"]; }
+            if (z91_p1_pos_total != 6)                   { [z91_gate_failures addObject:@"p1_positive_case_count_IDENTITY_GUARD"]; }
+            if (z91_p1_neg_total != 10)                  { [z91_gate_failures addObject:@"p1_negative_case_count_IDENTITY_GUARD"]; }
+            // These four CAN fail: edit a band constant or a mask and they fire on real data.
+            if (z91_p1_pos_fired != z91_p1_pos_total)    { [z91_gate_failures addObject:@"p1_positive_did_not_fire"]; }
+            if (z91_p1_pos_exact != z91_p1_pos_total)    { [z91_gate_failures addObject:@"p1_positive_wrong_class_code"]; }
+            if (z91_p1_neg_banded != 0)                  { [z91_gate_failures addObject:@"p1_negative_falsely_banded"]; }
+            if (z91_p1_neg_exact != z91_p1_neg_total)    { [z91_gate_failures addObject:@"p1_negative_wrong_class_code"]; }
+            if (z91_p1_oor != 0)                         { [z91_gate_failures addObject:@"p1_classifier_out_of_range_IDENTITY_GUARD"]; }
+        }
+        if (z91_p2_done) {
+            // IDENTITY GUARD, and the log line says so too. z91_windows_arith is the CLOSED FORM
+            // of the same loop bound that produced z91_p2_windows, and BOTH read z91_CELL_BUF, so
+            // an edit to the geometry constants moves them together. The only way they can differ
+            // is an early break on stop, which clears z91_p2_done and skips this whole block. An
+            // earlier revision printed it as "(independent)", which was false. It is retained
+            // ONLY against a future edit that changes the loop without changing the constant.
+            if (z91_p2_windows != z91_windows_arith)     { [z91_gate_failures addObject:@"p2_window_loop_disagrees_with_its_own_bound_IDENTITY_GUARD"]; }
+            // Genuinely independent: these read the BYTE MAP, not the loop bound.
+            if (z91_p2_plant != z91_plant_geom_exp)      { [z91_gate_failures addObject:@"p2_plant_window_count_wrong"]; }
+            if (z91_p2_plant_exact != z91_p2_plant)      { [z91_gate_failures addObject:@"p2_plant_window_wrong_class_code"]; }
+            if (z91_p2_align != (long)z91_NCASES)        { [z91_gate_failures addObject:@"p2_aligned_plant_count_wrong"]; }
+            if (z91_p2_misalign != (long)z91_NCASES)     { [z91_gate_failures addObject:@"p2_misaligned_plant_count_wrong"]; }
+            if (z91_p2_align_exact != z91_p2_align)      { [z91_gate_failures addObject:@"p2_aligned_plant_wrong_class_code"]; }
+            if (z91_p2_misalign_exact != z91_p2_misalign){ [z91_gate_failures addObject:@"p2_misaligned_plant_wrong_class_code"]; }
+            if (z91_p2_pos_missed != 0)                  { [z91_gate_failures addObject:@"p2_walk_missed_planted_positive"]; }
+            if (z91_p2_neg_banded != 0)                  { [z91_gate_failures addObject:@"p2_walk_banded_planted_negative"]; }
+            if (z91_p2_plant_band != (long)z91_expected_plant_band) { [z91_gate_failures addObject:@"p2_plant_band_count_disagrees_with_case_table"]; }
+            // IDENTITY GUARD: clean = windows - plant - straddle on BOTH sides, so this fires only
+            // when the plant, straddle or window condition already has. Kept as a guard, named as one.
+            if (z91_p2_clean != z91_clean_geom_exp)      { [z91_gate_failures addObject:@"p2_clean_window_count_IDENTITY_GUARD"]; }
+            if (z91_p2_clean_band != 0)                  { [z91_gate_failures addObject:@"p2_filler_produced_band_hit"]; }
+            if (z91_p2_straddle != z91_straddle_geom_exp){ [z91_gate_failures addObject:@"p2_straddle_window_geometry_wrong"]; }
+            if (z91_p2_straddle_band < 1)                { [z91_gate_failures addObject:@"p2_stride_positive_control_silent"]; }
+            if (z91_p2_first_band != z91_first_band_off_exp) { [z91_gate_failures addObject:@"p2_first_band_offset_wrong"]; }
+            if (z91_p2_oor != 0)                         { [z91_gate_failures addObject:@"p2_classifier_out_of_range_IDENTITY_GUARD"]; }
+        }
+        if (z91_p2b_done) {
+            if (z91_pub_windows != z91_p2_windows)       { [z91_gate_failures addObject:@"published_scan_window_count_disagrees"]; }
+            if (z91_pub_slot_mismatch != 0)              { [z91_gate_failures addObject:@"published_scan_class_buckets_disagree"]; }
+            if (z91_off_countdiff != 0)                  { [z91_gate_failures addObject:@"published_scan_band_offset_count_disagrees"]; }
+            if (z91_off_mismatch != 0)                   { [z91_gate_failures addObject:@"published_scan_band_offsets_disagree_elementwise"]; }
+            // Compared against ALL banded inline windows -- plant, straddle AND clean. An inline
+            // band window falls in exactly one of three categories and an earlier revision summed
+            // only two of them, so the moment filler banded (the defect
+            // p2_filler_produced_band_hit exists to catch) this gate fired as well, blaming the
+            // PUBLISHED block for a finding the INLINE walk made.
+            if ((long)z91_pub_hits != z91_p2_band_windows) { [z91_gate_failures addObject:@"published_scan_hit_count_disagrees_with_inline"]; }
+            // IDENTITY GUARD: phase 2b scans only the fixed 1024-byte planted layout, which yields
+            // 16 band offsets against a cap of 64, so this cannot fire for this build. It earns
+            // its place the moment a later author enlarges the layout or lowers the cap, at which
+            // point the elementwise comparison would silently stop being elementwise.
+            if (z91_inline_offcount >= z91_OFFLIST_CAP)  { [z91_gate_failures addObject:@"band_offset_list_truncated_comparison_not_elementwise_IDENTITY_GUARD"]; }
+            // NOT a gate: in the equal-count branch every iteration increments exactly one of
+            // off_match / off_mismatch, so off_match != count iff off_mismatch != 0, which
+            // published_scan_band_offsets_disagree_elementwise already names; in the unequal-count
+            // branch the loop never runs and published_scan_band_offset_count_disagrees names it.
+            // A third name would inflate vecZ_gate_failure_count and imply three findings where
+            // there is one. Logged instead.
+            if (z91_off_match != z91_inline_offcount) {
+                z91_hot([NSString stringWithFormat:
+                    @"JB91-Z: P2b offset comparison incomplete: matched=%d of %d (co-fires with the "
+                     "count or elementwise gate already named above; NOT a separate finding)",
+                    z91_off_match, z91_inline_offcount]);
+            }
+        }
+        if (z91_p3_done) {
+            // NO "realworld_published_scan_not_evaluated" GATE. z91_p3_done is set ONLY in the
+            // else-arm of `if (z91_rw_scan_hits < 0)`, so inside this guard z91_rw_scan_hits is
+            // >= 0 by construction and such a gate would be UNREACHABLE -- the exact defect class
+            // JB89 was condemned for, and an earlier revision carried it. The reachable stop case
+            // is already named by phase3_not_completed and published_scan_abandoned_a_walk_on_stop.
+            // NO "too few rows evaluated" GATE either: see the P3 NOTE above.
+            if (z91_rw_banded != 0)                      { [z91_gate_failures addObject:@"realworld_userland_address_banded"]; }
+            if (z91_rw_scan_hits != 0)                   { [z91_gate_failures addObject:@"published_scan_banded_real_userland_addresses"]; }
+        }
+        if (z91_p4_done) {
+            // IDENTITY GUARDS: with the phase completed, two refusal rows and one acceptance row
+            // always ran. Retained against a future edit that adds or drops a row silently.
+            if (z91_ref_checks != 2)                     { [z91_gate_failures addObject:@"p4_refusal_check_count_IDENTITY_GUARD"]; }
+            if (z91_acc_checks != 1)                     { [z91_gate_failures addObject:@"p4_acceptance_check_count_IDENTITY_GUARD"]; }
+            // These two CAN fail, on OPPOSITE propositions, under names that say which.
+            if (z91_ref_ok != z91_ref_checks)            { [z91_gate_failures addObject:@"refusal_signature_wrong"]; }
+            if (z91_acc_ok != z91_acc_checks)            { [z91_gate_failures addObject:@"refusal_boundary_rejects_valid_eight_byte_buffer"]; }
+        }
+        if (z91_p5_done) {
+            if (z91_dump_rows_after - z91_dump_rows_before != 2L) { [z91_gate_failures addObject:@"dump_row_count_wrong"]; }
+            if (z91_dump_refusal_seen != 1)              { [z91_gate_failures addObject:@"dump_refusal_signature_wrong"]; }
+        }
+        if (z91_scan_oor != 0)                           { [z91_gate_failures addObject:@"published_scan_out_of_range_class_code_IDENTITY_GUARD"]; }
+        if (z91_scan_abandoned != 0)                     { [z91_gate_failures addObject:@"published_scan_abandoned_a_walk_on_stop"]; }
+
+        z91_scanner_trustworthy = ([z91_gate_failures count] == 0 && z91_aborted == 0) ? 1 : 0;
+
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // VERDICT LADDER — and the proof that every branch is reachable with real data
+        // ═══════════════════════════════════════════════════════════════════════════════════
+        // JB89 shipped a verdict whose decisive branch was unreachable by construction and that
+        // simply echoed its input. Each branch here is named with the data that reaches it:
+        //
+        //  Z91_NOT_EVALUATED          reached when isr_stopped() is already true on entry, i.e.
+        //                             the user taps stop before the first case runs. p1_run == 0.
+        //  Z91_PARTIAL_NOT_EVALUATED  reached when stop fires during any phase: p1_run > 0 and at
+        //                             least one phase flag is NO. A tap during the 255-window walk
+        //                             lands here, and so does a tap inside ANY of the four
+        //                             published-scan calls (2b, 3 and now 4, each of which
+        //                             distinguishes abandonment from defect before gating).
+        //  Z91_UNTRUSTWORTHY_SCANNER  reached with no stop and at least one named gate failure.
+        //                             EACH ROUTE BELOW WAS RUN AS A MUTATION OFF-DEVICE AND THE
+        //                             NAMED GATE OBSERVED TO FIRE; they are not plausible-sounding
+        //                             plumbing, and an earlier revision's two examples were wrong
+        //                             and are corrected here:
+        //                               - widen the DATA band one nibble downward (comparand
+        //                                 0xFFFFFC.. under mask 0xFFFFFE..) and case 14
+        //                                 (0xFFFFFD0012345678) bands -> p1_negative_falsely_banded.
+        //                                 NOTE: widening the TEXT mask does NOT do this, as the
+        //                                 earlier revision claimed; case 14 is below the DATA band,
+        //                                 and a widened text mask fires nothing at all.
+        //                               - narrow the TEXT band one bit (require bits 63..35) and
+        //                                 case 1 (0xFFFFFFF007004000) misses
+        //                                 -> p1_positive_did_not_fire.
+        //                               - give z91_scan an 8-byte stride and its band-offset list
+        //                                 holds 8 of the 16 offsets (80,144,208,416,656,736,848,
+        //                                 976) -- every MISALIGNED plant at +36 is lost -> fires
+        //                                 published_scan_band_offset_count_disagrees, with
+        //                                 published_scan_window_count_disagrees and
+        //                                 published_scan_class_buckets_disagree alongside it. The
+        //                                 ELEMENTWISE gate is the one that catches an equal-length
+        //                                 disagreement: bias the recorded offset by +4 and all 16
+        //                                 entries differ from index 0 (80 vs 84) ->
+        //                                 published_scan_band_offsets_disagree_elementwise.
+        //                               - let a refusal pay into the ledger
+        //                                 -> refusal_signature_wrong, and ONLY that.
+        //                               - make the refusal boundary `len <= 8`
+        //                                 -> refusal_boundary_rejects_valid_eight_byte_buffer, and
+        //                                 ONLY that: the two refusal rows still pass, which is why
+        //                                 the counters are split.
+        //                               - make filler band (plant a text value outside the byte
+        //                                 map) -> p2_filler_produced_band_hit alone. Under the
+        //                                 earlier revision's plant+straddle sum this ALSO fired
+        //                                 published_scan_hit_count_disagrees_with_inline, blaming
+        //                                 the published block for the inline walk's finding; with
+        //                                 z91_p2_band_windows it does not.
+        //                               - have the OS hand this process a stack, heap or
+        //                                 shared-cache address in either band
+        //                                 -> realworld_userland_address_banded.
+        //  Z91_SCANNER_CERTIFIED      reached when every gate passes, which is the predicted outcome.
+        //
+        // The ladder reads counters the phases computed; it restates none of its inputs as a
+        // conclusion, and the trustworthy flag is derived from the failure LIST, not asserted.
+        if (z91_aborted != 0 && z91_p1_run == 0) {
+            z91_verdict = @"Z91_NOT_EVALUATED";
+        } else if (z91_aborted != 0) {
+            z91_verdict = @"Z91_PARTIAL_NOT_EVALUATED";
+        } else if (z91_scanner_trustworthy == 1) {
+            z91_verdict = @"Z91_SCANNER_CERTIFIED";
+        } else {
+            z91_verdict = @"Z91_UNTRUSTWORTHY_SCANNER";
+        }
+
+        NSString *z91_void_notice = nil;
+        if (z91_scanner_trustworthy == 1) {
+            z91_void_notice = @"Classifier, stride-4 walk, published scan block, refusal signatures, the "
+                               "acceptance boundary and the dumper certified on planted data plus three "
+                               "real in-process addresses. A sibling's 'found nothing' is admissible as a "
+                               "NEGATIVE only if that sibling's own z91_scan call returned >= 0, the final "
+                               "ledger exceeds Z's self-test bytes, and the bytes were not PAC-signed "
+                               "pointer residue; otherwise it is NOT_EVALUATED, never a negative.";
+        } else if (z91_aborted != 0) {
+            z91_void_notice = @"Scanner NOT certified: the run was cut short mid-certification. Every band-hit "
+                               "count and every 'found nothing' in this run is VOID -- the instrument was "
+                               "never shown to see. Uncertified and broken license exactly the same "
+                               "conclusions: none.";
+        } else {
+            z91_void_notice = @"Scanner DEMONSTRABLY DEFECTIVE. Every band-hit count produced anywhere in this "
+                               "run, by Z or by any sibling, is VOID and must be reported as VOID, and no "
+                               "silence in this run is admissible as a negative. See vecZ_gate_failures for "
+                               "the named gate(s).";
+        }
+
+        if ([z91_gate_failures count] > 0) {
+            z91_hot([NSString stringWithFormat:@"JB91-Z: *** GATE FAILURES: %lu, every one named below",
+                     (unsigned long)[z91_gate_failures count]]);
+            for (NSString *z91_g in z91_gate_failures) {
+                z91_hot([NSString stringWithFormat:@"JB91-Z: *** GATE FAIL: %@", z91_g]);
+            }
+        } else {
+            z91_hot(@"JB91-Z: gate failures: 0");
+        }
+        z91_hot([NSString stringWithFormat:
+            @"JB91-Z: NOTE %lu gate name(s) end _IDENTITY_GUARD. Those conditions CANNOT be true for "
+             "this build; they guard against a future edit and must NOT be counted as checks that "
+             "passed. They are listed in vecZ_identity_guard_gates.",
+            (unsigned long)[z91_identity_guards count]]);
+
+        // ---- results[] ----------------------------------------------------------------------
+        // Phase-scoped counters go through z91_num(), which substitutes -1 when the phase never
+        // ran, so 0 always means "measured, and clean" and never "never measured".
+        results[@"vecZ_verdict"]                  = z91_verdict;
+        results[@"vecZ_scanner_trustworthy"]      = @(z91_scanner_trustworthy);
+        results[@"vecZ_void_notice"]              = z91_void_notice;
+        results[@"vecZ_aborted"]                  = @(z91_aborted);
+        results[@"vecZ_stopped_stage"]            = z91_stopped_stage;
+        results[@"vecZ_gate_failures"]            = [z91_gate_failures copy];
+        results[@"vecZ_gate_failure_count"]       = @((long)[z91_gate_failures count]);
+        results[@"vecZ_identity_guard_gates"]     = [z91_identity_guards copy];
+        results[@"vecZ_identity_guard_note"] =
+            @"Every gate name ending _IDENTITY_GUARD is a condition that cannot be true for this "
+             "build: its phase flag, a constant table or the classifier's own literal returns imply "
+             "its negation. They are kept as guards against a future edit and are NOT checks that "
+             "passed. Conditions that were dead by construction were removed outright rather than "
+             "renamed: there is no realworld_published_scan_not_evaluated gate and no minimum-rows "
+             "gate in phase 3, because phase 3's completion flag implies both, and phase 1b is not "
+             "gated at all.";
+        results[@"vecZ_unevaluated_sentinel"]     = @(z91_NOT_EVAL);
+        results[@"vecZ_unevaluated_sentinel_note"] =
+            @"-1 in any vecZ_ counter means the measurement did not run. It must never be read as a "
+             "clean result. 0 means measured, and clean. The ONE place a third value appears is "
+             "vecZ_p2_first_band_offset, where -2 means the walk completed and nothing banded; that "
+             "key carries its own note and its own state string, and -2 is never folded onto -1.";
+
+        results[@"vecZ_phase1_done"]              = z91_p1_done  ? @YES : @NO;
+        results[@"vecZ_phase1b_done"]             = z91_p1b_done ? @YES : @NO;
+        results[@"vecZ_phase2_done"]              = z91_p2_done  ? @YES : @NO;
+        results[@"vecZ_phase2b_done"]             = z91_p2b_done ? @YES : @NO;
+        results[@"vecZ_phase3_done"]              = z91_p3_done  ? @YES : @NO;
+        results[@"vecZ_phase4_done"]              = z91_p4_done  ? @YES : @NO;
+        results[@"vecZ_phase5_done"]              = z91_p5_done  ? @YES : @NO;
+
+        results[@"vecZ_cases_total"]              = @(z91_NCASES);
+        results[@"vecZ_cases_run"]                = @(z91_p1_run);
+        results[@"vecZ_cases_exact"]              = z91_num(z91_p1_done, z91_p1_exact);
+        results[@"vecZ_pos_cases_total"]          = z91_num(z91_p1_done, z91_p1_pos_total);
+        results[@"vecZ_pos_fired"]                = z91_num(z91_p1_done, z91_p1_pos_fired);
+        results[@"vecZ_pos_exact"]                = z91_num(z91_p1_done, z91_p1_pos_exact);
+        results[@"vecZ_neg_cases_total"]          = z91_num(z91_p1_done, z91_p1_neg_total);
+        results[@"vecZ_neg_falsely_banded"]       = z91_num(z91_p1_done, z91_p1_neg_banded);
+        results[@"vecZ_neg_exact"]                = z91_num(z91_p1_done, z91_p1_neg_exact);
+        results[@"vecZ_case_rows"]                = [z91_case_rows copy];
+
+        results[@"vecZ_pacdemo_rows"]             = z91_num(z91_p1b_done, (long)z91_pacdemo_rows);
+        results[@"vecZ_pacdemo_blind_to_raw"]     = z91_num(z91_p1b_done, (long)z91_pacdemo_blind);
+        results[@"vecZ_pacdemo_recovered_by_strip"] = z91_num(z91_p1b_done, (long)z91_pacdemo_recovered);
+        results[@"vecZ_pacdemo_is_not_a_control"] = @YES;
+
+        results[@"vecZ_p2_windows"]               = z91_num(z91_p2_done, z91_p2_windows);
+        results[@"vecZ_p2_windows_from_geometry"] = @(z91_windows_arith);
+        results[@"vecZ_p2_windows_geometry_is_identity"] = @YES;
+        results[@"vecZ_p2_plant_windows"]         = z91_num(z91_p2_done, z91_p2_plant);
+        results[@"vecZ_p2_plant_exact"]           = z91_num(z91_p2_done, z91_p2_plant_exact);
+        results[@"vecZ_p2_aligned_exact"]         = z91_num(z91_p2_done, z91_p2_align_exact);
+        results[@"vecZ_p2_misaligned_exact"]      = z91_num(z91_p2_done, z91_p2_misalign_exact);
+        results[@"vecZ_p2_plant_band_hits"]       = z91_num(z91_p2_done, z91_p2_plant_band);
+        results[@"vecZ_p2_plant_band_from_table"] = @(z91_expected_plant_band);
+        results[@"vecZ_p2_missed_positives"]      = z91_num(z91_p2_done, z91_p2_pos_missed);
+        results[@"vecZ_p2_false_positives"]       = z91_num(z91_p2_done, z91_p2_neg_banded);
+        results[@"vecZ_p2_clean_windows"]         = z91_num(z91_p2_done, z91_p2_clean);
+        results[@"vecZ_p2_clean_band_hits"]       = z91_num(z91_p2_done, z91_p2_clean_band);
+        results[@"vecZ_p2_straddle_windows"]      = z91_num(z91_p2_done, z91_p2_straddle);
+        results[@"vecZ_p2_straddle_band_hits"]    = z91_num(z91_p2_done, z91_p2_straddle_band);
+        results[@"vecZ_p2_band_windows_total"]    = z91_num(z91_p2_done, z91_p2_band_windows);
+        results[@"vecZ_p2_pac_candidates"]        = z91_num(z91_p2_done, z91_p2_pac);
+        // THREE states, THREE values, and a legend that does not contradict the run-wide one.
+        results[@"vecZ_p2_first_band_offset"]     = @(z91_p2_done ? z91_p2_first_band : (long)z91_NOT_EVAL);
+        results[@"vecZ_p2_first_band_state"]      = (!z91_p2_done)          ? @"NOT_EVALUATED"
+                                                  : (z91_p2_first_band < 0) ? @"WALKED_NO_BAND_HIT"
+                                                                            : @"BAND_HIT";
+        results[@"vecZ_p2_first_band_offset_note"] =
+            @"Offset of the first band hit in the phase-2 inline walk. >= 0 is the offset. -2 means "
+             "the walk COMPLETED and nothing banded -- a MEASURED negative. -1 is the run-wide "
+             "NOT_EVALUATED sentinel and means phase 2 never completed. -2 and -1 are different "
+             "facts and are never folded together; vecZ_p2_first_band_state spells out which it is.";
+        results[@"vecZ_p2_class_none"]            = z91_num(z91_p2_done, (long)z91_p2_cls[0]);
+        results[@"vecZ_p2_class_text"]            = z91_num(z91_p2_done, (long)z91_p2_cls[1]);
+        results[@"vecZ_p2_class_data"]            = z91_num(z91_p2_done, (long)z91_p2_cls[2]);
+        results[@"vecZ_p2_class_allones"]         = z91_num(z91_p2_done, (long)z91_p2_cls[3]);
+        results[@"vecZ_p2_class_signext"]         = z91_num(z91_p2_done, (long)z91_p2_cls[4]);
+
+        results[@"vecZ_textmask_windows"]         = z91_num(z91_p2_done, z91_tmask_windows);
+        results[@"vecZ_textmask_diverted"]        = z91_num(z91_p2_done, z91_tmask_diverted);
+        results[@"vecZ_textmask_div_allones"]     = z91_num(z91_p2_done, z91_tmask_div_allones);
+        results[@"vecZ_textmask_div_signext"]     = z91_num(z91_p2_done, z91_tmask_div_signext);
+        results[@"vecZ_textmask_straddle"]        = z91_num(z91_p2_done, z91_tmask_straddle);
+        results[@"vecZ_textmask_straddle_div"]    = z91_num(z91_p2_done, z91_tmask_straddle_div);
+        results[@"vecZ_precedence_note"] =
+            @"HYPOTHESIS, not a finding: the sign-extension rule runs before the text-band rule and "
+             "cannot swallow a genuine kernel text pointer, because class 4 needs bits 63..32 to be "
+             "exactly 0xFFFFFFFF while iOS kernel text on this target is 0xFFFFFFF0_xxxxxxxx. The "
+             "blind spot is therefore confined to 0xFFFFFFFF_00000000..0xFFFFFFFF_FFFFFFFF. It is "
+             "KILLED by any corroborated kernel text pointer on this build whose top 32 bits are all "
+             "ones; if that is seen, every class-4 tally in this project must be re-read. This run "
+             "measured no kernel address of any kind and so tests none of this.";
+        results[@"vecZ_pac_blind_spot_note"] =
+            @"HYPOTHESIS with its killing observation named, and DEMONSTRATED in phase 1b: "
+             "z91_classify tests the RAW 64-bit word, so a kernel pointer bearing a pointer-"
+             "authentication code in bits 63..48 classifies 0. Thread-register residue and "
+             "isa / IOKit struct fields are exactly the PAC-bearing cases a sibling is most likely "
+             "to hand in, and this project already strips them at IOSurfaceResearch.m:25224 and "
+             ":29034. THEREFORE THE ADMISSIBILITY RULE IS AMENDED: a sibling's 'found nothing' is "
+             "admissible as a NEGATIVE only if (a) its own z91_scan returned >= 0, (b) the final "
+             "ledger exceeds vecZ_selftest_bytes, AND (c) the bytes it scanned are not register, "
+             "isa or signed-pointer residue -- otherwise it is NOT_EVALUATED however large the "
+             "ledger is. vecZ_pac_candidates_at_end_of_Z counts windows that band ONLY after bits "
+             "63..48 are forced to ones; that is an UPPER BOUND full of noise, is never counted as "
+             "a band hit and never gates anything. Do NOT copy the strip test at :25230: its mask "
+             "clears bits 39..36 while its comparand sets them, so it is unsatisfiable and that "
+             "site's PAC_STRIP_KERNEL is dead code. KILLED BY: any corroborated kernel pointer on "
+             "this build whose raw form bands.";
+
+        results[@"vecZ_pubscan_hits"]             = z91_num(z91_p2b_done, (long)z91_pub_hits);
+        results[@"vecZ_pubscan_windows"]          = z91_num(z91_p2b_done, z91_pub_windows);
+        results[@"vecZ_pubscan_slot_mismatches"]  = z91_num(z91_p2b_done, (long)z91_pub_slot_mismatch);
+        results[@"vecZ_pubscan_offsets_matched"]  = z91_num(z91_p2b_done, (long)z91_off_match);
+        results[@"vecZ_pubscan_offsets_mismatched"] = z91_num(z91_p2b_done, (long)z91_off_mismatch);
+        results[@"vecZ_pubscan_offset_count_diff"]  = z91_num(z91_p2b_done, (long)z91_off_countdiff);
+        // Both ORDERED lists are published, agreeing or not: they are the only artifact from which
+        // the walk's geometry can be re-derived off-device, and an agreeing comparison that keeps
+        // only its own verdict is unfalsifiable by a later reader.
+        results[@"vecZ_inline_band_offsets"]      = [z91_inline_band_offsets copy];
+        results[@"vecZ_pubscan_band_offsets"]     = (z91_pub_off_published != nil)
+                                                  ? z91_pub_off_published
+                                                  : (NSArray *)[[NSMutableArray array] copy];
+        results[@"vecZ_band_offsets_note"] =
+            @"Ordered band-hit offsets from the phase-2 inline walk and from the published z91_scan "
+             "over the same planted buffer, each capped at 64 entries. An EMPTY published list means "
+             "phase 2b never ran, not that nothing banded. Predicted for this layout: 80,100,144,"
+             "164,208,228,396,416,656,676,716,736,848,868,976,996 -- the second of each pair is the "
+             "MISALIGNED plant at +36, which is what the 4-byte stride exists to catch, and the four "
+             "at 396,416,716,736 are stride artifacts manufactured from filler, not planted pointers.";
+
+        results[@"vecZ_realworld_rows_evaluated"] = z91_num(z91_p3_done, (long)z91_rw_evaluated);
+        results[@"vecZ_realworld_rows_clean"]     = z91_num(z91_p3_done, (long)z91_rw_clean);
+        results[@"vecZ_realworld_rows_banded"]    = z91_num(z91_p3_done, (long)z91_rw_banded);
+        results[@"vecZ_realworld_scan_hits"]      = z91_num(z91_p3_done, (long)z91_rw_scan_hits);
+        results[@"vecZ_realworld_dlsym_ptrauth_stripped"] = @(z91_sym_stripped);
+        results[@"vecZ_realworld_control_strength"] =
+            @"WEAK by construction and said so before the run: on any arm64 user-space mapping these "
+             "three addresses classify 0 with near-certainty. It catches inverted masks, edited band "
+             "constants and an unresolvable dlsym. It is NOT evidence that the band edges are "
+             "correctly placed and says nothing about kernel addresses. Rows 0 and 1 can never be "
+             "unavailable, so 'at least two rows evaluated' is an IDENTITY and is NOT gated; only "
+             "row 2 (dlsym) can come back NOT_EVALUATED, and it is not counted as a passed control "
+             "when it does. On a plain arm64 build dlsym returns a raw address; on arm64e it returns "
+             "an IA-signed pointer, which is stripped before classifying -- see "
+             "vecZ_realworld_dlsym_ptrauth_stripped for which happened.";
+
+        results[@"vecZ_refusal_checks"]           = z91_num(z91_p4_done, (long)z91_ref_checks);
+        results[@"vecZ_refusal_checks_ok"]        = z91_num(z91_p4_done, (long)z91_ref_ok);
+        results[@"vecZ_acceptance_checks"]        = z91_num(z91_p4_done, (long)z91_acc_checks);
+        results[@"vecZ_acceptance_checks_ok"]     = z91_num(z91_p4_done, (long)z91_acc_ok);
+        results[@"vecZ_phase4_counter_note"] =
+            @"vecZ_refusal_* counts ONLY the two refusal signatures (NULL buffer, 4-byte buffer). "
+             "vecZ_acceptance_* counts ONLY the 8-byte acceptance control, which tests the OPPOSITE "
+             "proposition: that the shortest evaluable buffer is NOT refused. They are kept apart so "
+             "that a failure of either is published under a gate name that states which mechanism "
+             "broke; pooled, a rejected 8-byte buffer would have been reported as "
+             "'refusal_signature_wrong', which asserts the opposite defect.";
+
+        results[@"vecZ_selftest_bytes"]           = @(z91_selftest_bytes);
+        results[@"vecZ_bytes_examined_at_end_of_Z"] = @(z91_bytes_examined);
+        results[@"vecZ_bytes_examined_owner_note"] =
+            @"z91_bytes_examined is a RUNNING total owned by Vector Z and incremented ONLY inside "
+             "z91_scan, on a completed walk, by the full length handed in. Siblings add to it by "
+             "calling z91_scan and must never assign to it. The FOOTER, not Z, publishes the final "
+             "value as vecZ_bytes_examined, because a sibling may still be adding to it after Z "
+             "returns. OPERATIVE (kernel-derived) bytes = vecZ_bytes_examined - vecZ_selftest_bytes. "
+             "If that difference is 0, this run examined no kernel-derived bytes and EVERY silence in "
+             "it is NOT_EVALUATED -- which is exactly what JB90 was.";
+        results[@"vecZ_ledger_tail_note"] =
+            @"z91_bytes_examined credits the FULL length handed to z91_scan, but the stride-4 walk "
+             "reads only up to the last offset with off+8 <= len. For any length that is not a "
+             "multiple of 4 the trailing bytes are credited and never classified -- the csops "
+             "entitlement blob JB90 measured is 3461 bytes, whose byte 3460 is credited and unread. "
+             "Truly CLASSIFIED bytes = vecZ_bytes_examined - vecZ_selftest_bytes - (run-wide tail). "
+             "Z's own buffers (1024, 24, 8) are all multiples of 4, so Z contributes a tail of 0; "
+             "the figure here is a snapshot at Z's exit and the footer must republish the run-wide "
+             "total.";
+
+        // SNAPSHOT, NOT RUN-WIDE. Every counter below keeps moving after Z returns, because the
+        // blocks that increment them are PUBLISHED to the siblings. vecZ_bytes_examined is
+        // footer-published for exactly that reason; these must therefore be named for the instant
+        // they were read, or they are counters named for something they do not count. An earlier
+        // revision published them under bare run-wide-sounding names beside a run-wide ledger,
+        // inviting a hits-per-byte or refusal rate that mixes two different windows of time.
+        results[@"vecZ_scan_calls_at_end_of_Z"]             = @(z91_scan_calls);
+        results[@"vecZ_scan_refusals_at_end_of_Z"]          = @(z91_scan_refusals);
+        results[@"vecZ_scan_abandoned_on_stop_at_end_of_Z"] = @(z91_scan_abandoned);
+        results[@"vecZ_scan_windows_total_at_end_of_Z"]     = @(z91_scan_windows_total);
+        results[@"vecZ_scan_hits_total_at_end_of_Z"]        = @(z91_scan_hits_total);
+        results[@"vecZ_pac_candidates_at_end_of_Z"]         = @(z91_pac_candidates);
+        results[@"vecZ_ledger_unexamined_tail_bytes_at_end_of_Z"] = @(z91_tail_bytes_total);
+        results[@"vecZ_dump_calls_at_end_of_Z"]             = @(z91_dump_calls);
+        results[@"vecZ_dump_refusals_at_end_of_Z"]          = @(z91_dump_refusals);
+        results[@"vecZ_dump_rows_total_at_end_of_Z"]        = @(z91_dump_rows_total);
+        results[@"vecZ_dump_ui_rows_at_end_of_Z"]           = @(z91_dump_ui_rows);
+        results[@"vecZ_dump_ui_suppressed_at_end_of_Z"]     = @(z91_dump_ui_suppressed);
+        results[@"vecZ_dump_truncated_at_end_of_Z"]         = @(z91_dump_truncated);
+        results[@"vecZ_ui_suppressed_detail_lines_at_end_of_Z"]     = @(z91_ui_suppressed);
+        results[@"vecZ_ui_suppressed_band_hit_lines_at_end_of_Z"]   = @(z91_hit_ui_suppressed);
+        results[@"vecZ_disk_suppressed_band_hit_lines_at_end_of_Z"] = @(z91_hit_disk_suppressed);
+        results[@"vecZ_disk_suppressed_pac_lines_at_end_of_Z"]      = @(z91_pac_disk_suppressed);
+        results[@"vecZ_snapshot_counters_note"] =
+            @"Every vecZ_*_at_end_of_Z key is a SNAPSHOT taken at the instant Vector Z returned, not "
+             "a run-wide total: z91_scan and z91_dump are published to the siblings and keep "
+             "incrementing their counters afterwards. Only vecZ_bytes_examined is run-wide, and the "
+             "FOOTER publishes it. The footer must republish the run-wide forms of these same "
+             "counters; until it does, a hits-per-byte or refusal rate computed from this dictionary "
+             "mixes two different windows of time.";
+        results[@"vecZ_disk_budget_note"] =
+            @"z91_scan writes at most 512 band-hit lines and 128 PAC-candidate lines PER CALL to the "
+             "fsynced log. This is a deliberate, NAMED deviation from 'never cap a decisive line': "
+             "isr_append_log fsyncs per line, and an uncapped per-hit write over a CALLER-sized "
+             "buffer is a watchdog kill, which is the one failure the fsynced artifact exists to "
+             "survive. Everything withheld is COUNTED, reported in a loud uncapped line naming the "
+             "exact number, and still present in the returned hit count and the class buckets. The "
+             "window loop also runs inside an @autoreleasepool so the pool cannot grow unbounded on "
+             "a large caller buffer.";
+
+        results[@"vecZ_scope"] =
+            @"Vector Z certifies the PREDICATE, the stride-4 WALK, the PUBLISHED scan and dump blocks, "
+             "their refusal and acceptance boundaries and the ledger arithmetic, over buffers this "
+             "process planted plus three real in-process userland addresses. It does NOT measure any "
+             "kernel address, any kernel object, any KASLR slide, or any sandbox or IOKit behaviour. "
+             "It does NOT certify that any sibling obtained bytes to scan: that is what the ledger is "
+             "for. It does NOT establish that the band edges are correctly placed for this build -- no "
+             "address in either band was observed in this run, so the bands are a declared model, not "
+             "a measured one. It does NOT see a PAC-signed kernel pointer: the raw predicate "
+             "classifies one as 0, which phase 1b demonstrates, and the stripped counter is an upper "
+             "bound that gates nothing. It does NOT classify the trailing bytes of a buffer whose "
+             "length is not a multiple of 4, though it credits them to the ledger and counts the "
+             "shortfall. It does NOT certify that a band hit is a kernel pointer: a stride-4 band hit "
+             "is a CANDIDATE, never a leak, and this vector's own straddle windows manufacture class-1 "
+             "values out of filler. And it did NOT call IOConnectCallMethod with any arity on any "
+             "driver, open AGXAcceleratorG14P or AppleCLCD2, write any sysctl, map any driver memory, "
+             "or create any file other than the log and the checkpoint under Documents.";
+
+        // ---- user-facing summary (Spanish) ---------------------------------------------------
+        // Cada bloque lleva su etiqueta [MEDIDO] o [NO_EVALUADO]. Sin ellas, una parada antes de
+        // la fase 2b imprime "desacuerdos=0 ... rechazos=0/0 ... filas=0", una fila de ceros que
+        // se lee como cinco pruebas superadas para cinco fases que nunca corrieron. Un cero aqui
+        // significa MEDIDO Y LIMPIO solo cuando la etiqueta dice MEDIDO; NO_EVALUADO nunca es un
+        // hallazgo negativo.
+        z91_hot([NSString stringWithFormat:
+            @"JB91-Z: RESUMEN p1=%d/%d exactos pos=%d/%d neg_falsos=%d [%@] | p2 ventanas=%ld "
+             "plantados=%ld/%ld limpias_con_banda=%ld estelas_con_banda=%ld [%@] | p2b desacuerdos=%d "
+             "offsets_ok=%d [%@] | p3 reales=%d/%d limpias [%@] | p4 rechazos=%d/%d aceptacion=%d/%d "
+             "[%@] | p5 filas=%ld [%@] | puertas_falladas=%lu",
+            z91_p1_exact, z91_p1_run, z91_p1_pos_fired, z91_p1_pos_total, z91_p1_neg_banded,
+            z91_p1_done ? @"MEDIDO" : @"NO_EVALUADO",
+            z91_p2_windows, z91_p2_plant_exact, z91_p2_plant, z91_p2_clean_band,
+            z91_p2_straddle_band, z91_p2_done ? @"MEDIDO" : @"NO_EVALUADO",
+            z91_pub_slot_mismatch + z91_off_mismatch + z91_off_countdiff, z91_off_match,
+            z91_p2b_done ? @"MEDIDO" : @"NO_EVALUADO",
+            z91_rw_clean, z91_rw_evaluated, z91_p3_done ? @"MEDIDO" : @"NO_EVALUADO",
+            z91_ref_ok, z91_ref_checks, z91_acc_ok, z91_acc_checks,
+            z91_p4_done ? @"MEDIDO" : @"NO_EVALUADO",
+            z91_dump_rows_total, z91_p5_done ? @"MEDIDO" : @"NO_EVALUADO",
+            (unsigned long)[z91_gate_failures count]]);
+        z91_hot([NSString stringWithFormat:
+            @"JB91-Z: PAC punto ciego: filas=%d ciegas=%d recuperadas_al_quitar_la_firma=%d [%@] "
+             "candidatos_PAC_en_el_escaner=%ld (NO son impactos de banda; cota superior con ruido, "
+             "no cierra ninguna puerta)",
+            z91_pacdemo_rows, z91_pacdemo_blind, z91_pacdemo_recovered,
+            z91_p1b_done ? @"MEDIDO" : @"NO_EVALUADO", z91_pac_candidates]);
+        z91_hot([NSString stringWithFormat:
+            @"JB91-Z: lineas de detalle suprimidas de esta vista=%d (TODAS escritas en JB91-recover.log, "
+             "ninguna perdida); impactos de banda suprimidos de la vista=%d; impactos de banda NO "
+             "escritos por el presupuesto de disco=%ld; lineas PAC no escritas=%ld; filas de volcado "
+             "suprimidas de la vista=%ld",
+            z91_ui_suppressed, z91_hit_ui_suppressed, z91_hit_disk_suppressed,
+            z91_pac_disk_suppressed, z91_dump_ui_suppressed]);
+        z91_hot([NSString stringWithFormat:
+            @"JB91-Z: escaner confiable=%d  bytes_autotest=%ld  bytes_en_libro_al_salir_de_Z=%ld  "
+             "cola_no_examinada=%ld  (el pie de pagina publica el total final; bytes OPERATIVOS = "
+             "total - %ld, y bytes CLASIFICADOS = eso menos la cola)",
+            z91_scanner_trustworthy, z91_selftest_bytes, z91_bytes_examined,
+            z91_tail_bytes_total, z91_selftest_bytes]);
+        z91_hot([NSString stringWithFormat:@"JB91-Z: %@", z91_void_notice]);
+        z91_hot([NSString stringWithFormat:@"JB91-Z: VEREDICTO %@ (rango de precedencia 0)", z91_verdict]);
+        z91_hot([NSString stringWithFormat:@"JB91-Z: ALCANCE (lo que este vector NO midio): %@",
+                 results[@"vecZ_scope"]]);
+
+        isr_checkpoint(@"JB91-recover-checkpoint.json", results);
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // JB91 VECTOR R — RECOVERY (merged revision; both adversarial audits carried).
+        //
+        // WHY. The JB90 adjudication's ceiling finding is that the file it judged was a
+        // hand-condensed digest, not the device's output; and JB90's own UI caps dropped
+        // rows it had MEASURED and already fsynced (54 routine lines in B, 12 in C, 1442 in
+        // E, and four of C's forty S3 rows to a 24-line cap that did not count what it
+        // suppressed). None of it is gone: JB90 wrote the whole results dictionary through
+        // isr_checkpoint() at three points and every line through isr_append_log(). This
+        // vector issues NO syscall but file reads and re-runs no measurement, so it cannot
+        // create a finding, only surface one.
+        //
+        // PRE-COMMITTED NEGATIVE (rule C, fixed before the code). It FINDS NOTHING, and
+        // says so, if (a) the declared files are absent or none parses, or (b) they parse
+        // but belong to a DIFFERENT run, every comparable anchor disagreeing -> WRONG_RUN,
+        // and such a file is excluded from r91_fetch entirely, so not one number from it
+        // reaches a table. Then: no filter answer, no accepted-filter list, no sysctl
+        // table, no histogram comparison. Reachable: the container is wiped on reinstall.
+        // Audit-2 R2: on those paths the RESULTS DICTIONARY must say what the log says.
+        // Publishing vecR_c4_accepted_count=0 while the log says NOT_EVALUATED would hand a
+        // later round a substantive negative about the sandbox from code that opened
+        // nothing. So every item-derived integer publishes as -998 and every container as
+        // "NOT_EVALUATED" unless that item ran; likewise the Documents census.
+        //
+        // CONTROLS (rule D).
+        // POSITIVE: six anchors the JB90 device log already published, fixed before any
+        // file is opened. A file is trusted only if an anchor it CONTAINS matches and none
+        // disagrees; one that disagrees is quarantined and never read again; one with NO
+        // anchor is a THIRD state, printed but stamped UNVERIFIED_SOURCE, never VERIFIED.
+        // Not decorative: JB90-A stores "opened" (:66067), JB90-B "calls" (:67446),
+        // JB90-C-checkpoint.json "calls" (:68895) -- all three land in the third state.
+        // NEGATIVE 1 (resolver): a key held by a quarantined file must not be served FROM
+        // one. Audit-1 R91-05 and Audit-2 R1 both proved the draft's version COULD NOT FAIL
+        // -- it asked r91_fetch, which selects on the same r91_control string the control's
+        // own loop selects on, so the leak branch was unreachable: the JB89 defect this
+        // round exists to kill. BOTH repairs applied. (i) The quarantine SET is re-derived
+        // from the anchor ARITHMETIC, not from the state strings r91_fetch reads, so a
+        // mis-assigned state or a want-string admitting a failing file shows up here.
+        // (ii) Each key is first looked up by a PERMISSIVE resolver restricted to
+        // quarantined files, proving it is reachable there; only then does the real
+        // resolver's refusal count -- without that leg a resolver returning nil for
+        // everything would pass. No reachable key = NOT_EVALUATED, explicitly not a pass.
+        // CANNOT catch, said so a PASS is not read too broadly: a bug corrupting both
+        // derivations identically.
+        // NEGATIVE 2 (row parsers): r91_kvint and r91_pfxint produce every number in items
+        // 1 and 2, so they run against twelve planted rows -- eight positives whose answers
+        // are known here, four negatives that MUST be refused, including the one that
+        // matters, that key "f" must not match the token "realflag=...". One miss makes
+        // items 1 and 2 NOT_EVALUATED: a confidently wrong filter-3 answer is worse than
+        // none, which is why JB88's DENY column is in doubt at all.
+        // NOT A CONTROL, and the log says so: a lookup of a key JB90 never wrote cannot
+        // return non-nil from a plain NSDictionary -- a read-path check (rule E).
+        // INTERNAL CROSS-CHECKS, each able to fail: C3's disagreement recount, C4's
+        // first-negative / EINVAL / non-monotone counts, C's rows vs vecC_s3_tried, D's
+        // entries vs vecD_classes_tried, E's slots vs vecE_target_slots_inscope -- all
+        // RE-DERIVED from stored rows and compared with scalars JB90 computed on-device
+        // from different variables at a different time, so a condensed, truncated or edited
+        // file makes them disagree. A mismatch downgrades the verdict.
+        //
+        // NOT HERE: no z91_ symbol. Vector Z certifies a classifier over bytes from the
+        // KERNEL; this vector holds only JSON this app wrote, so banding it would be
+        // circular. It publishes NO band counts and has nothing for the
+        // z91_scanner_trustworthy guard to gate -- a refusal, not a zero.
+        // ═══════════════════════════════════════════════════════════════════════════════
+
+        log(@"JB91-R: ===== VECTOR R: RECUPERACION DESDE DISCO (sin medir nada nuevo) =====");
+        isr_append_log(@"JB91-recover.log", @"===== JB91 VECTOR R: recovery pass begins =====");
+
+        NSString *r91_docs = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
+        int r91_aborted = 0;
+
+        // ---- Emitters -----------------------------------------------------------------
+        //  r91_always  : decisive. UI + an UNBUFFERED fsync, so a jetsam kill between two
+        //                decisive lines cannot cost the one already produced.
+        //  r91_row     : the re-emitted tables. They ARE this vector's deliverable, so they
+        //                are NOT capped on screen — the point is that JB90's caps hid them.
+        //  r91_routine : genuinely routine detail (directory listing, leftover-key dump).
+        //                Capped on screen, NEVER lost on disk, suppression counted and
+        //                reported — JB90-C lost four measured rows to a cap that did not
+        //                count, the exact failure this split prevents.
+        //  Buffering: isr_append_log() is an open/write/fsync/close per call; thousands back
+        //  to back would stall the queue for seconds, so row and routine lines batch in 40s
+        //  (one call takes a multi-line string). r91_always flushes the batch FIRST, so disk
+        //  order matches emission order and a decisive line is never behind a buffer.
+        __block int r91_ui_lines = 0;
+        __block int r91_ui_suppressed = 0;
+        const int r91_ui_cap = 60;
+        NSMutableString *r91_buf = [NSMutableString string];
+        __block int r91_bufn = 0;
+        void (^r91_flush)(void) = ^{
+            if (r91_bufn > 0 && [r91_buf length] > 0) {
+                isr_append_log(@"JB91-recover.log",
+                               [r91_buf substringToIndex:[r91_buf length] - 1]);
+            }
+            [r91_buf setString:@""];
+            r91_bufn = 0;
+        };
+        void (^r91_disk)(NSString *) = ^(NSString *r91_l) {
+            if (r91_l == nil) { return; }
+            [r91_buf appendString:r91_l];
+            [r91_buf appendString:@"\n"];
+            r91_bufn++;
+            if (r91_bufn >= 40) { r91_flush(); }
+        };
+        void (^r91_always)(NSString *) = ^(NSString *r91_l) {
+            if (r91_l == nil) { return; }
+            r91_flush();
+            log(r91_l);
+            isr_append_log(@"JB91-recover.log", r91_l);
+        };
+        void (^r91_row)(NSString *) = ^(NSString *r91_l) {
+            if (r91_l == nil) { return; }
+            log(r91_l);
+            r91_disk(r91_l);
+        };
+        void (^r91_routine)(NSString *) = ^(NSString *r91_l) {
+            if (r91_l == nil) { return; }
+            r91_disk(r91_l);
+            if (r91_ui_lines < r91_ui_cap) { r91_ui_lines++; log(r91_l); }
+            else { r91_ui_suppressed++; }
+        };
+
+        // ---- Canonical rendering -------------------------------------------------------
+        // Three fixed levels, no recursion: a recursive block literal needs a __block self-
+        // reference and would retain itself. Three is enough for everything JB90 stored.
+        // Dictionary keys are SORTED, so two renderings of equal content are byte-identical
+        // — that is what makes the Vector E "identical on all six types" claim checkable.
+        NSString *(^r91_scalar)(id) = ^NSString *(id r91_v) {
+            if (r91_v == nil) { return @"<nil>"; }
+            if ([r91_v isKindOfClass:[NSString class]]) { return (NSString *)r91_v; }
+            if ([r91_v isKindOfClass:[NSNumber class]]) { return [(NSNumber *)r91_v stringValue]; }
+            return [r91_v description];
+        };
+        NSString *(^r91_inner)(id) = ^NSString *(id r91_v) {
+            if (r91_v == nil) { return @"<nil>"; }
+            if ([r91_v isKindOfClass:[NSArray class]]) {
+                NSMutableArray *r91_parts = [NSMutableArray array];
+                for (id r91_e in (NSArray *)r91_v) { [r91_parts addObject:r91_scalar(r91_e)]; }
+                return [NSString stringWithFormat:@"[%@]", [r91_parts componentsJoinedByString:@","]];
+            }
+            if ([r91_v isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *r91_d = (NSDictionary *)r91_v;
+                NSArray *r91_ks = [[r91_d allKeys] sortedArrayUsingSelector:@selector(compare:)];
+                NSMutableArray *r91_parts = [NSMutableArray array];
+                for (NSString *r91_k in r91_ks) {
+                    [r91_parts addObject:[NSString stringWithFormat:@"%@=%@", r91_k, r91_scalar(r91_d[r91_k])]];
+                }
+                return [NSString stringWithFormat:@"{%@}", [r91_parts componentsJoinedByString:@","]];
+            }
+            return r91_scalar(r91_v);
+        };
+        NSString *(^r91_canon)(id) = ^NSString *(id r91_v) {
+            if (r91_v == nil) { return @"<nil>"; }
+            if ([r91_v isKindOfClass:[NSArray class]]) {
+                NSMutableArray *r91_parts = [NSMutableArray array];
+                for (id r91_e in (NSArray *)r91_v) { [r91_parts addObject:r91_inner(r91_e)]; }
+                return [NSString stringWithFormat:@"[%@]", [r91_parts componentsJoinedByString:@", "]];
+            }
+            if ([r91_v isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *r91_d = (NSDictionary *)r91_v;
+                NSArray *r91_ks = [[r91_d allKeys] sortedArrayUsingSelector:@selector(compare:)];
+                NSMutableArray *r91_parts = [NSMutableArray array];
+                for (NSString *r91_k in r91_ks) {
+                    [r91_parts addObject:[NSString stringWithFormat:@"%@=%@", r91_k, r91_inner(r91_d[r91_k])]];
+                }
+                return [NSString stringWithFormat:@"{%@}", [r91_parts componentsJoinedByString:@", "]];
+            }
+            return r91_scalar(r91_v);
+        };
+
+        // ---- Row-string field extraction ----------------------------------------------
+        // JB90's dumps are preformatted STRINGS: vecB_c3_rows holds "op0 f3 realplain=-1
+        // realflag=-1 nonsplain=-1 nonsflag=-1" (built at :67345), vecB_c4_rows "f16 rc=0
+        // errno=0" (:67361). sscanf() would need stdio.h, which this file does not import,
+        // so fields are pulled with pure Foundation. Every extractor returns BOOL and writes
+        // through an out-pointer: a missing or malformed field must stay distinguishable
+        // from one whose value is legitimately -1 (sandbox_check error) or -999 (JB90's "no
+        // call was made"). A magic int return would reintroduce the two-state confusion this
+        // round exists to kill.
+        BOOL (^r91_digits)(NSString *) = ^BOOL(NSString *r91_s) {
+            if (r91_s == nil || [r91_s length] == 0) { return NO; }
+            NSUInteger r91_i0 = 0;
+            if ([r91_s characterAtIndex:0] == '-') {
+                if ([r91_s length] < 2) { return NO; }
+                r91_i0 = 1;
+            }
+            for (NSUInteger r91_i = r91_i0; r91_i < [r91_s length]; r91_i++) {
+                unichar r91_c = [r91_s characterAtIndex:r91_i];
+                if (r91_c < '0' || r91_c > '9') { return NO; }
+            }
+            return YES;
+        };
+        // "key=<int>" anywhere in the row.
+        BOOL (^r91_kvint)(NSString *, NSString *, int *) = ^BOOL(NSString *r91_rowtxt, NSString *r91_key, int *r91_out) {
+            if (r91_rowtxt == nil || r91_key == nil || r91_out == NULL) { return NO; }
+            NSString *r91_pfx = [r91_key stringByAppendingString:@"="];
+            NSArray *r91_toks = [r91_rowtxt componentsSeparatedByString:@" "];
+            for (NSString *r91_t in r91_toks) {
+                if (![r91_t hasPrefix:r91_pfx]) { continue; }
+                NSString *r91_rest = [r91_t substringFromIndex:[r91_pfx length]];
+                if (!r91_digits(r91_rest)) { return NO; }
+                *r91_out = [r91_rest intValue];
+                return YES;
+            }
+            return NO;
+        };
+        // Bare "op0"/"f13": the token is the key followed by digits and NOTHING else. The
+        // "nothing else" matters: without it the key "f" would swallow "flag=0" and silently
+        // return the wrong column.
+        BOOL (^r91_pfxint)(NSString *, NSString *, int *) = ^BOOL(NSString *r91_rowtxt, NSString *r91_key, int *r91_out) {
+            if (r91_rowtxt == nil || r91_key == nil || r91_out == NULL) { return NO; }
+            NSArray *r91_toks = [r91_rowtxt componentsSeparatedByString:@" "];
+            for (NSString *r91_t in r91_toks) {
+                if (![r91_t hasPrefix:r91_key]) { continue; }
+                if ([r91_t length] <= [r91_key length]) { continue; }
+                NSString *r91_rest = [r91_t substringFromIndex:[r91_key length]];
+                if (!r91_digits(r91_rest)) { continue; }
+                *r91_out = [r91_rest intValue];
+                return YES;
+            }
+            return NO;
+        };
+        // JB90-B's decoder, reproduced so recovered integers read as they did on-device.
+        // Audit-2 R10 adds -998: THIS pass recovered no row, which is a statement about
+        // this recovery, not about JB90's run. Keeping it apart from -999 is the whole
+        // point -- "JB90 never made the call" and "I could not parse the row" are different
+        // claims, and the filter-3 ladder must not print one while meaning the other.
+        // -997 is JB90's sentinel COLLISION (a real return equal to a sentinel), so the
+        // cell is unrecoverable rather than unmeasured.
+        NSString *(^r91_rcname)(int) = ^NSString *(int r91_rc) {
+            if (r91_rc == -998) { return @"NOT_RECOVERED"; }   // THIS pass has no row for it
+            if (r91_rc == -999) { return @"not-run"; }         // JB90 made no call
+            if (r91_rc == -997) { return @"SENTINEL-COLLISION"; }
+            if (r91_rc == 0)    { return @"ALLOW"; }
+            if (r91_rc == 1)    { return @"DENY"; }
+            return @"ERR";
+        };
+
+        // ═══ PART 0 — enumerate Documents in full ═══════════════════════════════════════
+        // JB88 and JB89 wrote here too and their checkpoints are equally recoverable; this
+        // listing is how a later round learns what it can reach without guessing names.
+        // Sizes matter because a 0-byte checkpoint is a DIFFERENT failure from an absent one
+        // (atomic write interrupted vs never attempted).
+        NSMutableArray *r91_dirlist = [NSMutableArray array];
+        unsigned long long r91_dir_bytes = 0;
+        int r91_dir_n = 0;
+        int r91_dir_jb = 0;
+        int r91_dir_listed = 0;          // 0 == the enumeration itself is NOT_EVALUATED
+        int r91_ui_before_p0 = r91_ui_suppressed;
+        NSArray *r91_dirents = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:r91_docs error:nil];
+        if (r91_dirents == nil) {
+            r91_always(@"JB91-R: P0 Documents NOT LISTABLE -- contentsOfDirectoryAtPath returned nil. File-level recovery is NOT_EVALUATED by enumeration; the per-file probes below still run by name. The census keys are published as the -998 NOT_EVALUATED sentinel, NOT as zero entries.");
+        } else {
+            r91_dir_listed = 1;
+            NSArray *r91_sorted = [r91_dirents sortedArrayUsingSelector:@selector(compare:)];
+            for (NSString *r91_fn in r91_sorted) {
+                if (isr_stopped()) { r91_aborted = 1; r91_dir_listed = 0; break; }
+                NSString *r91_fp = [r91_docs stringByAppendingPathComponent:r91_fn];
+                NSDictionary *r91_at = [[NSFileManager defaultManager] attributesOfItemAtPath:r91_fp error:nil];
+                unsigned long long r91_sz = (r91_at != nil) ? [r91_at fileSize] : 0ULL;
+                BOOL r91_isdir = (r91_at != nil) && [[r91_at fileType] isEqualToString:NSFileTypeDirectory];
+                r91_dir_n++;
+                r91_dir_bytes += r91_sz;
+                if ([r91_fn hasPrefix:@"JB8"] || [r91_fn hasPrefix:@"JB9"] || [r91_fn hasPrefix:@"ISR-"]) { r91_dir_jb++; }
+                NSString *r91_dl = [NSString stringWithFormat:@"JB91-R: P0 %@ size=%llu attrs=%@%@",
+                                    r91_fn, r91_sz,
+                                    (r91_at != nil) ? @"OK" : @"UNREADABLE",
+                                    r91_isdir ? @" DIR" : @""];
+                [r91_dirlist addObject:[NSString stringWithFormat:@"%@ %llu", r91_fn, r91_sz]];
+                r91_routine(r91_dl);
+            }
+            // Audit-1 R91-08: name the suppression THIS section caused, not the vector-wide
+            // running total that every r91_routine caller feeds.
+            int r91_ui_p0 = r91_ui_suppressed - r91_ui_before_p0;
+            if (r91_dir_listed == 1) {
+                r91_always([NSString stringWithFormat:@"JB91-R: P0 Documents holds %d entries, %llu bytes, %d of them probe artifacts (JB8*/JB9*/ISR-*). %d line(s) were kept off the UI by the %d-line routine cap IN THIS SECTION; all are in JB91-recover.log and in vecR_documents_listing.",
+                                                      r91_dir_n, r91_dir_bytes, r91_dir_jb, r91_ui_p0, r91_ui_cap]);
+            } else {
+                r91_always([NSString stringWithFormat:@"JB91-R: P0 enumeration STOPPED after %d entries (%llu bytes seen, %d probe artifacts, %d kept off the UI here). The census is INCOMPLETE and is published as -998 NOT_EVALUATED: a partial count must not read as a statement about this container.",
+                                                      r91_dir_n, r91_dir_bytes, r91_dir_jb, r91_ui_p0]);
+            }
+        }
+
+        // ═══ PART 1 — open the declared JB90 artifacts and certify each one ═════════════
+        // Names come from the isr_checkpoint()/isr_append_log() CALL SITES, not from memory.
+        // Three carry no .json suffix -- "JB90-A" (:66067), "JB90-B" (:67446), "JB90-B-C1"
+        // (:66784) -- and are JSON by content regardless, so they are parsed as JSON. Order
+        // is PRECEDENCE for r91_fetch: the full end-of-run dictionary, then the end-of-D
+        // dictionary (Z/A/B/C/D but not E), then the per-vector files.
+        NSArray *r91_json_names = @[ @"JB90-surface-checkpoint.json",
+                                     @"JB90-followup-checkpoint.json",
+                                     @"JB90-E.json",
+                                     @"JB90-C-checkpoint.json",
+                                     @"JB90-Z-checkpoint.json",
+                                     @"JB90-A",
+                                     @"JB90-B",
+                                     @"JB90-B-C1",
+                                     @"JB90-E-progress.json" ];
+        NSArray *r91_log_names  = @[ @"JB90-surface.log", @"JB90-vectors.log", @"JB90-followup.log",
+                                     @"JB90-A.log", @"JB90-E.log", @"JB90-Z-CAL.log",
+                                     @"JB90-E-orphans.txt", @"JB90-E-cursor.log",
+                                     @"ISR-checkpoint-errors.log" ];
+        NSArray *r91_anchor_keys = @[ @"vecZ_scanner_trustworthy", @"vecA_opened", @"vecB_calls",
+                                      @"vecC_calls", @"vecD_sweep_open_success", @"vecE_sweep_calls" ];
+        NSArray *r91_anchor_vals = @[ @1, @14, @422, @111, @6, @1792 ];
+
+        NSMutableDictionary *r91_loaded   = [NSMutableDictionary dictionary];
+        NSMutableDictionary *r91_control  = [NSMutableDictionary dictionary];
+        NSMutableArray      *r91_manifest = [NSMutableArray array];
+        // SECOND derivation of "quarantined", built from the anchor arithmetic as the
+        // disagreement is seen. NEGATIVE CONTROL 1 compares it against the state strings
+        // r91_fetch consults; one derivation checking itself was the unreachable branch.
+        NSMutableArray      *r91_quarantined_names = [NSMutableArray array];
+        int r91_json_present = 0, r91_json_parsed = 0, r91_json_parsefail = 0;
+        int r91_files_pass = 0, r91_files_fail = 0, r91_files_noanchor = 0;
+        int r91_anchor_agree_total = 0, r91_anchor_disagree_total = 0;
+        int r91_manifest_complete = 1;   // 0 == the nine declared names were not all probed
+        NSMutableArray *r91_anchor_detail = [NSMutableArray array];
+
+        for (NSString *r91_fn in r91_json_names) {
+            // Audit-2 R3: guard on WORK REMAINING, not isr_stopped() alone. Breaking here
+            // leaves the census incomplete, and "present=0" would then be a claim about this
+            // container from code that never looked -- indistinguishable from the genuine
+            // wiped-container case the verdict ladder is supposed to name.
+            if (isr_stopped()) { r91_aborted = 1; r91_manifest_complete = 0; break; }
+            NSString *r91_fp = [r91_docs stringByAppendingPathComponent:r91_fn];
+            NSDictionary *r91_at = [[NSFileManager defaultManager] attributesOfItemAtPath:r91_fp error:nil];
+            BOOL r91_exists = (r91_at != nil);
+            unsigned long long r91_sz = r91_exists ? [r91_at fileSize] : 0ULL;
+            NSString *r91_state = @"ABSENT";
+            int r91_nkeys = -1;              // -1 == NOT_EVALUATED, never 0
+            int r91_agree = 0, r91_dis = 0, r91_miss = 0;
+
+            if (r91_exists) {
+                r91_json_present++;
+                NSData *r91_data = [NSData dataWithContentsOfFile:r91_fp];
+                id r91_obj = (r91_data != nil)
+                    ? [NSJSONSerialization JSONObjectWithData:r91_data options:0 error:nil]
+                    : nil;
+                if (r91_obj != nil && [r91_obj isKindOfClass:[NSDictionary class]]) {
+                    r91_json_parsed++;
+                    NSDictionary *r91_d = (NSDictionary *)r91_obj;
+                    r91_loaded[r91_fn] = r91_d;
+                    r91_nkeys = (int)[r91_d count];
+                    // Anchor comparison. THREE outcomes per anchor, never two.
+                    for (NSUInteger r91_ai = 0; r91_ai < [r91_anchor_keys count]; r91_ai++) {
+                        NSString *r91_ak = (NSString *)r91_anchor_keys[r91_ai];
+                        id r91_got = r91_d[r91_ak];
+                        if (r91_got == nil) { r91_miss++; continue; }
+                        int r91_want = [(NSNumber *)r91_anchor_vals[r91_ai] intValue];
+                        int r91_have = [r91_got isKindOfClass:[NSNumber class]]
+                                     ? [(NSNumber *)r91_got intValue] : -2147483647;
+                        if (r91_have == r91_want) { r91_agree++; }
+                        else {
+                            r91_dis++;
+                            [r91_anchor_detail addObject:[NSString stringWithFormat:@"%@/%@ want=%d got=%@",
+                                                          r91_fn, r91_ak, r91_want, r91_scalar(r91_got)]];
+                        }
+                    }
+                    r91_anchor_agree_total    += r91_agree;
+                    r91_anchor_disagree_total += r91_dis;
+                    if (r91_dis > 0)        { r91_state = @"FAIL_WRONG_RUN"; r91_files_fail++;
+                                              [r91_quarantined_names addObject:r91_fn]; }
+                    else if (r91_agree > 0) { r91_state = @"PASS";           r91_files_pass++; }
+                    else                    { r91_state = @"NOT_EVALUATED";  r91_files_noanchor++; }
+                } else {
+                    r91_json_parsefail++;
+                    r91_state = @"PRESENT_UNPARSEABLE";
+                }
+            }
+            r91_control[r91_fn] = r91_state;
+            NSString *r91_ml = [NSString stringWithFormat:
+                @"JB91-R: P1 %@ exists=%@ size=%llu parsed=%@ topkeys=%@ anchors{agree=%d disagree=%d absent=%d} control=%@",
+                r91_fn,
+                r91_exists ? @"YES" : @"NO",
+                r91_sz,
+                (r91_loaded[r91_fn] != nil) ? @"YES" : @"NO",
+                (r91_nkeys >= 0) ? [NSString stringWithFormat:@"%d", r91_nkeys] : @"NOT_EVALUATED",
+                r91_agree, r91_dis, r91_miss, r91_state];
+            [r91_manifest addObject:r91_ml];
+            r91_always(r91_ml);            // per-file status is decisive: never capped
+        }
+        if (r91_manifest_complete == 0) {
+            r91_always(@"JB91-R: P1 *** MANIFEST INCOMPLETE *** a stop arrived while the nine declared names were still being probed. present/parsed/PASS below are PARTIAL counts and none may be read as a statement about this container.");
+        }
+        for (NSString *r91_fn in r91_log_names) {
+            if (isr_stopped()) { r91_aborted = 1; break; }
+            NSString *r91_fp = [r91_docs stringByAppendingPathComponent:r91_fn];
+            NSDictionary *r91_at = [[NSFileManager defaultManager] attributesOfItemAtPath:r91_fp error:nil];
+            NSString *r91_ml = [NSString stringWithFormat:@"JB91-R: P1 (line log) %@ exists=%@ size=%llu",
+                                r91_fn, (r91_at != nil) ? @"YES" : @"NO",
+                                (r91_at != nil) ? [r91_at fileSize] : 0ULL];
+            [r91_manifest addObject:r91_ml];
+            r91_routine(r91_ml);
+        }
+        if (r91_anchor_disagree_total > 0) {
+            for (NSString *r91_adl in r91_anchor_detail) {
+                r91_always([NSString stringWithFormat:@"JB91-R: P1 *** ANCHOR DISAGREEMENT *** %@ -- this file does NOT belong to the JB90 run the device log describes; it is QUARANTINED and nothing below reads it", r91_adl]);
+            }
+        }
+        r91_always([NSString stringWithFormat:@"JB91-R: P1 CONTROL files present=%d parsed=%d unparseable=%d | PASS=%d FAIL_WRONG_RUN=%d NO_ANCHOR=%d | anchors agree=%d disagree=%d | manifest complete=%@",
+                                              r91_json_present, r91_json_parsed, r91_json_parsefail,
+                                              r91_files_pass, r91_files_fail, r91_files_noanchor,
+                                              r91_anchor_agree_total, r91_anchor_disagree_total,
+                                              r91_manifest_complete ? @"YES" : @"NO"]);
+
+        // Key resolver, state-parameterised. r91_fetch_in is the general form; r91_fetch is
+        // what every table below uses and it NEVER visits a quarantined or unparseable file
+        // -- that is what makes the pre-committed negative real rather than decorative. A
+        // key found only in a no-anchor file is returned but stamped UNVERIFIED_SOURCE. The
+        // parameterised form exists so NEGATIVE CONTROL 1 can traverse the quarantined files
+        // with a DIFFERENT call and prove a key was reachable there before claiming the real
+        // resolver refused it (Audit-1 R91-05).
+        NSArray *(^r91_fetch_in)(NSString *, NSArray *) = ^NSArray *(NSString *r91_key, NSArray *r91_states) {
+            if (r91_key == nil || r91_states == nil) { return nil; }
+            for (NSString *r91_want in r91_states) {
+                for (NSString *r91_fn in r91_json_names) {
+                    NSDictionary *r91_d = (NSDictionary *)r91_loaded[r91_fn];
+                    if (r91_d == nil) { continue; }
+                    NSString *r91_st = (NSString *)r91_control[r91_fn];
+                    if (![r91_st isEqualToString:r91_want]) { continue; }
+                    id r91_v = r91_d[r91_key];
+                    if (r91_v == nil) { continue; }
+                    return @[ r91_v, r91_fn,
+                              [r91_want isEqualToString:@"PASS"] ? @"VERIFIED" : @"UNVERIFIED_SOURCE" ];
+                }
+            }
+            return nil;
+        };
+        NSArray *(^r91_fetch)(NSString *) = ^NSArray *(NSString *r91_key) {
+            return r91_fetch_in(r91_key, @[ @"PASS", @"NOT_EVALUATED" ]);
+        };
+
+        // Read-path probe, LABELLED HONESTLY (rule E): it CANNOT FAIL on this build, because
+        // -objectForKeyedSubscript: on a plain NSDictionary returns nil for an absent key by
+        // construction. It checks the resolver is wired up and walking the files; it is not
+        // discrimination evidence and is not called a control.
+        NSArray *r91_nilprobe = r91_fetch(@"vecR_absent_key_negative_control");
+        int r91_resolver_sound = (r91_nilprobe == nil) ? 1 : 0;
+        r91_always([NSString stringWithFormat:@"JB91-R: P1 read-path probe, lookup of a key JB90 never wrote -> %@ (resolver_sound=%d). ARITHMETICALLY IMPOSSIBLE to fail: a plain NSDictionary cannot answer an absent key. Reported so a later reader does not mistake it for a discrimination test.",
+                                              (r91_nilprobe == nil) ? @"nil, as required" : @"NON-NIL -- UNSOUND",
+                                              r91_resolver_sound]);
+
+        // NEGATIVE CONTROL 1 that CAN fail. Two independent repairs, per the header: the
+        // quarantine set comes from the anchor ARITHMETIC, not the state strings r91_fetch
+        // reads; and each key is first proved REACHABLE in a quarantined file by a permissive
+        // call, so a resolver returning nil for everything cannot pass. No quarantined file,
+        // or no reachable key, means the refusal path had nothing to refuse: NOT_EVALUATED,
+        // not a pass. Reachable whenever a stale JB90 checkpoint from another run is still in
+        // the container -- the ordinary case after a re-run with a different call budget.
+        int r91_quarantine_keys = 0, r91_quarantine_leaks = 0, r91_quarantine_refused = 0;
+        NSString *r91_quarantine_state = @"NOT_EVALUATED";
+        for (NSString *r91_fn in r91_quarantined_names) {
+            NSDictionary *r91_qd = (NSDictionary *)r91_loaded[r91_fn];
+            if (r91_qd == nil) { continue; }
+            for (NSString *r91_qk in [r91_qd allKeys]) {
+                r91_quarantine_keys++;
+                NSArray *r91_perm = r91_fetch_in(r91_qk, @[ @"FAIL_WRONG_RUN" ]);
+                if (r91_perm == nil || ![(NSString *)r91_perm[1] isEqualToString:r91_fn]) { continue; }
+                NSArray *r91_hit = r91_fetch(r91_qk);
+                if (r91_hit == nil || ![r91_quarantined_names containsObject:(NSString *)r91_hit[1]]) {
+                    r91_quarantine_refused++;
+                    continue;
+                }
+                r91_quarantine_leaks++;
+                if (r91_quarantine_leaks <= 5) {
+                    r91_always([NSString stringWithFormat:@"JB91-R: P1 *** QUARANTINE LEAK *** key %@ was served from %@, a file whose anchors disagree with the logged run.",
+                                                          r91_qk, (NSString *)r91_hit[1]]);
+                }
+            }
+        }
+        if (r91_quarantine_leaks > 0)        { r91_quarantine_state = @"FAIL"; r91_resolver_sound = 0; }
+        else if (r91_quarantine_refused > 0) { r91_quarantine_state = @"PASS"; }
+        else                                 { r91_quarantine_state = @"NOT_EVALUATED"; }
+        r91_always([NSString stringWithFormat:@"JB91-R: P1 NEGATIVE CONTROL quarantine refusal: %lu quarantined file(s), %d key(s) examined, %d REACHABLE there and refused by the real resolver, %d LEAKED -> %@%@",
+                                              (unsigned long)[r91_quarantined_names count],
+                                              r91_quarantine_keys, r91_quarantine_refused,
+                                              r91_quarantine_leaks, r91_quarantine_state,
+                                              (r91_quarantine_refused == 0 && r91_quarantine_leaks == 0)
+                                                ? @" -- no key was demonstrably reachable in a quarantined file, so the refusal path never had anything to refuse. NOT a pass, and R91_RESOLVER_UNSOUND was not exercised. The set here is re-derived from the anchor counts, not from the state strings r91_fetch reads, so the two can genuinely disagree; what it cannot catch is a bug corrupting both identically."
+                                                : @""]);
+
+        // NEGATIVE CONTROL 2, on the row parsers, which produce EVERY number in items 1 and
+        // 2. Planted rows whose correct answers are known here, run before any real row is
+        // touched. It CAN fail: a prefix match that forgot the numeric-remainder test makes
+        // N1 return YES.
+        int r91_pt_run = 0, r91_pt_ok = 0;
+        int r91_pv = 0;
+        NSString *r91_ptrow = @"op2 f17 realplain=0 realflag=-999 nonsplain=1 nonsflag=-1";
+        r91_pt_run++; r91_pv = 123; if (r91_pfxint(r91_ptrow, @"op", &r91_pv) && r91_pv == 2)        { r91_pt_ok++; } else { r91_always(@"JB91-R: P1 PARSER TEST P1 FAILED (op)"); }
+        r91_pt_run++; r91_pv = 123; if (r91_pfxint(r91_ptrow, @"f",  &r91_pv) && r91_pv == 17)       { r91_pt_ok++; } else { r91_always(@"JB91-R: P1 PARSER TEST P2 FAILED (f index -- it must pick f17, NOT the realflag/nonsflag tokens)"); }
+        r91_pt_run++; r91_pv = 123; if (r91_kvint(r91_ptrow, @"realplain", &r91_pv) && r91_pv == 0)  { r91_pt_ok++; } else { r91_always(@"JB91-R: P1 PARSER TEST P3 FAILED (realplain)"); }
+        r91_pt_run++; r91_pv = 123; if (r91_kvint(r91_ptrow, @"realflag",  &r91_pv) && r91_pv == -999){ r91_pt_ok++; } else { r91_always(@"JB91-R: P1 PARSER TEST P4 FAILED (realflag, negative sentinel)"); }
+        r91_pt_run++; r91_pv = 123; if (r91_kvint(r91_ptrow, @"nonsplain", &r91_pv) && r91_pv == 1)  { r91_pt_ok++; } else { r91_always(@"JB91-R: P1 PARSER TEST P5 FAILED (nonsplain)"); }
+        r91_pt_run++; r91_pv = 123; if (r91_kvint(r91_ptrow, @"nonsflag",  &r91_pv) && r91_pv == -1) { r91_pt_ok++; } else { r91_always(@"JB91-R: P1 PARSER TEST P6 FAILED (nonsflag, legal -1)"); }
+        NSString *r91_ptrow2 = @"f99 rc=-1 errno=22";
+        r91_pt_run++; r91_pv = 123; if (r91_pfxint(r91_ptrow2, @"f", &r91_pv) && r91_pv == 99)       { r91_pt_ok++; } else { r91_always(@"JB91-R: P1 PARSER TEST P7 FAILED (c4 filter)"); }
+        r91_pt_run++; r91_pv = 123; if (r91_kvint(r91_ptrow2, @"rc", &r91_pv) && r91_pv == -1)       { r91_pt_ok++; } else { r91_always(@"JB91-R: P1 PARSER TEST P8 FAILED (c4 rc)"); }
+        //   N1..N4: each MUST be refused. These are the failure modes that would silently
+        //   corrupt a table rather than crash.
+        r91_pt_run++; r91_pv = 123; if (!r91_pfxint(@"flag=3 zz=1", @"f", &r91_pv))                  { r91_pt_ok++; } else { r91_always([NSString stringWithFormat:@"JB91-R: P1 PARSER TEST N1 FAILED -- key 'f' matched the token 'flag=3' and returned %d; every C3 filter index would be wrong", r91_pv]); }
+        r91_pt_run++; r91_pv = 123; if (!r91_kvint(@"rcx=5", @"rc", &r91_pv))                        { r91_pt_ok++; } else { r91_always(@"JB91-R: P1 PARSER TEST N2 FAILED -- key 'rc' matched 'rcx='"); }
+        r91_pt_run++; r91_pv = 123; if (!r91_kvint(@"rc=abc", @"rc", &r91_pv))                       { r91_pt_ok++; } else { r91_always(@"JB91-R: P1 PARSER TEST N3 FAILED -- a non-numeric value was accepted"); }
+        r91_pt_run++; r91_pv = 123; if (!r91_kvint(@"op0 f3", @"realplain", &r91_pv))                { r91_pt_ok++; } else { r91_always(@"JB91-R: P1 PARSER TEST N4 FAILED -- an absent key reported success"); }
+        int r91_parser_sound = (r91_pt_run > 0 && r91_pt_ok == r91_pt_run) ? 1 : 0;
+        r91_always([NSString stringWithFormat:@"JB91-R: P1 PARSER CONTROL %d of %d planted cases exact (8 positive, 4 negative) -> parser_sound=%d. If 0, items 1 and 2 are NOT_EVALUATED: a wrong field is worse than no field.",
+                                              r91_pt_ok, r91_pt_run, r91_parser_sound]);
+
+        // Gate. Below this nothing is printed as a JB90 reading without a trusted file and a
+        // sound resolver.
+        int r91_recoverable = (r91_files_pass > 0 && r91_resolver_sound == 1) ? 1 : 0;
+        int r91_items_ok = 0;                 // of 6, COMPLETE items only (Audit-1 R91-04)
+        int r91_rows_lost = 0;                // measured rows this pass failed to parse
+        int r91_xcheck_run = 0, r91_xcheck_mismatch = 0;
+        // Per-item RAN flags: an item that did not run publishes NOT_EVALUATED sentinels
+        // instead of zeros (Audit-2 R2); one that ran but lost rows or failed its
+        // completeness cross-check is not COMPLETE and does not raise r91_items_ok.
+        int r91_item1_ran = 0, r91_item2_ran = 0, r91_item3_ran = 0;
+        int r91_item4_ran = 0, r91_item5_ran = 0;
+        if (!r91_recoverable) {
+            r91_always(@"JB91-R: GATE CLOSED -- no JB90 checkpoint here is certified as belonging to the logged run. Per the pre-committed negative: NO filter table, NO accepted-filter list, NO sysctl rows, NO histograms. Everything it would have said is NOT_EVALUATED, in the log AND in every results key.");
+        }
+
+        // ═══ PART 2 — ITEM 1: vecB_c3_rows, 57 rows / 228 cells, uncapped ═══════════════
+        // THE question: JB88's whole DENY column rests on filter 3 for "iokit-open", and
+        // every per-filter row was suppressed from the UI, so that cell was never seen.
+        // TRAP, and why this is parsed rather than printed verbatim: the dump's "f" field
+        // is an INDEX into b90_c3_f[19] = {0..15, 99, 255, 1000}, NOT a filter number
+        // (:67345 passes b90_fi). Index 16 is filter 99. Reading the dump as filter numbers
+        // would invent four filters and lose three. Both are printed on every row.
+        const int r91_c3_filter[19]      = { 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,99,255,1000 };
+        const int r91_c3_substantive[19] = { 1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,1,0,0,0 };
+        const char * const r91_c3_opname[3] = { "iokit-open", "iokit-open-service", "iokit-open-user-client" };
+        int r91_c3[3][19][2][2];
+        // Audit-2 R10: initialise to -998, THIS pass's "no row recovered", NOT to -999,
+        // JB90's B90_UNSET "no call was made". Pre-filling with JB90's sentinel would make a
+        // row this pass failed to parse indistinguishable from a cell JB90 never measured,
+        // and the filter-3 ladder would print a claim about JB90's run that was really a
+        // statement about this pass's failure.
+        for (int r91_a = 0; r91_a < 3; r91_a++)
+            for (int r91_b = 0; r91_b < 19; r91_b++)
+                for (int r91_c = 0; r91_c < 2; r91_c++)
+                    for (int r91_d = 0; r91_d < 2; r91_d++) { r91_c3[r91_a][r91_b][r91_c][r91_d] = -998; }
+        int r91_c3_rows_seen = 0, r91_c3_rows_parsed = 0, r91_c3_rows_bad = 0;
+        int r91_c3_cells_filled = 0;
+        NSString *r91_c3_src = @"NOT_EVALUATED";
+        NSString *r91_c3_trust = @"NOT_EVALUATED";
+        if (r91_recoverable && r91_parser_sound != 1) {
+            r91_always(@"JB91-R: ITEM1 NOT_EVALUATED -- the row-field parser failed its own planted-case control, so no value from a C3 row can be trusted. The filter-3 question is left open rather than answered wrongly.");
+        } else if (r91_recoverable) {
+            NSArray *r91_f = r91_fetch(@"vecB_c3_rows");
+            if (r91_f == nil || ![r91_f[0] isKindOfClass:[NSArray class]]) {
+                r91_always(@"JB91-R: ITEM1 vecB_c3_rows NOT_EVALUATED -- key absent from every certified checkpoint. The filter-3 question stays unanswered; this is not a negative result about filter 3.");
+            } else {
+                NSArray *r91_rows = (NSArray *)r91_f[0];
+                r91_c3_src   = (NSString *)r91_f[1];
+                r91_c3_trust = (NSString *)r91_f[2];
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM1 vecB_c3_rows recovered from %@ (%@): %lu rows, printed below with NO cap. JB90 showed only the filter-13 column on screen.",
+                                                      r91_c3_src, r91_c3_trust, (unsigned long)[r91_rows count]]);
+                for (id r91_e in r91_rows) {
+                    if (isr_stopped()) { r91_aborted = 1; break; }
+                    r91_c3_rows_seen++;
+                    if (![r91_e isKindOfClass:[NSString class]]) { r91_c3_rows_bad++; continue; }
+                    NSString *r91_rs = (NSString *)r91_e;
+                    int r91_oi = -1, r91_fi = -1, r91_rp = 0, r91_rf = 0, r91_np = 0, r91_nf = 0;
+                    BOOL r91_ok = r91_pfxint(r91_rs, @"op", &r91_oi)
+                               && r91_pfxint(r91_rs, @"f",  &r91_fi)
+                               && r91_kvint(r91_rs, @"realplain", &r91_rp)
+                               && r91_kvint(r91_rs, @"realflag",  &r91_rf)
+                               && r91_kvint(r91_rs, @"nonsplain", &r91_np)
+                               && r91_kvint(r91_rs, @"nonsflag",  &r91_nf);
+                    if (!r91_ok || r91_oi < 0 || r91_oi > 2 || r91_fi < 0 || r91_fi > 18) {
+                        r91_c3_rows_bad++;
+                        r91_row([NSString stringWithFormat:@"JB91-R: ITEM1 UNPARSED ROW (kept verbatim, no value taken from it): %@", r91_rs]);
+                        continue;
+                    }
+                    r91_c3_rows_parsed++;
+                    r91_c3[r91_oi][r91_fi][0][0] = r91_rp;
+                    r91_c3[r91_oi][r91_fi][0][1] = r91_rf;
+                    r91_c3[r91_oi][r91_fi][1][0] = r91_np;
+                    r91_c3[r91_oi][r91_fi][1][1] = r91_nf;
+                    r91_c3_cells_filled += 4;
+                    r91_row([NSString stringWithFormat:
+                        @"JB91-R: ITEM1 op=%s fidx=%d FILTER=%d | real plain=%@ flagged=%@ | nonsense plain=%@ flagged=%@%@",
+                        r91_c3_opname[r91_oi], r91_fi, r91_c3_filter[r91_fi],
+                        r91_rcname(r91_rp), r91_rcname(r91_rf), r91_rcname(r91_np), r91_rcname(r91_nf),
+                        r91_c3_substantive[r91_fi] ? @"" : @" [NON-SUBSTANTIVE: f14 is SANDBOX_FILTER_SYSCALL_NUMBER and takes an integer; 99/255/1000 are deliberately bogus]"]);
+                }
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM1 rows seen=%d parsed=%d unparsed=%d cells recovered=%d (JB90 wrote 57 rows / 228 cells)",
+                                                      r91_c3_rows_seen, r91_c3_rows_parsed, r91_c3_rows_bad, r91_c3_cells_filled]);
+
+                r91_always(@"JB91-R: ITEM1 ===== PER-FILTER TABLE, all three iokit-open* operations, every filter =====");
+                for (int r91_fi = 0; r91_fi < 19; r91_fi++) {
+                    r91_row([NSString stringWithFormat:
+                        @"JB91-R: ITEM1 FILTER %d | iokit-open{%@,%@,%@,%@} | iokit-open-service{%@,%@,%@,%@} | iokit-open-user-client{%@,%@,%@,%@}  (order: real-plain, real-flagged, nonsense-plain, nonsense-flagged)",
+                        r91_c3_filter[r91_fi],
+                        r91_rcname(r91_c3[0][r91_fi][0][0]), r91_rcname(r91_c3[0][r91_fi][0][1]),
+                        r91_rcname(r91_c3[0][r91_fi][1][0]), r91_rcname(r91_c3[0][r91_fi][1][1]),
+                        r91_rcname(r91_c3[1][r91_fi][0][0]), r91_rcname(r91_c3[1][r91_fi][0][1]),
+                        r91_rcname(r91_c3[1][r91_fi][1][0]), r91_rcname(r91_c3[1][r91_fi][1][1]),
+                        r91_rcname(r91_c3[2][r91_fi][0][0]), r91_rcname(r91_c3[2][r91_fi][0][1]),
+                        r91_rcname(r91_c3[2][r91_fi][1][0]), r91_rcname(r91_c3[2][r91_fi][1][1])]);
+                }
+                // Filter 3 is index 3 (b90_c3_f[3] == 3), so no remapping here -- stated
+                // because it is a coincidence of this table, not a rule.
+                int r91_f3_rp = r91_c3[0][3][0][0];
+                int r91_f3_rf = r91_c3[0][3][0][1];
+                int r91_f3_np = r91_c3[0][3][1][0];
+                int r91_f3_nf = r91_c3[0][3][1][1];
+                NSString *r91_f3_read;
+                if (r91_f3_rp == -998) {
+                    r91_f3_read = @"NOT_EVALUATED -- THIS PASS recovered no op0/f3 row. A gap in the recovery, NOT a statement that JB90 skipped the call, and NOT a reading of filter 3";
+                } else if (r91_f3_rp == -999 || r91_f3_rp == -997) {
+                    r91_f3_read = @"NOT_EVALUATED -- the cell carries JB90's no-call or sentinel-collision value, so filter 3 on iokit-open was never measured, or is unrecoverable, in that run";
+                } else if (r91_f3_rp == 1) {
+                    r91_f3_read = @"DENY -- filter 3 on iokit-open returned 1, the single cell JB88's whole DENY column rested on; now a measured value rather than an assumption";
+                } else if (r91_f3_rp == 0) {
+                    r91_f3_read = @"ALLOW -- filter 3 returned 0; JB90-B's C1 control showed an INVENTED operation also returns 0 at filter 13, so a 0 here must be read against that control before it is called a permission";
+                } else {
+                    r91_f3_read = @"ERR -- sandbox_check itself failed at filter 3 (rc neither 0 nor 1); an instrument answer, NOT a permission answer, and JB88's DENY column cannot be grounded on it";
+                }
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM1 *** FILTER 3, operation iokit-open, PLAIN, real class arg: rc=%d (%@) *** %@",
+                                                      r91_f3_rp, r91_rcname(r91_f3_rp), r91_f3_read]);
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM1 *** FILTER 3 full cell, iokit-open: real plain=%@ real flagged=%@ nonsense plain=%@ nonsense flagged=%@. A real-vs-nonsense DIFFERENCE here would be the first evidence in this project that the filter-3 column reads its argument at all; equality means it is as mute as filter 13.",
+                                                      r91_rcname(r91_f3_rp), r91_rcname(r91_f3_rf),
+                                                      r91_rcname(r91_f3_np), r91_rcname(r91_f3_nf)]);
+
+                // Where the 44 disagreements live: re-derived from the rows, then compared
+                // with the scalars JB90 computed on-device from its int arrays.
+                int r91_sub_cmp = 0, r91_sub_diff = 0, r91_agg_cmp = 0, r91_agg_diff = 0;
+                int r91_diff_by_f[19];
+                for (int r91_i = 0; r91_i < 19; r91_i++) { r91_diff_by_f[r91_i] = 0; }
+                for (int r91_fi = 0; r91_fi < 19; r91_fi++) {
+                    for (int r91_ai = 0; r91_ai < 2; r91_ai++) {
+                        for (int r91_mi = 0; r91_mi < 2; r91_mi++) {
+                            int r91_v0 = r91_c3[0][r91_fi][r91_ai][r91_mi];
+                            int r91_v1 = r91_c3[1][r91_fi][r91_ai][r91_mi];
+                            int r91_v2 = r91_c3[2][r91_fi][r91_ai][r91_mi];
+                            if (r91_v0 == -999 || r91_v1 == -999 || r91_v2 == -999) { continue; }
+                            // Audit-2 R10: an UNRECOVERED cell must not enter the comparison
+                            // either, or this pass's parse gap manufactures a mismatch
+                            // against JB90's scalars.
+                            if (r91_v0 == -998 || r91_v1 == -998 || r91_v2 == -998) { continue; }
+                            int r91_dif = (r91_v0 != r91_v1 || r91_v1 != r91_v2) ? 1 : 0;
+                            r91_agg_cmp++;
+                            if (r91_dif) { r91_agg_diff++; r91_diff_by_f[r91_fi]++; }
+                            if (r91_c3_substantive[r91_fi]) {
+                                r91_sub_cmp++;
+                                if (r91_dif) { r91_sub_diff++; }
+                            }
+                        }
+                    }
+                }
+                for (int r91_fi = 0; r91_fi < 19; r91_fi++) {
+                    if (r91_diff_by_f[r91_fi] == 0) { continue; }
+                    r91_row([NSString stringWithFormat:@"JB91-R: ITEM1 DISAGREEMENTS filter %d -> %d of 4 cells differ between the three iokit-open* operations%@",
+                                                       r91_c3_filter[r91_fi], r91_diff_by_f[r91_fi],
+                                                       r91_c3_substantive[r91_fi] ? @"" : @" (non-substantive filter; excluded from the 44)"]);
+                }
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM1 RE-DERIVED from the rows: substantive cells=%d disagreeing=%d | aggregate cells=%d disagreeing=%d. JB90 reported substantive 60/44 and aggregate 76/48.",
+                                                      r91_sub_cmp, r91_sub_diff, r91_agg_cmp, r91_agg_diff]);
+                // Audit-1 R91-01 / Audit-2 R4: the cast to NSNumber is a LIE TO THE COMPILER, not a
+                // check. r91_fetch hands back whatever the file held; a JSON null becomes NSNull,
+                // which does not answer -intValue, so the whole JB91 run dies, taking four sibling
+                // vectors with it. isr_checkpoint's gate is +isValidJSONObject: (:158), which
+                // ACCEPTS NSNull, so a null can legitimately be on disk; a string would answer 0
+                // and invent a MISMATCH. Both are what a hand-edited or foreign checkpoint looks
+                // like, so the type is CHECKED and a wrong type is NOT_EVALUATED, never a mismatch.
+                NSArray *r91_sc = r91_fetch(@"vecB_ops_sub_diff_cells");
+                NSArray *r91_sa = r91_fetch(@"vecB_ops_sub_cmp_cells");
+                BOOL r91_sc_ok = (r91_sc != nil) && [r91_sc[0] isKindOfClass:[NSNumber class]];
+                BOOL r91_sa_ok = (r91_sa != nil) && [r91_sa[0] isKindOfClass:[NSNumber class]];
+                if (r91_sc_ok && r91_sa_ok) {
+                    int r91_want_diff = [(NSNumber *)r91_sc[0] intValue];
+                    int r91_want_cmp  = [(NSNumber *)r91_sa[0] intValue];
+                    r91_xcheck_run++;
+                    if (r91_want_diff != r91_sub_diff || r91_want_cmp != r91_sub_cmp) {
+                        r91_xcheck_mismatch++;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM1 *** CROSS-CHECK MISMATCH *** stored scalars say cmp=%d diff=%d, the stored ROWS say cmp=%d diff=%d. Two halves of the same checkpoint disagree, so the C3 table is NOT trustworthy and the filter-3 reading above is suspect.",
+                                                              r91_want_cmp, r91_want_diff, r91_sub_cmp, r91_sub_diff]);
+                    } else {
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM1 cross-check MATCH: stored scalars and stored rows both give cmp=%d diff=%d",
+                                                              r91_sub_cmp, r91_sub_diff]);
+                    }
+                } else if (r91_sc != nil || r91_sa != nil) {
+                    r91_always([NSString stringWithFormat:@"JB91-R: ITEM1 cross-check NOT_EVALUATED -- a stored C3 scalar is present but is not a number (cmp numeric=%@, diff numeric=%@). The file's scalar half is malformed, so the row recount is uncorroborated and the C3 table must not be quoted as certified. NOT a mismatch.",
+                                                          r91_sa_ok ? @"YES" : @"NO", r91_sc_ok ? @"YES" : @"NO"]);
+                } else {
+                    r91_always(@"JB91-R: ITEM1 cross-check NOT_EVALUATED -- vecB_ops_sub_cmp_cells / vecB_ops_sub_diff_cells absent from the certified checkpoints, so the row recount stands uncorroborated.");
+                }
+                // Audit-1 R91-04: an item is RECOVERED only if it lost nothing. One parsed
+                // row of 57 is not a recovered table, and the draft's `parsed > 0` let
+                // RECOVERED_FULL -- which asserts "all six items re-emitted" -- stand over a
+                // table that lost 56 rows. The unparsed counters were measured, printed, and
+                // then consulted by nothing; now they reach the verdict.
+                if (r91_c3_rows_parsed > 0) { r91_item1_ran = 1; }
+                r91_rows_lost += r91_c3_rows_bad;
+                if (r91_c3_rows_parsed > 0 && r91_c3_rows_bad == 0 && r91_aborted == 0) { r91_items_ok++; }
+            }
+        }
+
+        // ═══ PART 3 — ITEM 2: vecB_c4_rows, 84 cells, filters 16..99 ════════════════════
+        // JB90 reported cells=84, negative=80, EINVAL=79, first-negative=18, one
+        // non-monotone transition. 84-80 = exactly four filters ACCEPTED; first-negative=18
+        // forces two of them to be 16 and 17, and the single non-monotone transition forces
+        // the other two to be a contiguous pair at or above 19. The arithmetic names the
+        // SHAPE; only the rows name the VALUES, and the rows were never printed. Likewise
+        // exactly one negative carried an errno that was not EINVAL, never seen.
+        // The definitions below are DELIBERATELY identical to JB90's at :67056-67079, so a
+        // disagreement means the file is wrong rather than that two authors defined
+        // "negative" differently: JB90 skips only B90_UNSET (-999) and treats every other
+        // rc<0 as negative, -997 included. Collisions are counted separately so borrowing
+        // the definition does not hide one. -1 stays distinct: "swept it all, none negative".
+        int r91_c4_seen = 0, r91_c4_parsed = 0, r91_c4_bad = 0;
+        int r91_c4_accept = 0, r91_c4_negative = 0, r91_c4_einval = 0, r91_c4_unset = 0;
+        int r91_c4_collided = 0, r91_c4_ran = 0;
+        int r91_c4_first_neg = -998, r91_c4_nonmono = -998;
+        NSMutableArray *r91_c4_accepted_list = [NSMutableArray array];
+        NSMutableArray *r91_c4_oddnegs = [NSMutableArray array];
+        if (r91_recoverable && r91_parser_sound != 1) {
+            r91_always(@"JB91-R: ITEM2 NOT_EVALUATED -- the row-field parser failed its planted-case control; the accepted-filter list and the non-EINVAL errno are left unknown rather than reported wrongly.");
+        } else if (r91_recoverable) {
+            NSArray *r91_f = r91_fetch(@"vecB_c4_rows");
+            if (r91_f == nil || ![r91_f[0] isKindOfClass:[NSArray class]]) {
+                r91_always(@"JB91-R: ITEM2 vecB_c4_rows NOT_EVALUATED -- key absent from every certified checkpoint. The accepted filter values and the non-EINVAL errno remain unknown; that is not a claim that none exist.");
+            } else {
+                NSArray *r91_rows = (NSArray *)r91_f[0];
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM2 vecB_c4_rows recovered from %@ (%@): %lu rows, printed below with NO cap.",
+                                                      (NSString *)r91_f[1], (NSString *)r91_f[2], (unsigned long)[r91_rows count]]);
+                int r91_prev_f = -1, r91_prev_neg = -1;
+                for (id r91_e in r91_rows) {
+                    if (isr_stopped()) { r91_aborted = 1; break; }
+                    r91_c4_seen++;
+                    if (![r91_e isKindOfClass:[NSString class]]) { r91_c4_bad++; continue; }
+                    NSString *r91_rs = (NSString *)r91_e;
+                    int r91_fv = -1, r91_rc = 0, r91_er = 0;
+                    BOOL r91_ok = r91_pfxint(r91_rs, @"f", &r91_fv)
+                               && r91_kvint(r91_rs, @"rc", &r91_rc)
+                               && r91_kvint(r91_rs, @"errno", &r91_er);
+                    if (!r91_ok) {
+                        r91_c4_bad++;
+                        r91_row([NSString stringWithFormat:@"JB91-R: ITEM2 UNPARSED ROW (no value taken from it): %@", r91_rs]);
+                        continue;
+                    }
+                    r91_c4_parsed++;
+                    NSString *r91_cls;
+                    if (r91_rc == -999) {
+                        r91_cls = @"NOT_EVALUATED(no call was made for this filter)";
+                        r91_c4_unset++;
+                    } else {
+                        r91_c4_ran++;
+                        if (r91_rc == -997) { r91_c4_collided++; }
+                        if (r91_rc >= 0) {
+                            r91_cls = @"ACCEPTED";
+                            r91_c4_accept++;
+                            [r91_c4_accepted_list addObject:@(r91_fv)];
+                        } else {
+                            r91_cls = (r91_er == EINVAL) ? @"REJECTED(EINVAL)" : @"REJECTED(NOT-EINVAL)";
+                            r91_c4_negative++;
+                            if (r91_er == EINVAL) { r91_c4_einval++; }
+                            else { [r91_c4_oddnegs addObject:[NSString stringWithFormat:@"filter %d errno=%d", r91_fv, r91_er]]; }
+                            if (r91_c4_first_neg == -998 || r91_fv < r91_c4_first_neg) { r91_c4_first_neg = r91_fv; }
+                        }
+                    }
+                    // Non-monotone: a negative cell immediately followed by one that ran and
+                    // was NOT negative. Counted only where BOTH ran and the filters are
+                    // adjacent, so a sentinel gap cannot manufacture one -- the same pairing
+                    // rule JB90 used at :67075, where a pair is skipped if either is UNSET.
+                    int r91_isneg = (r91_rc < 0 && r91_rc != -999) ? 1 : 0;
+                    if (r91_rc != -999) {
+                        if (r91_c4_nonmono == -998) { r91_c4_nonmono = 0; }
+                        if (r91_prev_neg == 1 && r91_isneg == 0 && r91_prev_f >= 0 && r91_fv == r91_prev_f + 1) {
+                            r91_c4_nonmono++;
+                        }
+                        r91_prev_neg = r91_isneg;
+                        r91_prev_f = r91_fv;
+                    }
+                    r91_row([NSString stringWithFormat:@"JB91-R: ITEM2 filter=%d rc=%d errno=%d -> %@", r91_fv, r91_rc, r91_er, r91_cls]);
+                }
+                // JB90's rule at :67069: "swept it all, found no negative" is a RESULT (-1)
+                // and must not share a value with "never swept it" (-998), or a truncated
+                // run would read as a clean sweep.
+                if (r91_c4_first_neg == -998 && r91_c4_ran == 84) { r91_c4_first_neg = -1; }
+                if (r91_c4_collided > 0) {
+                    r91_always([NSString stringWithFormat:@"JB91-R: ITEM2 *** %d cell(s) carry JB90's SENTINEL-COLLISION value (-997): a real sandbox_check return collided with a sentinel. JB90 counted those as negatives and so does the arithmetic above; flagged because that accounting is a convention, not a measurement.", r91_c4_collided]);
+                }
+                NSMutableArray *r91_acctxt = [NSMutableArray array];
+                for (NSNumber *r91_n in r91_c4_accepted_list) { [r91_acctxt addObject:[r91_n stringValue]]; }
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM2 *** ACCEPTED FILTER VALUES in 16..99: %@ (count=%d). JB90's arithmetic predicted exactly 4: 16, 17 and one contiguous pair at or above 19. %@",
+                                                      (r91_c4_accept > 0) ? [r91_acctxt componentsJoinedByString:@", "] : @"NONE",
+                                                      r91_c4_accept,
+                                                      (r91_c4_accept == 4) ? @"The count matches the prediction." : @"The count does NOT match -- either the arithmetic or this file is wrong, and the named values above are the evidence."]);
+                if ([r91_c4_oddnegs count] == 0) {
+                    // Audit-2 R7: do NOT assert a contradiction against the condensed log's
+                    // "negative=80 EINVAL=79". That digest is the thing under suspicion. Compare
+                    // against THIS FILE's own scalars, with a third state when it does not carry them.
+                    // NOT counted as a cross-check (rule E): with negative_cells and einval_cells both
+                    // compared field-by-field below, this is an algebraic consequence of those two and
+                    // could not fail independently. Reported as a reading, not a check.
+                    NSArray *r91_sneg = r91_fetch(@"vecB_c4_negative_cells");
+                    NSArray *r91_sein = r91_fetch(@"vecB_c4_einval_cells");
+                    BOOL r91_sok = (r91_sneg != nil) && (r91_sein != nil)
+                                && [r91_sneg[0] isKindOfClass:[NSNumber class]]
+                                && [r91_sein[0] isKindOfClass:[NSNumber class]];
+                    if (!r91_sok) {
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM2 *** NON-EINVAL NEGATIVE: NONE in %d parsed rows, and this file carries no usable negative/EINVAL scalars to read that against -- NOT_EVALUATED. Not a claim that none exists, and not a contradiction.", r91_c4_parsed]);
+                    } else {
+                        int r91_sn = [(NSNumber *)r91_sneg[0] intValue];
+                        int r91_se = [(NSNumber *)r91_sein[0] intValue];
+                        if (r91_sn == -998 || r91_se == -998) {
+                            r91_always([NSString stringWithFormat:@"JB91-R: ITEM2 *** NON-EINVAL NEGATIVE: NONE in %d parsed rows; a stored scalar is B90_NOTEVAL (negative=%d einval=%d) so the reading is NOT_EVALUATED.", r91_c4_parsed, r91_sn, r91_se]);
+                        } else if (r91_sn - r91_se == 0) {
+                            r91_always([NSString stringWithFormat:@"JB91-R: ITEM2 *** NON-EINVAL NEGATIVE: NONE FOUND in %d parsed rows, and this file's OWN scalars agree (negative=%d einval=%d, difference 0). The rows and the file are consistent; it is the condensed device log's 'negative=80 EINVAL=79' that is unsupported by the checkpoint.", r91_c4_parsed, r91_sn, r91_se]);
+                        } else {
+                            r91_always([NSString stringWithFormat:@"JB91-R: ITEM2 *** NON-EINVAL NEGATIVE: NONE in %d parsed rows, but this file's own scalars say negative=%d einval=%d, i.e. %d of them. The two halves disagree; the field-by-field cross-checks below carry this as a MISMATCH, which is where it is counted.", r91_c4_parsed, r91_sn, r91_se, r91_sn - r91_se]);
+                        }
+                    }
+                } else {
+                    for (NSString *r91_on in r91_c4_oddnegs) {
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM2 *** NEGATIVE WITH errno != EINVAL: %@ *** -- the one cell where the kernel/libsandbox said something other than 'bad filter', and the only reason to think the 16..99 range is not uniformly meaningless", r91_on]);
+                    }
+                }
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM2 RE-DERIVED rows seen=%d parsed=%d unparsed=%d | ran=%d not-run=%d collided=%d | accepted=%d negative=%d einval=%d non-einval=%lu | first negative filter=%@ | non-monotone=%@",
+                                                      r91_c4_seen, r91_c4_parsed, r91_c4_bad,
+                                                      r91_c4_ran, r91_c4_unset, r91_c4_collided,
+                                                      r91_c4_accept, r91_c4_negative, r91_c4_einval,
+                                                      (unsigned long)[r91_c4_oddnegs count],
+                                                      (r91_c4_first_neg == -998) ? @"NOT_EVALUATED"
+                                                        : ((r91_c4_first_neg == -1) ? @"NONE (whole range swept, nothing negative)"
+                                                        : [NSString stringWithFormat:@"%d", r91_c4_first_neg]),
+                                                      (r91_c4_nonmono == -998) ? @"NOT_EVALUATED" : [NSString stringWithFormat:@"%d", r91_c4_nonmono]]);
+                NSArray *r91_q1 = r91_fetch(@"vecB_c4_linear_first");
+                NSArray *r91_q2 = r91_fetch(@"vecB_c4_negative_cells");
+                NSArray *r91_q3 = r91_fetch(@"vecB_c4_einval_cells");
+                NSArray *r91_q4 = r91_fetch(@"vecB_c4_nonmonotone");
+                // Field by field, each with its own THIRD state. A field is compared only
+                // when BOTH sides are defined: comparing JB90's -998 against a value this
+                // pass DID compute would manufacture a mismatch out of a definitional gap,
+                // the exact failure this round is stamping out. Types are CHECKED here too
+                // (Audit-1 R91-01, Audit-2 R4).
+                int r91_cmp_run = 0, r91_cmp_bad = 0, r91_cmp_skipped = 0;
+                NSArray *r91_qn = @[ @"vecB_c4_linear_first", @"vecB_c4_negative_cells",
+                                     @"vecB_c4_einval_cells", @"vecB_c4_nonmonotone" ];
+                NSArray *r91_qv = @[ r91_q1 ? r91_q1 : @[], r91_q2 ? r91_q2 : @[],
+                                     r91_q3 ? r91_q3 : @[], r91_q4 ? r91_q4 : @[] ];
+                int r91_mine[4];
+                r91_mine[0] = r91_c4_first_neg; r91_mine[1] = r91_c4_negative;
+                r91_mine[2] = r91_c4_einval;    r91_mine[3] = r91_c4_nonmono;
+                for (int r91_qi = 0; r91_qi < 4; r91_qi++) {
+                    NSArray *r91_hit = (NSArray *)r91_qv[r91_qi];
+                    if ([r91_hit count] == 0 || ![r91_hit[0] isKindOfClass:[NSNumber class]]) {
+                        r91_cmp_skipped++;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM2 cross-check %@ NOT_EVALUATED -- the scalar is absent from every certified checkpoint, or is stored as something other than a number (a JSON null or a string), so this field's recount is uncorroborated. Not a mismatch.",
+                                                              (NSString *)r91_qn[r91_qi]]);
+                        continue;
+                    }
+                    int r91_w = [(NSNumber *)r91_hit[0] intValue];
+                    if (r91_w == -998 || r91_mine[r91_qi] == -998) {
+                        r91_cmp_skipped++;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM2 cross-check %@ NOT_EVALUATED -- one side was never computed (stored=%d, recount=%d; -998 is JB90's B90_NOTEVAL).",
+                                                              (NSString *)r91_qn[r91_qi], r91_w, r91_mine[r91_qi]]);
+                        continue;
+                    }
+                    r91_cmp_run++;
+                    r91_xcheck_run++;
+                    if (r91_w != r91_mine[r91_qi]) {
+                        r91_cmp_bad++;
+                        r91_xcheck_mismatch++;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM2 *** CROSS-CHECK MISMATCH *** %@: the stored scalar says %d, the stored rows say %d. The accepted-filter list above is NOT safe to quote.",
+                                                              (NSString *)r91_qn[r91_qi], r91_w, r91_mine[r91_qi]]);
+                    } else {
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM2 cross-check %@ MATCH (%d)",
+                                                              (NSString *)r91_qn[r91_qi], r91_w]);
+                    }
+                }
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM2 cross-checks compared=%d mismatched=%d not-evaluated=%d of 4",
+                                                      r91_cmp_run, r91_cmp_bad, r91_cmp_skipped]);
+                if (r91_c4_parsed > 0) { r91_item2_ran = 1; }
+                r91_rows_lost += r91_c4_bad;
+                if (r91_c4_parsed > 0 && r91_c4_bad == 0 && r91_aborted == 0) { r91_items_ok++; }
+            }
+        }
+
+        // ═══ PART 4 — ITEM 3: vecC_s3_rows, all 40, four of which the UI cap destroyed ═══
+        // The adjudication predicts the four lost rows are the last four names at :68223 --
+        // hw.memsize, hw.cpufamily, hw.target, hw.product. CHECKED here, not assumed.
+        // These rows cannot be field-parsed the way C3/C4 are: the format (:68483) embeds
+        // braces, so "rc=" is not a standalone token. They are printed VERBATIM (the row
+        // already carries per-name errno, OID and length) and classified from two
+        // unambiguous tokens: the FIRST is the sysctl name, the LAST is JB90's leaf outcome
+        // word with a trailing brace.
+        // READ_OK_TRUNCATED is the ENOMEM case, and it matters because c90_ispermitted()
+        // (:68420) counts ENOMEM as readable: such a name was NOT fully read.
+        // SEVENTH LEAF WORD (Audit-1 R91-03, Audit-2 R9, both verified): c90_leaftxt is
+        // initialised to @"NOT_TRIED" (:68411) and stays so whenever c90_oid_ok != 1, and
+        // the row is appended unconditionally (:68488), so NOT_TRIED rows ARE on disk.
+        // Filing those under "unparsed" would name a counter for something it does not
+        // count (rule E), make an intact file read as corrupt, and drop a MEASURED third
+        // state out of the by-name map, so the predicted-four check would print "no row for
+        // this name" about a row that is right there.
+        int r91_s3_seen = 0, r91_s3_classified = 0, r91_s3_unparsed = 0;
+        int r91_s3_readok = 0, r91_s3_readempty = 0, r91_s3_trunc = 0;
+        int r91_s3_denied = 0, r91_s3_enoent = 0, r91_s3_other = 0, r91_s3_nottried = 0;
+        NSMutableDictionary *r91_s3_byname = [NSMutableDictionary dictionary];
+        if (r91_recoverable) {
+            NSArray *r91_f = r91_fetch(@"vecC_s3_rows");
+            if (r91_f == nil || ![r91_f[0] isKindOfClass:[NSArray class]]) {
+                r91_always(@"JB91-R: ITEM3 vecC_s3_rows NOT_EVALUATED -- key absent from every certified checkpoint. The four rows the cap destroyed stay destroyed; nothing is concluded about hw.memsize / hw.cpufamily / hw.target / hw.product.");
+            } else {
+                NSArray *r91_rows = (NSArray *)r91_f[0];
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM3 vecC_s3_rows recovered from %@ (%@): %lu rows (JB90 measured 40 and showed 24). All printed below, uncapped.",
+                                                      (NSString *)r91_f[1], (NSString *)r91_f[2], (unsigned long)[r91_rows count]]);
+                for (id r91_e in r91_rows) {
+                    if (isr_stopped()) { r91_aborted = 1; break; }
+                    r91_s3_seen++;
+                    if (![r91_e isKindOfClass:[NSString class]]) { r91_s3_unparsed++; continue; }
+                    NSString *r91_rs = (NSString *)r91_e;
+                    r91_row([NSString stringWithFormat:@"JB91-R: ITEM3 [%02d] %@", r91_s3_seen, r91_rs]);
+                    NSArray *r91_toks = [r91_rs componentsSeparatedByString:@" "];
+                    if ([r91_toks count] < 2) { r91_s3_unparsed++; continue; }
+                    NSString *r91_nm = (NSString *)r91_toks[0];
+                    NSString *r91_last = (NSString *)r91_toks[[r91_toks count] - 1];
+                    NSString *r91_leaf = [r91_last hasSuffix:@"}"]
+                        ? [r91_last substringToIndex:[r91_last length] - 1] : r91_last;
+                    if ([r91_leaf isEqualToString:@"READ_OK"])                { r91_s3_readok++; }
+                    else if ([r91_leaf isEqualToString:@"READ_OK_EMPTY"])     { r91_s3_readempty++; }
+                    else if ([r91_leaf isEqualToString:@"READ_OK_TRUNCATED"]) { r91_s3_trunc++; }
+                    else if ([r91_leaf isEqualToString:@"LEAF_DENIED"])       { r91_s3_denied++; }
+                    else if ([r91_leaf isEqualToString:@"LEAF_ENOENT"])       { r91_s3_enoent++; }
+                    else if ([r91_leaf isEqualToString:@"LEAF_OTHER"])        { r91_s3_other++; }
+                    else if ([r91_leaf isEqualToString:@"NOT_TRIED"])         { r91_s3_nottried++; }
+                    // An UNRECOGNISED word is a MALFORMED row: not a readable leaf, not a
+                    // denial, and not NOT_TRIED, which is a measured state.
+                    else { r91_s3_unparsed++; continue; }
+                    r91_s3_classified++;
+                    r91_s3_byname[r91_nm] = r91_leaf;
+                }
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM3 rows=%d classified=%d malformed=%d | READ_OK=%d READ_OK_EMPTY=%d READ_OK_TRUNCATED(ENOMEM)=%d LEAF_DENIED=%d LEAF_ENOENT=%d LEAF_OTHER=%d NOT_TRIED(name did not resolve, no leaf read attempted)=%d",
+                                                      r91_s3_seen, r91_s3_classified, r91_s3_unparsed,
+                                                      r91_s3_readok, r91_s3_readempty, r91_s3_trunc,
+                                                      r91_s3_denied, r91_s3_enoent, r91_s3_other,
+                                                      r91_s3_nottried]);
+                // The four the cap ate, each with FOUR states, so "absent from the recovered
+                // rows" can never read as "denied" and "no read attempted" can never read as
+                // "no row exists".
+                NSArray *r91_pred = @[ @"hw.memsize", @"hw.cpufamily", @"hw.target", @"hw.product" ];
+                int r91_pred_found = 0, r91_pred_read = 0, r91_pred_trunc = 0;
+                int r91_pred_denied = 0, r91_pred_nottried = 0, r91_pred_missing = 0;
+                for (NSString *r91_pn in r91_pred) {
+                    NSString *r91_got = (NSString *)r91_s3_byname[r91_pn];
+                    if (r91_got == nil) {
+                        r91_pred_missing++;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM3 *** %@ -> NOT_EVALUATED: no row for this name in the recovered table. The prediction that this is one of the four suppressed rows is NOT confirmed; it is also not refuted.", r91_pn]);
+                        continue;
+                    }
+                    r91_pred_found++;
+                    if ([r91_got isEqualToString:@"NOT_TRIED"]) {
+                        r91_pred_nottried++;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM3 *** %@ -> NOT_TRIED. The row EXISTS and says no leaf read was attempted (name2oid gave no usable OID), so this name is NOT_EVALUATED for readability -- neither a read nor a denial, and emphatically not an absent row.", r91_pn]);
+                    } else if ([r91_got isEqualToString:@"READ_OK_TRUNCATED"]) {
+                        // Audit-2 R12 (rule F): the MEASURED half and the BELIEVED half are
+                        // separated, and the line names what would kill the belief.
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM3 *** %@ -> READ_OK_TRUNCATED (ENOMEM). MEASURED: c90_ispermitted() counts ENOMEM as readable (:68420), so this name entered the 'readable' column without its bytes ever being obtained -- 'readable' and 'read' are different claims and this row is the first. HYPOTHESIS, not a finding: that the ENOMEM means the read was permitted and only the buffer was short. What would kill it -- a len= of 0 on this row (a short-buffer ENOMEM writes the required size back into oldlenp, so a zero length says the handler refused before sizing), or a re-read at the reported length returning EPERM. Neither was tested; this vector issues no sysctl.", r91_pn]);
+                    } else if ([r91_got hasPrefix:@"READ_OK"]) {
+                        r91_pred_read++;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM3 *** %@ -> %@. A genuine read: the name is not masked for a sandboxed third-party app on this build.", r91_pn, r91_got]);
+                    } else if ([r91_got isEqualToString:@"LEAF_DENIED"]) {
+                        r91_pred_denied++;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM3 *** %@ -> LEAF_DENIED (EPERM/EACCES). A denial JB90's UI cap hid; it belongs in the denied column, which JB90 printed as 18 names.", r91_pn]);
+                    } else {
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM3 *** %@ -> %@ (neither a read nor a denial; the kernel ANSWERED with something else)", r91_pn, r91_got]);
+                    }
+                }
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM3 the four predicted-suppressed names: present=%d of 4 (read=%d enomem-truncated=%d denied=%d not-tried=%d) absent=%d. Both explanations the adjudication left live are separated: ENOMEM-truncated rows are counted apart from genuine reads, and a name whose OID never resolved apart from both.",
+                                                      r91_pred_found, r91_pred_read, r91_pred_trunc,
+                                                      r91_pred_denied, r91_pred_nottried, r91_pred_missing]);
+                // Audit-1 R91-02 / Audit-2 R4: same unguarded-cast crash ITEM1 had.
+                // vecC_s3_tried is @(c90_n_tried) at :68849, so a faithful file is safe --
+                // but this check exists to detect an UNfaithful one, and "vecC_s3_tried":
+                // null would kill the process inside the pass meant to make a damaged run
+                // readable, taking the unflushed r91_disk batch (up to 39 lines) with it.
+                NSArray *r91_q = r91_fetch(@"vecC_s3_tried");
+                if (r91_q != nil && [r91_q[0] isKindOfClass:[NSNumber class]]) {
+                    int r91_w = [(NSNumber *)r91_q[0] intValue];
+                    r91_xcheck_run++;
+                    if (r91_w != r91_s3_seen) {
+                        r91_xcheck_mismatch++;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM3 *** CROSS-CHECK MISMATCH *** vecC_s3_tried=%d but the stored row array holds %d rows -- the table is incomplete and the per-name readings above cover only part of what was measured.",
+                                                              r91_w, r91_s3_seen]);
+                    } else {
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM3 cross-check MATCH: vecC_s3_tried=%d equals the recovered row count.", r91_w]);
+                    }
+                } else {
+                    r91_always([NSString stringWithFormat:@"JB91-R: ITEM3 cross-check NOT_EVALUATED -- vecC_s3_tried is %@ in the certified checkpoints, so the row count is uncorroborated. Not a mismatch.",
+                                                          (r91_q == nil) ? @"absent" : @"present but not stored as a number"]);
+                }
+                if (r91_s3_seen > 0) { r91_item3_ran = 1; }
+                r91_rows_lost += r91_s3_unparsed;
+                if (r91_s3_classified > 0 && r91_s3_unparsed == 0 && r91_aborted == 0) { r91_items_ok++; }
+            }
+        }
+
+        // ═══ PART 5 — ITEM 4: vecD_report, every service row ════════════════════════════
+        // HONEST LIMIT, found by reading the source rather than assuming: the per-open
+        // CONNECT HANDLE is NOT in vecD_report. d90_entry[@"step4_opens"] stores only
+        // "0x%08X <name>" return codes (:69771); the handle appears solely in lines that
+        // went to JB90-followup.log. So the handles are hunted out of the fsynced logs, and
+        // if those are gone they are NOT_EVALUATED -- not zero, and not "none were issued".
+        int r91_d_entries = 0, r91_d_withopens = 0;
+        int r91_d_handle_lines = 0, r91_d_handle_followup = 0, r91_d_handle_alog = 0;
+        int r91_d_complete = 0;
+        NSString *r91_d_handle_state = @"NOT_EVALUATED";
+        if (r91_recoverable) {
+            NSArray *r91_f = r91_fetch(@"vecD_report");
+            if (r91_f == nil || ![r91_f[0] isKindOfClass:[NSArray class]]) {
+                r91_always(@"JB91-R: ITEM4 vecD_report NOT_EVALUATED -- key absent from every certified checkpoint.");
+            } else {
+                NSArray *r91_rep = (NSArray *)r91_f[0];
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM4 vecD_report recovered from %@ (%@): %lu service rows, printed in full.",
+                                                      (NSString *)r91_f[1], (NSString *)r91_f[2], (unsigned long)[r91_rep count]]);
+                for (id r91_e in r91_rep) {
+                    if (isr_stopped()) { r91_aborted = 1; break; }
+                    r91_d_entries++;
+                    if (![r91_e isKindOfClass:[NSDictionary class]]) {
+                        r91_row([NSString stringWithFormat:@"JB91-R: ITEM4 [%d] NON-DICTIONARY ENTRY: %@", r91_d_entries, r91_canon(r91_e)]);
+                        continue;
+                    }
+                    NSDictionary *r91_en = (NSDictionary *)r91_e;
+                    if (r91_en[@"step4_opens"] != nil) { r91_d_withopens++; }
+                    r91_row([NSString stringWithFormat:@"JB91-R: ITEM4 [%d] %@", r91_d_entries, r91_canon(r91_en)]);
+                }
+                // Audit-2 R11: completeness by CODE, not by eye. The draft printed "JB90
+                // reported 14 classes tried" as a digest constant compared against nothing,
+                // so a vecD_report truncated to one entry scored as a complete one.
+                // vecD_classes_tried (:69954) was counted from the class loop while the
+                // array was appended to per class; JB90 cross-checks the same pair itself
+                // (:70017), so a disagreement means truncation, not two counting conventions.
+                NSArray *r91_dq = r91_fetch(@"vecD_classes_tried");
+                if (r91_dq != nil && [r91_dq[0] isKindOfClass:[NSNumber class]]) {
+                    int r91_dw = [(NSNumber *)r91_dq[0] intValue];
+                    r91_xcheck_run++;
+                    if (r91_dw != r91_d_entries) {
+                        r91_xcheck_mismatch++;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM4 *** CROSS-CHECK MISMATCH *** vecD_classes_tried=%d but the stored report holds %d entries (%d with a step4_opens map) -- the vecD table is incomplete and the rows above cover only part of what was measured.",
+                                                              r91_dw, r91_d_entries, r91_d_withopens]);
+                    } else {
+                        r91_d_complete = 1;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM4 cross-check MATCH: vecD_classes_tried=%d equals the recovered entry count; %d carry a step4_opens map.",
+                                                              r91_dw, r91_d_withopens]);
+                    }
+                } else {
+                    r91_always([NSString stringWithFormat:@"JB91-R: ITEM4 entries=%d (%d with a step4_opens map). Completeness NOT_EVALUATED -- vecD_classes_tried is absent or not a number, so this table may be truncated and the item cannot be called complete.",
+                                                          r91_d_entries, r91_d_withopens]);
+                }
+                // Two files, because Vector D wrote to JB90-followup.log (:69198) and Vector A's
+                // connections to JB90-A.log (:64618); reading one would report a count that looks
+                // like a measurement of the other's absence.
+                // Audit-2 R5: BOUNDED READ. isr_append_log opens O_APPEND and never truncates
+                // (:170), so these logs accumulate across every JB90 run ever done here, and
+                // stringWithContentsOfFile plus componentsSeparatedByString would allocate tens of
+                // megabytes in one gulp in a process jetsam has already killed before. A file over
+                // the ceiling is NOT_EVALUATED for its handles, NOT zero, and its size is printed.
+                NSArray *r91_hlogs = @[ @"JB90-followup.log", @"JB90-A.log" ];
+                int r91_hlogs_read = 0;
+                const unsigned long long r91_hcap = 8ULL * 1024ULL * 1024ULL;
+                for (NSString *r91_hn in r91_hlogs) {
+                    if (isr_stopped()) { r91_aborted = 1; break; }
+                    NSString *r91_hp = [r91_docs stringByAppendingPathComponent:r91_hn];
+                    NSDictionary *r91_hat = [[NSFileManager defaultManager] attributesOfItemAtPath:r91_hp error:nil];
+                    unsigned long long r91_hsz = (r91_hat != nil) ? [r91_hat fileSize] : 0ULL;
+                    if (r91_hat != nil && r91_hsz > r91_hcap) {
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM4 %@ is %llu bytes, over this pass's %llu-byte read ceiling -- NOT read. The connect handles it holds are NOT_EVALUATED, not zero. This log is append-only across every JB90 run; rotating it is a next step, not something this zero-risk vector does.",
+                                                              r91_hn, r91_hsz, r91_hcap]);
+                        continue;
+                    }
+                    NSString *r91_htxt = [NSString stringWithContentsOfFile:r91_hp encoding:NSUTF8StringEncoding error:nil];
+                    if (r91_htxt == nil) {
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM4 %@ absent or unreadable -- the connect handles it would hold are NOT_EVALUATED, not zero.", r91_hn]);
+                        continue;
+                    }
+                    r91_hlogs_read++;
+                    int r91_hthis = 0;
+                    NSArray *r91_lines = [r91_htxt componentsSeparatedByString:@"\n"];
+                    for (NSString *r91_ln in r91_lines) {
+                        if ([r91_ln rangeOfString:@"conn=0x"].location == NSNotFound) { continue; }
+                        r91_hthis++;
+                        r91_d_handle_lines++;
+                        r91_row([NSString stringWithFormat:@"JB91-R: ITEM4 HANDLE [%@] %@", r91_hn, r91_ln]);
+                    }
+                    if ([r91_hn isEqualToString:@"JB90-followup.log"]) { r91_d_handle_followup = r91_hthis; }
+                    else                                               { r91_d_handle_alog     = r91_hthis; }
+                    r91_always([NSString stringWithFormat:@"JB91-R: ITEM4 %@ (%llu bytes) -> %d line(s) carrying conn=0x", r91_hn, r91_hsz, r91_hthis]);
+                }
+                if (r91_hlogs_read == 0) {
+                    r91_d_handle_state = @"NOT_EVALUATED";
+                    r91_always(@"JB91-R: ITEM4 per-open CONNECT HANDLES NOT_EVALUATED -- neither fsynced line log could be read. vecD_report stores only return codes (step4_opens is a type->kr map, :69771), so the handles are not in the JSON at all; a gap in JB90's record, not a zero.");
+                } else if (r91_d_handle_lines == 0) {
+                    r91_d_handle_state = @"NOT_EVALUATED";
+                    r91_always([NSString stringWithFormat:@"JB91-R: ITEM4 %d log file(s) read and NOT ONE conn=0x line in them. JB90-D alone prints one for the step0 control open, one for its close and one per successful sweep open, so a log with none is not the log that run wrote: the handle question stays NOT_EVALUATED.", r91_hlogs_read]);
+                } else {
+                    r91_d_handle_state = @"MEASURED";
+                    // Audit-1 R91-09 / Audit-2 R13, both verified and both right that the draft's
+                    // arithmetic was wrong. Vector D emits THREE conn=0x shapes to the followup log,
+                    // not two: the step0 control open (:69421), its CLOSE (:69428) and one *** OPENED
+                    // *** per successful sweep open (:69686) -- a clean D run is 8 lines (1+1+6), not
+                    // 7, and only the 6 OPENED lines name class, service AND type. Vector A's share is
+                    // NOT fourteen by construction: one shape fires only when IOObjectGetClass FAILS
+                    // (:65032), the other only on a "*** UC ***" line (:65201). Hence a HYPOTHESIS,
+                    // with the PER-FILE SPLIT as the measurement that can kill it.
+                    r91_always([NSString stringWithFormat:@"JB91-R: ITEM4 *** %d line(s) carrying conn=0x across %d log file(s): %d from JB90-followup.log (Vector D) and %d from JB90-A.log (Vector A). *** They are not all opens, and none of these handles is live or was validated by this pass. HYPOTHESIS, not a result: a clean JB90-D run contributes 8 -- the step0 control open (:69421), its close (:69428) and one *** OPENED *** per successful sweep open (:69686), of which only the last kind names class, service and type; JB90-A contributes one per '*** UC ***' row (:65201) plus one per IOObjectGetClass failure (:65032), so its share is data-dependent and is NOT fourteen by construction. The split above is the measurement; a split that does not match kills the hypothesis, not the data.",
+                                                          r91_d_handle_lines, r91_hlogs_read,
+                                                          r91_d_handle_followup, r91_d_handle_alog]);
+                }
+                if (r91_d_entries > 0) { r91_item4_ran = 1; }
+                if (r91_d_complete == 1 && r91_aborted == 0) { r91_items_ok++; }
+            }
+        }
+
+        // ═══ PART 6 — ITEM 5: vecE_targets, the six per-type histograms ═════════════════
+        // JB90's condensed log says "IDENTICAL RESULT ON ALL SIX TYPES" for
+        // AppleM2ScalerCSCDriver. The adjudication found that line does not exist in this
+        // source: whoever condensed the log wrote it. So the claim is CHECKED, not
+        // repeated. Signatures render with SORTED keys, so equal results are byte-identical
+        // strings and unequal ones visibly differ.
+        // TWO WAYS THE DRAFT'S COMPARISON COULD NOT FAIL, both fixed:
+        //  (a) Audit-2 R6 / Audit-1 R91-06: vecE_targets does not hold measurements only.
+        //      JB90 backfills a record per slot never reached (:71402-71410) with
+        //      target_verdict=NOT_EVALUATED and NO code_histogram, badargument_selectors,
+        //      highest_badargument_selector, replies_off_baseline or
+        //      success_selectors_invoked; same for OPEN_FAILED (:70886), SERVICE_NOT_FOUND
+        //      (:70810) and SKIPPED_STAGE_GATE (:70749). The renderers turn each into
+        //      "<nil>", so six such slots compare byte-identical for a trivial reason and
+        //      the draft would have announced the digest's claim CONFIRMED off a run that
+        //      measured nothing. Only slots with a real code_histogram and a verdict outside
+        //      those states are compared; the rest are counted, named and excluded.
+        //  (b) Audit-1 R91-07: the draft took componentsSeparatedByString(@"\t")[1], the
+        //      span between the FIRST and SECOND tab, not the remainder. Signatures are
+        //      built from JSON strings this app did not author, any of which may hold a
+        //      tab; one embedded tab truncates every compared signature there, so records
+        //      differing only after it compare EQUAL -- the failure runs in the direction
+        //      that CONFIRMS the claim. Split on the first tab, keep the whole remainder.
+        int r91_e_targets = 0, r91_e_groups = 0, r91_e_groups_identical = 0, r91_e_groups_diff = 0;
+        int r91_e_groups_single = 0, r91_e_unmeasured_slots = 0, r91_e_complete = 0;
+        if (r91_recoverable) {
+            NSArray *r91_f = r91_fetch(@"vecE_targets");
+            if (r91_f == nil || ![r91_f[0] isKindOfClass:[NSArray class]]) {
+                r91_always(@"JB91-R: ITEM5 vecE_targets NOT_EVALUATED -- key absent from every certified checkpoint. The 'identical on all six types' claim is neither confirmed nor refuted here.");
+            } else {
+                NSArray *r91_tg = (NSArray *)r91_f[0];
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM5 vecE_targets recovered from %@ (%@): %lu target slots. JB90 suppressed 1442 Vector E lines from the UI.",
+                                                      (NSString *)r91_f[1], (NSString *)r91_f[2], (unsigned long)[r91_tg count]]);
+                NSString *(^r91_sigof)(NSString *) = ^NSString *(NSString *r91_entry) {
+                    NSRange r91_tr = [r91_entry rangeOfString:@"\t"];
+                    return (r91_tr.location == NSNotFound) ? r91_entry
+                                                           : [r91_entry substringFromIndex:r91_tr.location + 1];
+                };
+                NSString *(^r91_keyof)(NSString *) = ^NSString *(NSString *r91_entry) {
+                    NSRange r91_tr = [r91_entry rangeOfString:@"\t"];
+                    return (r91_tr.location == NSNotFound) ? r91_entry
+                                                           : [r91_entry substringToIndex:r91_tr.location];
+                };
+                NSMutableDictionary *r91_sigs = [NSMutableDictionary dictionary];  // class -> comparable slots
+                NSMutableDictionary *r91_excl = [NSMutableDictionary dictionary];  // class -> excluded count
+                for (id r91_e in r91_tg) {
+                    if (isr_stopped()) { r91_aborted = 1; break; }
+                    r91_e_targets++;
+                    if (![r91_e isKindOfClass:[NSDictionary class]]) {
+                        r91_row([NSString stringWithFormat:@"JB91-R: ITEM5 [%d] NON-DICTIONARY TARGET: %@", r91_e_targets, r91_canon(r91_e)]);
+                        continue;
+                    }
+                    NSDictionary *r91_t = (NSDictionary *)r91_e;
+                    NSString *r91_key = [r91_t[@"key"] isKindOfClass:[NSString class]] ? (NSString *)r91_t[@"key"] : @"<no-key>";
+                    NSString *r91_cls = [r91_t[@"match_class"] isKindOfClass:[NSString class]] ? (NSString *)r91_t[@"match_class"] : @"<no-class>";
+                    NSString *r91_vd  = r91_scalar(r91_t[@"target_verdict"]);
+                    NSString *r91_sig = [NSString stringWithFormat:@"verdict=%@|oracle=%@|hist=%@|badarg=%@|highest=%@|offbaseline=%@|success=%@",
+                                         r91_vd,
+                                         r91_scalar(r91_t[@"oracle"]),
+                                         r91_inner(r91_t[@"code_histogram"]),
+                                         r91_inner(r91_t[@"badargument_selectors"]),
+                                         r91_scalar(r91_t[@"highest_badargument_selector"]),
+                                         r91_scalar(r91_t[@"replies_off_baseline"]),
+                                         r91_inner(r91_t[@"success_selectors_invoked"])];
+                    BOOL r91_measured = [r91_t[@"code_histogram"] isKindOfClass:[NSDictionary class]]
+                                     && ![r91_vd hasSuffix:@"NOT_EVALUATED"]
+                                     && ![r91_vd isEqualToString:@"SKIPPED_STAGE_GATE"]
+                                     && ![r91_vd isEqualToString:@"SERVICE_NOT_FOUND"]
+                                     && ![r91_vd isEqualToString:@"OPEN_FAILED"];
+                    if (r91_measured) {
+                        NSMutableArray *r91_bucket = (NSMutableArray *)r91_sigs[r91_cls];
+                        if (r91_bucket == nil) { r91_bucket = [NSMutableArray array]; r91_sigs[r91_cls] = r91_bucket; }
+                        [r91_bucket addObject:[NSString stringWithFormat:@"%@\t%@", r91_key, r91_sig]];
+                    } else {
+                        r91_e_unmeasured_slots++;
+                        int r91_prev = [r91_excl[r91_cls] isKindOfClass:[NSNumber class]] ? [(NSNumber *)r91_excl[r91_cls] intValue] : 0;
+                        r91_excl[r91_cls] = @(r91_prev + 1);
+                        r91_row([NSString stringWithFormat:@"JB91-R: ITEM5 [%d] %@ carries verdict=%@ and no stored code_histogram -- never swept, EXCLUDED from the identity comparison. NOT evidence of agreement.",
+                                                           r91_e_targets, r91_key, r91_vd]);
+                    }
+                    r91_row([NSString stringWithFormat:@"JB91-R: ITEM5 [%d] %@ :: %@", r91_e_targets, r91_key, r91_sig]);
+                    r91_row([NSString stringWithFormat:@"JB91-R: ITEM5 [%d] %@ FULL RECORD %@", r91_e_targets, r91_key, r91_canon(r91_t)]);
+                }
+                // Union of classes with comparable slots and classes with only excluded
+                // ones, so a class whose every slot was unmeasured still gets a line instead
+                // of silently vanishing from the report.
+                NSMutableArray *r91_clsall = [NSMutableArray arrayWithArray:[r91_sigs allKeys]];
+                for (NSString *r91_ck in [r91_excl allKeys]) {
+                    if (r91_sigs[r91_ck] == nil) { [r91_clsall addObject:r91_ck]; }
+                }
+                NSArray *r91_clsnames = [r91_clsall sortedArrayUsingSelector:@selector(compare:)];
+                for (NSString *r91_cls in r91_clsnames) {
+                    NSArray *r91_bucket = (NSArray *)r91_sigs[r91_cls];
+                    int r91_exn = [r91_excl[r91_cls] isKindOfClass:[NSNumber class]] ? [(NSNumber *)r91_excl[r91_cls] intValue] : 0;
+                    r91_e_groups++;
+                    if (r91_bucket == nil || [r91_bucket count] < 2) {
+                        r91_e_groups_single++;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM5 class %@ has %lu slot(s) with a measured code_histogram and %d excluded as never-swept: an 'identical across types' claim is NOT APPLICABLE and would have been vacuous. What those excluded slots share is ABSENCE, not a result.",
+                                                              r91_cls, (unsigned long)(r91_bucket == nil ? 0 : [r91_bucket count]), r91_exn]);
+                        continue;
+                    }
+                    NSString *r91_first = r91_sigof((NSString *)r91_bucket[0]);
+                    int r91_same = 0, r91_differ = 0;
+                    for (NSUInteger r91_i = 1; r91_i < [r91_bucket count]; r91_i++) {
+                        NSString *r91_this = r91_sigof((NSString *)r91_bucket[r91_i]);
+                        if ([r91_this isEqualToString:r91_first]) { r91_same++; }
+                        else {
+                            r91_differ++;
+                            r91_always([NSString stringWithFormat:@"JB91-R: ITEM5 *** NOT IDENTICAL *** class %@ slot %@ differs from the first slot.",
+                                                                  r91_cls, r91_keyof((NSString *)r91_bucket[r91_i])]);
+                            r91_always([NSString stringWithFormat:@"JB91-R: ITEM5   first   = %@", r91_first]);
+                            r91_always([NSString stringWithFormat:@"JB91-R: ITEM5   differing = %@", r91_this]);
+                        }
+                    }
+                    if (r91_differ == 0) {
+                        r91_e_groups_identical++;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM5 class %@: %lu slots WITH A MEASURED HISTOGRAM (plus %d excluded as never-swept), ALL BYTE-IDENTICAL on verdict, oracle, full code histogram, BadArgument list, highest BadArgument selector, off-baseline count and KERN_SUCCESS list. The condensed log's 'IDENTICAL RESULT ON ALL SIX TYPES' is CONFIRMED from the stored record, not taken on trust.",
+                                                              r91_cls, (unsigned long)[r91_bucket count], r91_exn]);
+                    } else {
+                        r91_e_groups_diff++;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM5 class %@: %lu measured slots (plus %d excluded), %d identical to the first and %d DIFFERENT. The condensed log's 'IDENTICAL RESULT ON ALL SIX TYPES' is REFUTED: that claim came from the digest, not from the data.",
+                                                              r91_cls, (unsigned long)[r91_bucket count], r91_exn, r91_same, r91_differ]);
+                    }
+                }
+                r91_always([NSString stringWithFormat:@"JB91-R: ITEM5 slots=%d, of which %d were EXCLUDED from every identity comparison as never-swept (backfilled NOT_EVALUATED, OPEN_FAILED, SERVICE_NOT_FOUND or stage-gated). Classes grouped=%d identical=%d different=%d not-applicable=%d.",
+                                                      r91_e_targets, r91_e_unmeasured_slots,
+                                                      r91_e_groups, r91_e_groups_identical,
+                                                      r91_e_groups_diff, r91_e_groups_single]);
+                // Audit-2 R11: completeness by CODE here too. e90_slots_inscope (:71584)
+                // counts only non-gated slots and came from a different variable than the
+                // array, so it is not an identity. vecE_targets also holds gate and
+                // no-service records, so a complete table has at least that many.
+                NSArray *r91_eq = r91_fetch(@"vecE_target_slots_inscope");
+                if (r91_eq != nil && [r91_eq[0] isKindOfClass:[NSNumber class]]) {
+                    int r91_ew = [(NSNumber *)r91_eq[0] intValue];
+                    r91_xcheck_run++;
+                    if (r91_e_targets >= r91_ew && r91_ew > 0) {
+                        r91_e_complete = 1;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM5 cross-check MATCH: %d recovered slots covers vecE_target_slots_inscope=%d (the table also holds gate and no-service records, so >= is the correct relation).",
+                                                              r91_e_targets, r91_ew]);
+                    } else {
+                        r91_xcheck_mismatch++;
+                        r91_always([NSString stringWithFormat:@"JB91-R: ITEM5 *** CROSS-CHECK MISMATCH *** vecE_target_slots_inscope=%d but only %d slots are stored -- the histograms above are a partial table and the identity comparison may be reading a subset.",
+                                                              r91_ew, r91_e_targets]);
+                    }
+                } else {
+                    r91_always(@"JB91-R: ITEM5 completeness NOT_EVALUATED -- vecE_target_slots_inscope is absent or not a number, so this table may be truncated and the item cannot be called complete.");
+                }
+                if (r91_e_targets > 0) { r91_item5_ran = 1; }
+                if (r91_e_complete == 1 && r91_aborted == 0) { r91_items_ok++; }
+            }
+        }
+
+        // ═══ PART 7 — ITEM 6: everything else in the certified dictionaries ═════════════
+        // Union of the top-level keys of every certified file, minus the five containers
+        // already re-emitted. Scalars get one line; containers one line per element.
+        // TWO PASSES, not one (Audit-2 R8). The draft unioned PASS files only, so a
+        // NO-ANCHOR file already opened, read and parsed had its every key dropped with no
+        // print and no count -- the same uncounted loss this vector exists to undo.
+        // Verified not hypothetical: JB90-C-checkpoint.json stores "calls" (:68895),
+        // JB90-A "opened" (:66067), JB90-B "calls" (:67446), so all three are no-anchor by
+        // construction and their per-vector verdict fields exist nowhere else. It is also
+        // the ONLY place the UNVERIFIED_SOURCE stamp can appear: every key items 1-5 fetch
+        // lives in a checkpoint carrying all six anchors.
+        // Audit-1 R91-10: past the budget a line is no longer DROPPED. Hard rule 9 requires
+        // a capped line to still reach disk, and the draft wrote the overflow nowhere --
+        // destroying data in the one vector whose purpose is to undo capped-row loss. The
+        // budget now governs the screen and the counted batch only.
+        int r91_other_keys = 0, r91_other_lines = 0, r91_other_disk_overflow = 0;
+        int r91_other_unverified = 0;
+        const int r91_other_ui_budget = 4000;
+        int r91_item6_complete = 0;
+        int r91_ui_before_item6 = r91_ui_suppressed;
+        if (r91_recoverable) {
+            NSMutableArray *r91_allkeys = [NSMutableArray array];
+            NSMutableDictionary *r91_keysrc = [NSMutableDictionary dictionary];
+            NSMutableDictionary *r91_keytrust = [NSMutableDictionary dictionary];
+            for (int r91_tp = 0; r91_tp < 2; r91_tp++) {
+                NSString *r91_wantst = (r91_tp == 0) ? @"PASS" : @"NOT_EVALUATED";
+                for (NSString *r91_fn in r91_json_names) {
+                    NSDictionary *r91_d = (NSDictionary *)r91_loaded[r91_fn];
+                    if (r91_d == nil) { continue; }
+                    if (![(NSString *)r91_control[r91_fn] isEqualToString:r91_wantst]) { continue; }
+                    for (NSString *r91_k in [r91_d allKeys]) {
+                        if (r91_keysrc[r91_k] != nil) { continue; }
+                        r91_keysrc[r91_k]   = r91_fn;
+                        r91_keytrust[r91_k] = (r91_tp == 0) ? @"VERIFIED" : @"UNVERIFIED_SOURCE";
+                        if (r91_tp == 1) { r91_other_unverified++; }
+                        [r91_allkeys addObject:r91_k];
+                    }
+                }
+            }
+            NSArray *r91_sortedkeys = [r91_allkeys sortedArrayUsingSelector:@selector(compare:)];
+            NSArray *r91_done = @[ @"vecB_c3_rows", @"vecB_c4_rows", @"vecC_s3_rows", @"vecD_report", @"vecE_targets" ];
+            r91_always([NSString stringWithFormat:@"JB91-R: ITEM6 the certified and no-anchor checkpoints hold %lu distinct top-level keys, %d reachable ONLY from a file with no anchor (stamped UNVERIFIED_SOURCE on their lines). Every key not already re-emitted is dumped below.",
+                                                  (unsigned long)[r91_sortedkeys count], r91_other_unverified]);
+            r91_item6_complete = 1;
+            for (NSString *r91_k in r91_sortedkeys) {
+                if (isr_stopped()) { r91_aborted = 1; r91_item6_complete = 0; break; }
+                if ([r91_done containsObject:r91_k]) { continue; }
+                r91_other_keys++;
+                NSString *r91_fn = (NSString *)r91_keysrc[r91_k];
+                NSString *r91_tr = (NSString *)r91_keytrust[r91_k];
+                id r91_v = ((NSDictionary *)r91_loaded[r91_fn])[r91_k];
+                if ([r91_v isKindOfClass:[NSArray class]]) {
+                    NSArray *r91_arr = (NSArray *)r91_v;
+                    NSString *r91_hdr = [NSString stringWithFormat:@"JB91-R: ITEM6 %@ [%@ %@] ARRAY of %lu:",
+                                         r91_k, r91_fn, r91_tr, (unsigned long)[r91_arr count]];
+                    if (r91_other_lines < r91_other_ui_budget) { r91_other_lines++; r91_routine(r91_hdr); }
+                    else { r91_other_disk_overflow++; r91_disk(r91_hdr); }
+                    for (NSUInteger r91_i = 0; r91_i < [r91_arr count]; r91_i++) {
+                        NSString *r91_el = [NSString stringWithFormat:@"JB91-R: ITEM6   %@[%lu] = %@",
+                                            r91_k, (unsigned long)r91_i, r91_inner(r91_arr[r91_i])];
+                        if (r91_other_lines < r91_other_ui_budget) { r91_other_lines++; r91_routine(r91_el); }
+                        else { r91_other_disk_overflow++; r91_disk(r91_el); }
+                    }
+                } else {
+                    NSString *r91_sl = [NSString stringWithFormat:@"JB91-R: ITEM6 %@ [%@ %@] = %@",
+                                        r91_k, r91_fn, r91_tr, r91_canon(r91_v)];
+                    if (r91_other_lines < r91_other_ui_budget) { r91_other_lines++; r91_routine(r91_sl); }
+                    else { r91_other_disk_overflow++; r91_disk(r91_sl); }
+                }
+            }
+            // Audit-1 R91-08: ITEM6's own UI-suppression figure, not the vector-wide total
+            // PART 0 and PART 1 also feed; and no parenthetical claiming "all of those are
+            // in the log" beside a count of lines that are not.
+            int r91_ui_item6 = r91_ui_suppressed - r91_ui_before_item6;
+            r91_always([NSString stringWithFormat:@"JB91-R: ITEM6 keys dumped=%d, lines through the counted batch=%d, lines past the %d-line screen budget=%d (those went to JB91-recover.log ONLY, never to the UI, and NONE was discarded), lines kept off the UI by the %d-line routine cap IN THIS ITEM=%d (all in JB91-recover.log). UI suppression across the whole vector so far=%d.",
+                                                  r91_other_keys, r91_other_lines, r91_other_ui_budget,
+                                                  r91_other_disk_overflow, r91_ui_cap, r91_ui_item6,
+                                                  r91_ui_suppressed]);
+            if (r91_item6_complete) { r91_items_ok++; }
+        }
+
+        // ═══ PART 8 — verdict ═══════════════════════════════════════════════════════════
+        // REACHABILITY (rule B): every branch is reachable with physically possible data
+        // and none restates its input.
+        //  PARSER_UNSOUND   : planted-case control caught a wrong or spurious field; runs
+        //                     unconditionally, so it needs no file present.
+        //  RESOLVER_UNSOUND : a number from a different run reached a table; reachable when
+        //                     a stale checkpoint is present and the two independent
+        //                     quarantine derivations disagree.
+        //  STOPPED_BEFORE_MANIFEST : stop pressed while the nine names were still being
+        //                     probed, so present/parsed/PASS are partial, not a census.
+        //  NO_CHECKPOINT_FILES       : reinstalled, container wiped, JB91 run first.
+        //  FILES_PRESENT_NONE_PARSED : checkpoint truncated by disk-full or a kill during
+        //                     writeToFile, atomic rename not reached.
+        //  WRONG_RUN        : JB90 re-run with a different budget, e.g. vecB_calls != 422.
+        //  NO_ANCHOR_IN_ANY_FILE : only the no-anchor files survive (verified above).
+        //  INTERNALLY_INCONSISTENT : rows and scalars in the SAME file disagree -- what a
+        //                     hand-edited or partially written checkpoint looks like.
+        //  ROWS_UNPARSED    : a certified file holds rows this pass could not field-parse;
+        //                     kept apart from PARTIAL so a LOST row never shares a word
+        //                     with an honestly missing key.
+        //  RECOVERED_PARTIAL: a certified file exists but an item is missing or incomplete
+        //                     (vecE_targets absent because only the followup checkpoint,
+        //                     which predates Vector E, survived).
+        //  RECOVERED_FULL   : six items COMPLETE, every row parsed, every check matched.
+        // Abort rule: r91_aborted downgrades ONLY through r91_items_ok and through
+        // STOPPED_BEFORE_MANIFEST, i.e. only when a stop left work undone.
+        NSString *r91_verdict;
+        if (r91_parser_sound != 1)                                    { r91_verdict = @"R91_PARSER_UNSOUND"; }
+        else if (r91_resolver_sound != 1)                             { r91_verdict = @"R91_RESOLVER_UNSOUND"; }
+        else if (r91_manifest_complete == 0 && r91_files_pass == 0)   { r91_verdict = @"R91_NOT_EVALUATED_STOPPED_BEFORE_MANIFEST"; }
+        else if (r91_json_present == 0)                               { r91_verdict = @"R91_NOT_EVALUATED_NO_CHECKPOINT_FILES"; }
+        else if (r91_json_parsed == 0)                                { r91_verdict = @"R91_NOT_EVALUATED_FILES_PRESENT_NONE_PARSED"; }
+        else if (r91_files_pass == 0 && r91_files_fail > 0)           { r91_verdict = @"R91_NOT_EVALUATED_WRONG_RUN"; }
+        else if (r91_files_pass == 0)                                 { r91_verdict = @"R91_NOT_EVALUATED_NO_ANCHOR_IN_ANY_FILE"; }
+        else if (r91_xcheck_mismatch > 0)                             { r91_verdict = @"R91_RECOVERED_BUT_FILE_INTERNALLY_INCONSISTENT"; }
+        else if (r91_rows_lost > 0)                                   { r91_verdict = @"R91_RECOVERED_BUT_ROWS_UNPARSED"; }
+        else if (r91_items_ok < 6)                                    { r91_verdict = @"R91_RECOVERED_PARTIAL"; }
+        else                                                          { r91_verdict = @"R91_RECOVERED_FULL"; }
+
+        // ---- Publication. THREE STATES IN THE DICTIONARY, NOT ONLY IN THE LOG (Audit-2
+        // R2). Every item-derived number is -998 and every container the string
+        // "NOT_EVALUATED" unless that item ran. The draft published untouched counters as
+        // hard zeros, so on the pre-committed negative path the machine-readable record
+        // would have said vecR_c4_accepted_count=0, vecR_s3_denied=0,
+        // vecR_e_groups_different=0 -- substantive negatives about the sandbox and the
+        // driver surface, emitted by code that opened nothing, while the log said
+        // NOT_EVALUATED. The dictionary is what a later round parses.
+        results[@"vecR_documents_listing"]        = r91_dir_listed ? (id)[r91_dirlist copy] : (id)@"NOT_EVALUATED";
+        results[@"vecR_documents_entries"]        = r91_dir_listed ? @(r91_dir_n)                : @(-998);
+        results[@"vecR_documents_bytes"]          = r91_dir_listed ? @((long long)r91_dir_bytes) : @(-998);
+        results[@"vecR_documents_probe_files"]    = r91_dir_listed ? @(r91_dir_jb)               : @(-998);
+        results[@"vecR_file_manifest"]            = [r91_manifest copy];
+        results[@"vecR_manifest_complete"]        = @(r91_manifest_complete);
+        results[@"vecR_files_present"]            = @(r91_json_present);
+        results[@"vecR_files_parsed"]             = @(r91_json_parsed);
+        results[@"vecR_files_unparseable"]        = @(r91_json_parsefail);
+        results[@"vecR_files_control_pass"]       = @(r91_files_pass);
+        results[@"vecR_files_control_wrong_run"]  = @(r91_files_fail);
+        results[@"vecR_files_control_no_anchor"]  = @(r91_files_noanchor);
+        results[@"vecR_anchor_agree"]             = @(r91_anchor_agree_total);
+        results[@"vecR_anchor_disagree"]          = @(r91_anchor_disagree_total);
+        results[@"vecR_anchor_disagreements"]     = [r91_anchor_detail copy];
+        results[@"vecR_poscontrol_passed"]        = @((r91_files_pass > 0) ? 1 : 0);
+        results[@"vecR_negcontrol_resolver_sound"]= @(r91_resolver_sound);
+        results[@"vecR_negcontrol_quarantine"]    = r91_quarantine_state;
+        results[@"vecR_negcontrol_quarantine_files"]    = @((int)[r91_quarantined_names count]);
+        results[@"vecR_negcontrol_quarantine_keys"]     = @(r91_quarantine_keys);
+        results[@"vecR_negcontrol_quarantine_refused"]  = @(r91_quarantine_refused);
+        results[@"vecR_negcontrol_quarantine_leaks"]    = @(r91_quarantine_leaks);
+        results[@"vecR_parser_control_cases"]     = @(r91_pt_run);
+        results[@"vecR_parser_control_exact"]     = @(r91_pt_ok);
+        results[@"vecR_parser_sound"]             = @(r91_parser_sound);
+        results[@"vecR_recoverable"]              = @(r91_recoverable);
+        results[@"vecR_notevaluated_sentinel"]    = @(-998);
+        results[@"vecR_notevaluated_sentinel_note"] = @"-998 means NOT_EVALUATED in every integer field this vector publishes. NOT -1, which is a legal sandbox_check return (ERR) and, for vecR_c4_first_negative, a legal result meaning the whole range was swept with nothing negative. NOT -999 either: that is JB90's B90_UNSET, 'JB90 made no call', a statement about a different run.";
+        results[@"vecR_c3_rows_parsed"]           = r91_item1_ran ? @(r91_c3_rows_parsed) : @(-998);
+        results[@"vecR_c3_rows_unparsed"]         = r91_item1_ran ? @(r91_c3_rows_bad)    : @(-998);
+        results[@"vecR_c3_source"]                = r91_c3_src;
+        results[@"vecR_c3_source_trust"]          = r91_c3_trust;
+        results[@"vecR_c3_filter3_iokitopen_rc"]  = r91_item1_ran ? @(r91_c3[0][3][0][0]) : @(-998);
+        results[@"vecR_c3_filter3_iokitopen_state"] = r91_item1_ran ? r91_rcname(r91_c3[0][3][0][0]) : @"NOT_EVALUATED";
+        results[@"vecR_c4_rows_parsed"]           = r91_item2_ran ? @(r91_c4_parsed)    : @(-998);
+        results[@"vecR_c4_rows_unparsed"]         = r91_item2_ran ? @(r91_c4_bad)       : @(-998);
+        results[@"vecR_c4_accepted_filters"]      = r91_item2_ran ? (id)[r91_c4_accepted_list copy] : (id)@"NOT_EVALUATED";
+        results[@"vecR_c4_accepted_count"]        = r91_item2_ran ? @(r91_c4_accept)    : @(-998);
+        results[@"vecR_c4_non_einval_negatives"]  = r91_item2_ran ? (id)[r91_c4_oddnegs copy]       : (id)@"NOT_EVALUATED";
+        results[@"vecR_c4_first_negative"]        = r91_item2_ran ? @(r91_c4_first_neg) : @(-998);
+        results[@"vecR_c4_nonmonotone"]           = r91_item2_ran ? @(r91_c4_nonmono)   : @(-998);
+        results[@"vecR_s3_rows"]                  = r91_item3_ran ? @(r91_s3_seen)      : @(-998);
+        results[@"vecR_s3_rows_malformed"]        = r91_item3_ran ? @(r91_s3_unparsed)  : @(-998);
+        results[@"vecR_s3_read_ok"]               = r91_item3_ran ? @(r91_s3_readok)    : @(-998);
+        results[@"vecR_s3_read_empty"]            = r91_item3_ran ? @(r91_s3_readempty) : @(-998);
+        results[@"vecR_s3_read_truncated_enomem"] = r91_item3_ran ? @(r91_s3_trunc)     : @(-998);
+        results[@"vecR_s3_denied"]                = r91_item3_ran ? @(r91_s3_denied)    : @(-998);
+        results[@"vecR_s3_enoent"]                = r91_item3_ran ? @(r91_s3_enoent)    : @(-998);
+        results[@"vecR_s3_other"]                 = r91_item3_ran ? @(r91_s3_other)     : @(-998);
+        results[@"vecR_s3_not_tried"]             = r91_item3_ran ? @(r91_s3_nottried)  : @(-998);
+        results[@"vecR_s3_leaf_by_name"]          = r91_item3_ran ? (id)[r91_s3_byname copy] : (id)@"NOT_EVALUATED";
+        results[@"vecR_d_entries"]                = r91_item4_ran ? @(r91_d_entries)        : @(-998);
+        results[@"vecR_d_complete"]               = r91_item4_ran ? @(r91_d_complete)       : @(-998);
+        results[@"vecR_d_handle_lines"]           = r91_item4_ran ? @(r91_d_handle_lines)   : @(-998);
+        results[@"vecR_d_handle_lines_followup"]  = r91_item4_ran ? @(r91_d_handle_followup): @(-998);
+        results[@"vecR_d_handle_lines_alog"]      = r91_item4_ran ? @(r91_d_handle_alog)    : @(-998);
+        results[@"vecR_d_handle_state"]           = r91_d_handle_state;
+        results[@"vecR_e_targets"]                = r91_item5_ran ? @(r91_e_targets)          : @(-998);
+        results[@"vecR_e_slots_unmeasured_excluded"] = r91_item5_ran ? @(r91_e_unmeasured_slots) : @(-998);
+        results[@"vecR_e_classes_grouped"]        = r91_item5_ran ? @(r91_e_groups)           : @(-998);
+        results[@"vecR_e_groups_identical"]       = r91_item5_ran ? @(r91_e_groups_identical) : @(-998);
+        results[@"vecR_e_groups_different"]       = r91_item5_ran ? @(r91_e_groups_diff)      : @(-998);
+        results[@"vecR_e_groups_not_applicable"]  = r91_item5_ran ? @(r91_e_groups_single)    : @(-998);
+        results[@"vecR_e_complete"]               = r91_item5_ran ? @(r91_e_complete)         : @(-998);
+        results[@"vecR_other_keys_dumped"]            = r91_recoverable ? @(r91_other_keys)          : @(-998);
+        results[@"vecR_other_keys_unverified_source"] = r91_recoverable ? @(r91_other_unverified)    : @(-998);
+        results[@"vecR_other_lines_written"]          = r91_recoverable ? @(r91_other_lines)         : @(-998);
+        results[@"vecR_other_lines_disk_only"]        = r91_recoverable ? @(r91_other_disk_overflow) : @(-998);
+        results[@"vecR_rows_unparsed_total"]      = @(r91_rows_lost);
+        results[@"vecR_ui_lines_suppressed"]      = @(r91_ui_suppressed);
+        results[@"vecR_items_recovered"]          = @(r91_items_ok);
+        results[@"vecR_items_recovered_note"]     = @"Counts items that are COMPLETE, not items that yielded at least one row: a table with an unparsed row, or one whose completeness scalar (vecC_s3_tried, vecD_classes_tried, vecE_target_slots_inscope) is absent or disagrees, does not count here.";
+        results[@"vecR_crosschecks_run"]          = @(r91_xcheck_run);
+        results[@"vecR_crosschecks_mismatched"]   = @(r91_xcheck_mismatch);
+        results[@"vecR_aborted"]                  = @(r91_aborted);
+        // Not a counter: a statement. A counter named for something it does not count is the
+        // defect JB90's X4 was pulled up for, and "0 measurements" would be a constant
+        // dressed as a reading.
+        results[@"vecR_io_scope"]                 = @"File reads only: open/read/stat/readdir on this app's own Documents directory. No sysctl, no sandbox_check, no IOServiceOpen, no IOConnectCallMethod, no mapping, no writes except JB91-recover.log and JB91-R-checkpoint.json.";
+        results[@"vecR_verdict"]                  = r91_verdict;
+        results[@"vecR_scope"]                    = @"Re-read of JB90's own on-disk output. Measures nothing about the kernel.";
+
+        r91_flush();
+        isr_checkpoint(@"JB91-R-checkpoint.json", results);
+
+        r91_always([NSString stringWithFormat:@"JB91-R: SUMMARY files present=%d parsed=%d certified=%d quarantined=%d no-anchor=%d | items COMPLETE=%d of 6 | rows JB90 measured that this pass could not parse=%d | cross-checks run=%d mismatched=%d | UI lines suppressed=%d (all on disk) | aborted=%@",
+                                              r91_json_present, r91_json_parsed, r91_files_pass,
+                                              r91_files_fail, r91_files_noanchor, r91_items_ok,
+                                              r91_rows_lost, r91_xcheck_run, r91_xcheck_mismatch,
+                                              r91_ui_suppressed, r91_aborted ? @"YES" : @"NO"]);
+        r91_always([NSString stringWithFormat:@"JB91-R: VERDICT %@", r91_verdict]);
+        log([NSString stringWithFormat:@"JB91: R recuperacion  ficheros=%d certificados=%d elementos=%d/6 filas_perdidas=%d discrepancias=%d  (%@)",
+                                       r91_json_present, r91_files_pass, r91_items_ok,
+                                       r91_rows_lost, r91_xcheck_mismatch, r91_verdict]);
+
+        // ═══ SCOPE — what this vector did NOT measure (rule G) ══════════════════════════
+        // It measured NOTHING about the kernel, the sandbox, IOKit or KASLR. Every number
+        // above was produced by JB90 on an earlier run; this vector's only measurements are
+        // of FILES: which exist, their sizes, whether they parse, whether their anchors
+        // match the published run, and whether a file's rows agree with its own scalars.
+        // NOT done: re-run sandbox_check (no filter reading is fresh, and a profile change
+        // since JB90 is invisible); re-read any sysctl (the hw.* rows describe that run's
+        // kernel, with no claim they would repeat); IOServiceOpen or IOConnectCallMethod
+        // (no handle above is live or was validated); open AGXAcceleratorG14P or
+        // AppleCLCD2, which stay behind JB90's stage-3 gate; write a sysctl, map driver
+        // memory, or create any file but JB91-recover.log and JB91-R-checkpoint.json. It
+        // scanned no buffer for kernel pointers and publishes no band counts: the only
+        // bytes it held were this app's own JSON. It did NOT read a line log over 8 MiB, so
+        // on a container with many accumulated runs the connect-handle hunt is
+        // NOT_EVALUATED, and rotating those logs is a next step it does not take. It did
+        // NOT verify that the JB90 code producing these rows was correct: the cross-checks
+        // catch a wrong run, a truncated table or an inconsistent file, but not a bug
+        // present at measurement time and recorded faithfully, nor one corrupting both
+        // quarantine derivations identically. And it recovered nothing JB90 never wrote:
+        // the per-open connect handles exist only as log lines because vecD_report stored
+        // return codes alone (:69771), and the readable sysctl leaves' CONTENTS were never
+        // stored, only their lengths. That needs a new measurement, out of scope for this
+        // zero-risk round and reported as a next step rather than attempted.
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // JB91 VECTOR B — READ THE ENTITLEMENT BLOB THE KERNEL ALREADY OFFERED US
+        //
+        // THE DEFECT THIS VECTOR EXISTS TO FIX (checked in the file, not remembered)
+        // ────────────────────────────────────────────────────────────────────────
+        // JB90 asked the kernel for this process's entitlement blob and the kernel
+        // answered. IOSurfaceResearch.m:65570 issues the 32-byte probe; the device log
+        // reads
+        //     csops(CS_OPS_ENTITLEMENTS_BLOB) rc=-1 errno=34(ERANGE) magic=0x00000000 len=3461
+        // and then IOSurfaceResearch.m:65586 gates the SECOND, correctly-sized call on
+        //     (magic == 0xfade7171 || magic == 0xfade7172) && len > 8 && len <= (1<<20)
+        // The short-buffer reply carried magic 0x00000000. The gate is therefore FALSE for
+        // every blob larger than the 32-byte probe buffer, and the sized read at :65595 is
+        // DEAD CODE on this device — not skipped by bad luck, unreachable by construction.
+        // There is no ERANGE fallback anywhere in this project. The consequence is that the
+        // only ENUMERATIVE source of this process's entitlements has never run once, and
+        // every privilege statement the project has made rests on SecTask probing a
+        // HAND-WRITTEN list of 16 key names (IOSurfaceResearch.m:65764-65779): a
+        // question-and-answer over names we guessed, which by construction cannot report a
+        // key nobody thought to ask about.
+        //
+        // WHAT THIS VECTOR DOES
+        //   1. Resolves csops, then CERTIFIES IT with a positive and a negative control
+        //      before reading anything (rule D). No control, no readings.
+        //   2. Probes with 32 bytes and DUMPS THE RAW 32 BYTES AS HEX BEFORE INTERPRETING
+        //      THEM. JB90 printed a parsed magic and length and never showed the bytes, so
+        //      nobody downstream could tell whether magic=0 was a property of the reply or
+        //      an artifact of the short buffer. Raw first, interpretation second, always.
+        //   3. Retries UNCONDITIONALLY on ERANGE or on any plausible reported length,
+        //      IGNORING MAGIC ENTIRELY — that gate is the bug. Bounded at 1 MiB, and a
+        //      refusal to allocate is REPORTED, not silent. The extent we then SCAN is the
+        //      kernel's own header length when that is self-consistent, never the size we
+        //      happened to ask for (see STAGE 3b).
+        //   4. Runs csops(CS_OPS_TEAMID) with a generous buffer and reads ITS header from
+        //      the SAME TWO OFFSETS — but tests the LENGTH FIELD, not the magic. See the
+        //      long note at STAGE 5: op 14's reply has no magic to test, and a "control"
+        //      with one reachable outcome is not a control.
+        //   5. A printable-string census over the WHOLE blob (runs >= 4 printable ASCII,
+        //      deduplicated, recorded cap stated and overflow treated as NOT_EVALUATED),
+        //      with its OWN positive and negative control, hunting for any "com.apple." key
+        //      outside the 16-key list, which is quoted verbatim below from
+        //      IOSurfaceResearch.m:65764-65779 so the comparison is explicit and auditable.
+        //   6. Hands the whole blob to the certified scanner z91_scan — the project's first
+        //      non-zero bytes-examined count — and READS WHAT IT SAYS BACK (its return
+        //      value and its published per-call stats z91_last), instead of discarding them
+        //      and reporting a private re-walk under a certified instrument's name.
+        //   7. Re-runs SecTaskCopyValueForEntitlement over the same 16 keys as a CROSS-CHECK
+        //      against the census, and — the part that makes a novel find corroborated
+        //      rather than asserted — asks SecTask about EVERY candidate string the census
+        //      produced, including the ones the census itself suspects of being artifacts.
+        //      A string that SecTask answers for is an entitlement key. A string SecTask has
+        //      no answer for is a value or a fragment, and is reported as such.
+        //
+        // PRE-COMMITTED OUTCOMES, WRITTEN BEFORE THE MEASUREMENT CODE (rule C).
+        // This vector CAN come back negative, and here is exactly what negative looks like:
+        //   P1  blob fetched, census reliable and untruncated, and the SET of entitlements
+        //       present is EXACTLY the six JB90 named -> the privilege label
+        //       UNPRIVILEGED_SANDBOXED_THIRD_PARTY stops being an inference over a guessed
+        //       key list and becomes an ENUMERATION. A positive result, not a null one.
+        //   P2  blob fetched and it carries a key the 16-key list does not cover, confirmed
+        //       by SecTask -> a genuine finding, and the clearest single thing this round
+        //       could produce.
+        //   P3  blob still unfetchable -> NOT_EVALUATED with rc and errno, plus the explicit
+        //       statement that this project has NO enumerative entitlement source at all.
+        // The vector says which of the three fired, by name, in b91_precommit, and says
+        // NONE_OF_THE_THREE with the verdict spelled out when none did.
+        //
+        // WHY EVERY VERDICT BRANCH IS REACHABLE WITH PHYSICALLY POSSIBLE DATA (rule B).
+        // JB89 shipped a verdict whose decisive branch could not be reached and which
+        // therefore only echoed its input. Each branch below is annotated at its site with
+        // the data that reaches it; in summary:
+        //   CSOPS_UNAVAILABLE ......... dlsym("csops") returns NULL (symbol dropped from the
+        //                               shared cache, or resolved under a different name).
+        //   INSTRUMENT_CONTROL_FAILED . CS_OPS_STATUS fails (an ordinary syscall that can
+        //                               return EPERM), or the bogus-op negative control
+        //                               returns 0, which would mean csops says yes to
+        //                               anything and no reading from it means anything.
+        //   ABORTED_BY_STOP ........... the user presses stop while the fetch, either census
+        //                               pass, the token hunt, the band walk or the
+        //                               cross-check still has work left.
+        //   MEASURED_NO_ENTITLEMENT_BLOB  rc==0 with 32 zero bytes: the kernel's documented
+        //                               answer for a binary carrying no entitlements at all.
+        //                               Not expected here (JB90 saw len=3461) but an ad-hoc
+        //                               re-sign of this app would produce exactly it.
+        //   REFUSED_TOO_LARGE ......... reported length above 1 MiB: a corrupt length field,
+        //                               or a profile far larger than anything we will trust.
+        //   BLOB_UNFETCHABLE .......... the sized read returns EPERM/EFAULT, or ERANGE three
+        //                               times running (a blob growing under us, or a length
+        //                               field that does not mean what we read it as).
+        //   CENSUS_INSTRUMENT_FAILED .. the census misses a key planted in a local buffer,
+        //                               reports runs in a buffer with no printable byte, or
+        //                               the key hunt cannot fire on XML-shaped bytes.
+        //   CENSUS_RECORDING_CAP_TRUNCATED  more distinct tokens were SEEN than were
+        //                               RECORDED. Physically reachable: a DER blob yields a
+        //                               token every time four bytes land in [A-Za-z0-9._-],
+        //                               so distinct-token counts scale with size and the
+        //                               1 MiB bound explicitly permits a blob far past that.
+        //   NOVEL_CANDIDATES_OVER_CAP . more than b91_NOVEL_QUERY_CAP candidates were raised
+        //                               and the surplus was never put to SecTask.
+        //   CENSUS_UNRELIABLE ......... blob fetched but SecTask names a key whose bytes the
+        //                               census never saw -> compressed/opaque encoding, or we
+        //                               are walking the wrong buffer. Either kills the census
+        //                               as a source of COMPLETENESS claims.
+        //   NOVEL_KEY ................. a com.apple.* string outside the 16-key list that
+        //                               SecTask confirms. A provisioned developer build can
+        //                               easily carry e.g. com.apple.developer.* keys nobody
+        //                               listed, so this is not a theoretical branch. It now
+        //                               OUTRANKS CENSUS_UNRELIABLE, because the key stands on
+        //                               SecTask, a mechanism independent of the census.
+        //   UNCORROBORATED_NO_SECTASK . Security.framework will not load, or
+        //                               SecTaskCreateFromSelf returns NULL.
+        //   ENUMERATED_KNOWN_ONLY ..... every com.apple.* token accounted for by the list or
+        //                               by a known VALUE, with the census untruncated.
+        //
+        // WHAT IS DELIBERATELY NOT ASSERTED (rule F). The reading "magic=0 is the kernel's
+        // synthetic short-buffer header, and 3461 is the real blob length written into an
+        // otherwise-zero header" is a HYPOTHESIS about kernel internals. It is labelled as
+        // one everywhere it appears below, and it is NEVER printed as a finding. It is
+        // killed by any of three observations this vector can make: a full read that ALSO
+        // shows magic 0 at offset +0; a TEAMID reply whose header does NOT have the shape
+        // (zero at +0, big-endian strlen+1+8 at +4); or a TEAMID reply with a NONZERO magic,
+        // which would mean this build does not use a zeroed synthetic header at all. All
+        // three are logged whichever way they come out.
+        //
+        // ZERO-RISK BY CONSTRUCTION. csops operations 1, 2 and 3 are MARKINVALID, MARKHARD
+        // and MARKKILL — they MUTATE the calling process's code-signing state. This vector
+        // calls ONLY ops 0 (STATUS), 7 (ENTITLEMENTS_BLOB) and 14 (TEAMID), all read-only,
+        // all on getpid(), plus one deliberately out-of-range op number for the negative
+        // control. No IOConnectCallMethod on any driver with any arity, no driver opened, no
+        // sysctl written, no memory mapped, no file created but JB91-recover.log and
+        // JB91-B-checkpoint.json under Documents.
+        //
+        // HOUSE RULES OBSERVED: every identifier carries b91_, block parameters included
+        // (the only unprefixed names are the shared facilities log / isr_stopped /
+        // isr_append_log / isr_checkpoint / results and Vector Z's published z91_ symbols);
+        // no #include or #import; no early return and no goto (the only returns are inside
+        // block literals); no block captures a C array — the helper blocks take pointers as
+        // PARAMETERS; log() takes exactly one NSString so every line is built with
+        // stringWithFormat first.
+        //
+        // VECTOR Z'S PUBLISHED SURFACE, AS IT ACTUALLY IS. Checked in the sibling source,
+        // not assumed from JB90: Z publishes z91_classify (int(^)(uint64_t)), z91_scan
+        // (int(^)(const void *, size_t, NSString *) returning the band-hit count, or -1 as a
+        // REFUSAL — NULL/short buffer, or a walk abandoned on stop), z91_dump, the __block
+        // long ledger z91_bytes_examined (incremented by the FULL length handed in, and
+        // left UNTOUCHED on every refusal path), the __block int gate
+        // z91_scanner_trustworthy, and the per-call stats struct z91_last (z91_cls[0..4] and
+        // z91_windows, both reset on EVERY entry so a stale read cannot pass as a fresh
+        // one). JB90's z90_scan_first_band has NO z91_ counterpart and is not called here.
+        // ═══════════════════════════════════════════════════════════════════════════════
+
+        // ---- emitters -----------------------------------------------------------------
+        // JB90 lost four measured sysctl rows to a cap that dropped the suppressed lines on
+        // the floor AND did not count them. This emitter caps the SCREEN only: every single
+        // line, suppressed or not, is fsynced to JB91-recover.log, and the suppressed count
+        // is printed next to the verdict. Decisive lines never go through the cap at all.
+        __block int b91_ui_lines = 0;
+        __block int b91_ui_suppressed = 0;
+        const int b91_ui_cap = 32;
+        void (^b91_always)(NSString *) = ^(NSString *b91_line) {
+            if (b91_line == nil) { return; }
+            log(b91_line);
+            isr_append_log(@"JB91-recover.log", b91_line);
+        };
+        void (^b91_emit)(NSString *) = ^(NSString *b91_line) {
+            if (b91_line == nil) { return; }
+            isr_append_log(@"JB91-recover.log", b91_line);   // ALWAYS to disk, cap or no cap
+            if (b91_ui_lines < b91_ui_cap) {
+                b91_ui_lines++;
+                log(b91_line);
+            } else {
+                b91_ui_suppressed++;
+            }
+        };
+
+        b91_always(@"JB91-B: ===== VECTOR B: entitlement blob (csops op 7) =====");
+        b91_always(@"JB91-B: fixing JB90's dead retry path at IOSurfaceResearch.m:65586 (magic-gated, magic was 0)");
+
+        // ---- helper blocks. Pointers as parameters; no captured C arrays. ---------------
+        NSString *(^b91_hex)(const unsigned char *, size_t) =
+            ^NSString *(const unsigned char *b91_hp, size_t b91_hn) {
+            if (b91_hp == NULL) { return @"<null>"; }
+            NSMutableString *b91_hs = [NSMutableString string];
+            for (size_t b91_hi = 0; b91_hi < b91_hn; b91_hi++) {
+                [b91_hs appendFormat:@"%02X", (unsigned int)b91_hp[b91_hi]];
+                if ((b91_hi & (size_t)3) == (size_t)3 && (b91_hi + 1) < b91_hn) {
+                    [b91_hs appendString:@" "];
+                }
+            }
+            return b91_hs;
+        };
+        NSString *(^b91_show_ascii)(const unsigned char *, size_t) =
+            ^NSString *(const unsigned char *b91_pp, size_t b91_pn) {
+            if (b91_pp == NULL) { return @"<null>"; }
+            NSMutableString *b91_ps = [NSMutableString string];
+            for (size_t b91_pi = 0; b91_pi < b91_pn; b91_pi++) {
+                unsigned int b91_pc = (unsigned int)b91_pp[b91_pi];
+                [b91_ps appendFormat:@"%c", (b91_pc >= 0x20u && b91_pc <= 0x7Eu) ? (int)b91_pc : (int)'.'];
+            }
+            return b91_ps;
+        };
+        // Both byte orders are read and both are printed. The CS_GenericBlob convention is
+        // big-endian, but printing only the BE reading is how a byte-order surprise becomes
+        // an invisible zero. The LE reading costs one line and can rule that out.
+        unsigned int (^b91_be32)(const unsigned char *) = ^unsigned int(const unsigned char *b91_bp) {
+            return ((unsigned int)b91_bp[0] << 24) | ((unsigned int)b91_bp[1] << 16) |
+                   ((unsigned int)b91_bp[2] << 8)  |  (unsigned int)b91_bp[3];
+        };
+        unsigned int (^b91_le32)(const unsigned char *) = ^unsigned int(const unsigned char *b91_lp) {
+            return ((unsigned int)b91_lp[3] << 24) | ((unsigned int)b91_lp[2] << 16) |
+                   ((unsigned int)b91_lp[1] << 8)  |  (unsigned int)b91_lp[0];
+        };
+        // Raw byte-level substring search, INDEPENDENT of the string census. Its job is to
+        // tell a census that cannot see a key apart from a census whose recording cap or
+        // run-splitting merely failed to KEEP it. Those are different failures and must not
+        // be reported as one.
+        BOOL (^b91_raw_contains)(const unsigned char *, size_t, const char *) =
+            ^BOOL(const unsigned char *b91_rp, size_t b91_rn, const char *b91_needle) {
+            if (b91_rp == NULL || b91_needle == NULL) { return NO; }
+            size_t b91_nl = strlen(b91_needle);
+            if (b91_nl == 0 || b91_nl > b91_rn) { return NO; }
+            for (size_t b91_ri = 0; b91_ri + b91_nl <= b91_rn; b91_ri++) {
+                if (memcmp(b91_rp + b91_ri, b91_needle, b91_nl) == 0) { return YES; }
+            }
+            return NO;
+        };
+        // THE CENSUS, IN TWO MODES. Returns the deduplicated strings it RECORDED (capped,
+        // cap stated in b91_CENSUS_RECORD_CAP), and writes through three out-parameters: the
+        // total number of runs seen, the total number of DISTINCT runs seen (both uncapped,
+        // so the cap can never hide how much was thrown away), and whether a stop interrupted
+        // the walk. A nil return means NOT_EVALUATED (no buffer), never "no strings".
+        //
+        // WHY TWO MODES, AND WHY THIS IS NOT DECORATION. The first draft of this vector had
+        // only mode 0 (runs of printable ASCII) and hunted for "com.apple." at the START of
+        // each run. Run over a synthetic XML-plist blob before shipping, that hunt found
+        // NOTHING: in the XML form the whole payload is one unbroken printable region, so
+        // every key is in the middle of one enormous run and no run ever begins with
+        // "com.apple.". The headline measurement would have been unreachable by construction
+        // for one of the two encodings it must handle — the exact JB89 defect this round
+        // exists to correct. Mode 1 therefore accepts only the characters an entitlement key
+        // can contain, [A-Za-z0-9._-], which splits "<key>com.apple.x</key>" into the token
+        // "com.apple.x". Mode 0 is still what gets reported as the string census; mode 1 is
+        // what the key hunt and the cross-check read.
+        //
+        // STOP GUARD STRIDE. The guard checks isr_stopped() every 256 bytes, NOT every
+        // 16384: this blob is ~3.4 KB, so a 0x3FFF mask would have satisfied the test
+        // exactly once, at index 0, before any work was done — a guard advertised in the
+        // comments that could not fire on any input this vector will ever see. 0xFF gives
+        // roughly 14 opportunities on a 3461-byte blob at negligible cost, so the abort flag
+        // it sets is a measured value rather than a vacuous one.
+        //
+        // Known limitation, stated rather than hidden: a run longer than 511 bytes is cut and
+        // the byte at the cut is dropped, so one enormous printable region is reported as
+        // several runs. Entitlement keys are far shorter than that, and mode 1 never produces
+        // a token anywhere near that length.
+        const int b91_CENSUS_RECORD_CAP = 512;
+        NSArray *(^b91_census)(const unsigned char *, size_t, int, int *, int *, int *) =
+            ^NSArray *(const unsigned char *b91_cp, size_t b91_cn, int b91_keyish, int *b91_runs_out,
+                       int *b91_uniq_out, int *b91_abort_out) {
+            if (b91_runs_out  != NULL) { *b91_runs_out  = -1; }
+            if (b91_uniq_out  != NULL) { *b91_uniq_out  = -1; }
+            if (b91_abort_out != NULL) { *b91_abort_out = 0; }
+            if (b91_cp == NULL || b91_cn == 0) { return nil; }
+            NSMutableArray *b91_recorded = [NSMutableArray array];
+            NSMutableSet *b91_seen = [NSMutableSet set];
+            char b91_run[512];
+            int b91_rl = 0;
+            int b91_runs = 0;
+            int b91_stophit = 0;
+            for (size_t b91_ci = 0; b91_ci <= b91_cn; b91_ci++) {
+                if ((b91_ci & (size_t)0xFF) == 0 && isr_stopped()) { b91_stophit = 1; break; }
+                int b91_ch = (b91_ci < b91_cn) ? (int)b91_cp[b91_ci] : -1;
+                int b91_isprint;
+                if (b91_keyish == 1) {
+                    b91_isprint = ((b91_ch >= 'a' && b91_ch <= 'z') || (b91_ch >= 'A' && b91_ch <= 'Z') ||
+                                   (b91_ch >= '0' && b91_ch <= '9') || b91_ch == '.' ||
+                                   b91_ch == '-' || b91_ch == '_') ? 1 : 0;
+                } else {
+                    b91_isprint = (b91_ch >= 0x20 && b91_ch <= 0x7E) ? 1 : 0;
+                }
+                if (b91_isprint == 1 && b91_rl < (int)sizeof(b91_run) - 1) {
+                    b91_run[b91_rl++] = (char)b91_ch;
+                } else {
+                    if (b91_rl >= 4) {
+                        b91_run[b91_rl] = '\0';
+                        NSString *b91_s = [NSString stringWithUTF8String:b91_run];
+                        if (b91_s != nil) {
+                            b91_runs++;
+                            if (![b91_seen containsObject:b91_s]) {
+                                [b91_seen addObject:b91_s];
+                                if ((int)[b91_recorded count] < b91_CENSUS_RECORD_CAP) {
+                                    [b91_recorded addObject:b91_s];
+                                }
+                            }
+                        }
+                    }
+                    b91_rl = 0;
+                }
+            }
+            if (b91_runs_out  != NULL) { *b91_runs_out  = b91_runs; }
+            if (b91_uniq_out  != NULL) { *b91_uniq_out  = (int)[b91_seen count]; }
+            if (b91_abort_out != NULL) { *b91_abort_out = b91_stophit; }
+            return b91_recorded;
+        };
+
+        // ---- state. Everything a later stage reads is declared here, in straight-line
+        //      code, before the first guard that could skip past it (no goto, no return). --
+        NSMutableDictionary *b91_out       = [NSMutableDictionary dictionary];
+        NSString *b91_verdict              = @"B91_NOT_EVALUATED";
+        NSString *b91_blob_state           = @"NOT_EVALUATED";
+        NSString *b91_magic_state          = @"NOT_EVALUATED";
+        NSString *b91_teamid_state         = @"NOT_EVALUATED";
+        NSString *b91_precommit            = @"NOT_EVALUATED";
+        NSString *b91_retry_trigger        = @"NOT_EVALUATED";
+        NSString *b91_ledger_state         = @"NOT_EVALUATED";
+        NSString *b91_blob_len_source      = @"NOT_EVALUATED";
+        NSString *b91_scan_xcheck          = @"NOT_EVALUATED";
+        int b91_aborted                    = 0;
+        int b91_work_remaining             = 1;   // cleared only when every stage has finished
+        // "This stage was due and did not finish" cells. The verdict's ABORTED_BY_STOP branch
+        // tests b91_aborted AND one of these, never isr_stopped() alone, so a stop AFTER the
+        // work finished does not downgrade a completed reading (rule 10).
+        int b91_token_pass_complete        = 0;   // the com.apple token hunt reached the end
+        int b91_band_walk_complete         = 0;   // our stride-4 walk reached the end
+        int b91_census_truncated           = 0;   // more distinct tokens seen than recorded
+        int b91_lenbyte_strips             = 0;   // tokens whose "com.apple." was not at offset 0
+
+        // ---- STAGE 1: resolve csops and CERTIFY IT. -------------------------------------
+        // csops takes FOUR NAMED ARGUMENTS and is NOT variadic, so a fixed-arity typedef is
+        // correct here. (Contrast sandbox_check, which IS variadic and has crashed three
+        // probes in this repo when spelled with a fixed arity. The distinction is per-symbol,
+        // never a house default.)
+        pid_t b91_pid = getpid();
+        typedef int (*b91_csops_fn)(pid_t, unsigned int, void *, size_t);
+        b91_csops_fn b91_f_csops = (b91_csops_fn)dlsym(RTLD_DEFAULT, "csops");
+        int b91_ctl_pos = -1;    // -1 NOT_EVALUATED, 0 FAIL, 1 PASS
+        int b91_ctl_neg = -1;
+        unsigned int b91_csflags = 0;
+        if (b91_f_csops == NULL) {
+            b91_always(@"JB91-B: csops UNRESOLVED via dlsym -- the instrument does not exist in this process; every reading below is NOT_EVALUATED, not negative");
+        } else {
+            b91_always([NSString stringWithFormat:@"JB91-B: csops resolved @ %p pid=%d", (void *)b91_f_csops, (int)b91_pid]);
+            // POSITIVE CONTROL: op 0 (CS_OPS_STATUS) is read-only and MUST succeed for our
+            // own pid. If it does not, csops is not answering us at all and nothing it says
+            // about op 7 is a measurement. JB90's Vector A printed conformance answers from
+            // an instrument whose positive control had failed 14 times out of 14; that is the
+            // mistake this gate exists to prevent.
+            errno = 0;
+            int b91_rc_status = b91_f_csops(b91_pid, 0u, &b91_csflags, sizeof(b91_csflags));
+            int b91_er_status = errno;
+            b91_ctl_pos = (b91_rc_status == 0) ? 1 : 0;
+            b91_always([NSString stringWithFormat:@"JB91-B: CONTROL+ csops(op=0 CS_OPS_STATUS) rc=%d errno=%d flags=0x%08X -> %@",
+                        b91_rc_status, b91_er_status, b91_csflags, (b91_ctl_pos == 1) ? @"PASS" : @"FAIL"]);
+            // NEGATIVE CONTROL: an operation number that cannot exist MUST be refused. If a
+            // nonexistent op returns 0, then rc==0 from this syscall carries no information
+            // whatsoever -- exactly the failure JB90's Vector B found in sandbox_check, where
+            // an invented operation name was ALLOWED at filter 13 in 4 of 4 cells.
+            unsigned char b91_bogus[32];
+            memset(b91_bogus, 0, sizeof(b91_bogus));
+            errno = 0;
+            int b91_rc_bogus = b91_f_csops(b91_pid, 0x7FFFFFF0u, b91_bogus, sizeof(b91_bogus));
+            int b91_er_bogus = errno;
+            b91_ctl_neg = (b91_rc_bogus != 0) ? 1 : 0;
+            b91_always([NSString stringWithFormat:@"JB91-B: CONTROL- csops(op=0x7FFFFFF0 nonexistent) rc=%d errno=%d -> %@",
+                        b91_rc_bogus, b91_er_bogus, (b91_ctl_neg == 1) ? @"PASS (refused, as it must be)" : @"FAIL (a nonexistent op succeeded; rc==0 means nothing here)"]);
+        }
+        int b91_instrument_ok = (b91_f_csops != NULL && b91_ctl_pos == 1 && b91_ctl_neg == 1) ? 1 : 0;
+        if (b91_instrument_ok != 1) {
+            b91_always(@"JB91-B: INSTRUMENT NOT CERTIFIED -- csops readings below are NOT_EVALUATED (this is not 'no entitlements')");
+        }
+
+        // ---- STAGE 2: the 32-byte probe. RAW BYTES FIRST. --------------------------------
+        // THE rc SENTINEL IS -2, NOT -1. csops returns only 0 or -1, and -1 is the EXPECTED
+        // reading here (ERANGE on the short probe), so -1 cannot also mean "never called" --
+        // rule A requires a NOT_EVALUATED value the instrument itself cannot produce. Anyone
+        // reading JB91-B-checkpoint.json off-device can now separate "the probe ran and the
+        // kernel refused" from "the instrument was never certified so the probe never ran".
+        // errno is never -1, so -1 remains a distinct sentinel for the errno cells.
+        unsigned char b91_probe[32];
+        memset(b91_probe, 0, sizeof(b91_probe));
+        int b91_probe_rc = -2;
+        int b91_probe_errno = -1;
+        int b91_probe_nonzero = -1;
+        unsigned int b91_probe_magic_be = 0u, b91_probe_len_be = 0u;
+        unsigned int b91_probe_magic_le = 0u, b91_probe_len_le = 0u;
+        if (b91_instrument_ok == 1) {
+            errno = 0;
+            b91_probe_rc = b91_f_csops(b91_pid, 7u, b91_probe, sizeof(b91_probe));
+            b91_probe_errno = errno;
+            b91_probe_nonzero = 0;
+            for (size_t b91_pi = 0; b91_pi < sizeof(b91_probe); b91_pi++) {
+                if (b91_probe[b91_pi] != 0) { b91_probe_nonzero++; }
+            }
+            // THE BYTES, BEFORE ANY INTERPRETATION. This is the line JB90 did not print and
+            // the reason its magic=0 could not be adjudicated by anyone reading the log.
+            b91_always([NSString stringWithFormat:@"JB91-B: PROBE csops(op=7, bufsize=%zu) rc=%d errno=%d nonzero_bytes=%d/32",
+                        sizeof(b91_probe), b91_probe_rc, b91_probe_errno, b91_probe_nonzero]);
+            b91_always([NSString stringWithFormat:@"JB91-B: PROBE RAW[00..15] %@", b91_hex(b91_probe, 16)]);
+            b91_always([NSString stringWithFormat:@"JB91-B: PROBE RAW[16..31] %@", b91_hex(b91_probe + 16, 16)]);
+            b91_always([NSString stringWithFormat:@"JB91-B: PROBE RAW ascii  |%@|", b91_show_ascii(b91_probe, 32)]);
+            b91_probe_magic_be = b91_be32(b91_probe);
+            b91_probe_len_be   = b91_be32(b91_probe + 4);
+            b91_probe_magic_le = b91_le32(b91_probe);
+            b91_probe_len_le   = b91_le32(b91_probe + 4);
+            b91_always([NSString stringWithFormat:@"JB91-B: PROBE parsed BE magic=0x%08X len=%u | LE magic=0x%08X len=%u",
+                        b91_probe_magic_be, b91_probe_len_be, b91_probe_magic_le, b91_probe_len_le]);
+        }
+
+        // ---- STAGE 3: the retry JB90 could not reach. MAGIC IS NOT CONSULTED. -------------
+        // The decision to retry is made from rc, errno and the reported LENGTH only. Reading
+        // magic here is precisely the bug being fixed: a reply whose header we do not
+        // recognise is still a reply that named a size.
+        const unsigned int b91_MAX_BLOB = (1u << 20);   // 1 MiB. Above this we refuse, loudly.
+        unsigned int b91_want = 0u;
+        if (b91_instrument_ok == 1) {
+            if (b91_probe_rc == 0 && b91_probe_nonzero == 0) {
+                // Reachable with: a binary carrying no entitlements at all, for which the
+                // kernel is documented to answer rc=0 with an all-zero eight-byte header.
+                // This is a MEASURED NEGATIVE, not a failure to measure.
+                b91_blob_state = @"MEASURED_NO_ENTITLEMENT_BLOB";
+                b91_retry_trigger = @"NONE_KERNEL_SAYS_NO_BLOB";
+                b91_always(@"JB91-B: MEASURED: rc=0 and all 32 bytes zero -- the kernel affirmatively reports NO entitlement blob for this process");
+            } else if (b91_probe_len_be > 8u && b91_probe_len_be <= b91_MAX_BLOB) {
+                b91_want = b91_probe_len_be;
+                b91_retry_trigger = @"REPORTED_LENGTH_BE";
+            } else if (b91_probe_len_le > 8u && b91_probe_len_le <= b91_MAX_BLOB) {
+                // Reachable if this build writes the length in host order. Then JB90's BE
+                // read would have shown a huge number and its gate would have failed for a
+                // second, independent reason.
+                b91_want = b91_probe_len_le;
+                b91_retry_trigger = @"REPORTED_LENGTH_LE";
+            } else if (b91_probe_len_be > b91_MAX_BLOB && b91_probe_len_le > b91_MAX_BLOB) {
+                b91_blob_state = @"NOT_EVALUATED_REFUSED_TOO_LARGE";
+                b91_retry_trigger = @"REFUSED_LENGTH_ABOVE_1MIB";
+                b91_always([NSString stringWithFormat:@"JB91-B: REFUSED to allocate: reported length BE=%u LE=%u both exceed the 1 MiB bound -- blob NOT fetched, and this refusal is ours, not the kernel's",
+                            b91_probe_len_be, b91_probe_len_le]);
+            } else if (b91_probe_errno == ERANGE) {
+                // Reachable if ERANGE comes back with a length field we cannot believe (zero,
+                // or <= 8). We still know the buffer was too small, so we try a fixed 64 KiB
+                // and let the kernel tell us the real size on the next ERANGE.
+                b91_want = 65536u;
+                b91_retry_trigger = @"ERANGE_WITH_IMPLAUSIBLE_LENGTH_FIXED_64K";
+                b91_always([NSString stringWithFormat:@"JB91-B: ERANGE with an implausible length (BE=%u LE=%u); retrying with a fixed 64 KiB buffer",
+                            b91_probe_len_be, b91_probe_len_le]);
+            } else {
+                b91_blob_state = @"NOT_EVALUATED_NO_RETRY_TRIGGER";
+                b91_retry_trigger = @"NONE";
+                b91_always([NSString stringWithFormat:@"JB91-B: no retry trigger: rc=%d errno=%d nonzero=%d lenBE=%u lenLE=%u -- blob NOT fetched",
+                            b91_probe_rc, b91_probe_errno, b91_probe_nonzero, b91_probe_len_be, b91_probe_len_le]);
+            }
+        }
+
+        // ---- STAGE 3b: the sized fetch. THE SCANNED EXTENT IS THE KERNEL'S LENGTH. --------
+        // b91_want is the size we ASK for, not the size the kernel writes. On the
+        // ERANGE_WITH_IMPLAUSIBLE_LENGTH_FIXED_64K path, and on either quadrupling step, it
+        // can exceed the blob by orders of magnitude, and the buffer tail is OUR OWN memset
+        // zeroes. Scanning that tail and calling the total "bytes examined" would inflate the
+        // one number Z's admissibility rule turns on by up to three hundred-fold, and
+        // blob_bytes would be a counter named for something it does not count. So the extent
+        // is taken from the reply header when that is self-consistent, and when it is NOT the
+        // fallback to the requested size is SAID OUT LOUD rather than silently assumed.
+        unsigned char *b91_blob = NULL;
+        unsigned int b91_blob_len = 0u;
+        unsigned int b91_blob_buffer = 0u;
+        int b91_fetched = 0;
+        int b91_fetch_attempts = 0;
+        int b91_fetch_rc = -2;
+        int b91_fetch_errno = -1;
+        while (b91_instrument_ok == 1 && b91_fetched == 0 &&
+               b91_want > 8u && b91_want <= b91_MAX_BLOB && b91_fetch_attempts < 3) {
+            if (isr_stopped()) {
+                b91_aborted = 1;
+                b91_always(@"JB91-B: STOP during fetch -- work remaining, verdict downgraded");
+                break;
+            }
+            b91_fetch_attempts++;
+            unsigned char *b91_buf = (unsigned char *)malloc((size_t)b91_want);
+            if (b91_buf == NULL) {
+                b91_blob_state = @"NOT_EVALUATED_MALLOC_FAILED";
+                b91_always([NSString stringWithFormat:@"JB91-B: malloc(%u) FAILED -- blob NOT fetched", b91_want]);
+                break;
+            }
+            memset(b91_buf, 0, (size_t)b91_want);
+            errno = 0;
+            b91_fetch_rc = b91_f_csops(b91_pid, 7u, b91_buf, (size_t)b91_want);
+            b91_fetch_errno = errno;
+            b91_always([NSString stringWithFormat:@"JB91-B: FETCH attempt=%d size=%u rc=%d errno=%d trigger=%@",
+                        b91_fetch_attempts, b91_want, b91_fetch_rc, b91_fetch_errno, b91_retry_trigger]);
+            if (b91_fetch_rc == 0) {
+                b91_blob = b91_buf;
+                b91_blob_buffer = b91_want;
+                b91_fetched = 1;
+                unsigned int b91_hdrlen = b91_be32(b91_buf + 4);
+                if (b91_hdrlen > 8u && b91_hdrlen <= b91_want) {
+                    b91_blob_len = b91_hdrlen;
+                    b91_blob_len_source = @"REPLY_HEADER";
+                    b91_always([NSString stringWithFormat:@"JB91-B: scanned extent taken from the reply header: %u bytes (buffer requested %u; the %u byte tail is our own zero padding and is NOT scanned)",
+                                b91_hdrlen, b91_want, b91_want - b91_hdrlen]);
+                } else {
+                    b91_blob_len = b91_want;
+                    b91_blob_len_source = @"REQUESTED_SIZE_HEADER_IMPLAUSIBLE";
+                    b91_always([NSString stringWithFormat:@"JB91-B: reply header length %u is not within (8, %u]; falling back to the REQUESTED size %u as the scanned extent, which may include zero padding -- stated, not hidden",
+                                b91_hdrlen, b91_want, b91_want]);
+                }
+            } else {
+                unsigned int b91_newlen = b91_be32(b91_buf + 4);
+                free(b91_buf);
+                b91_buf = NULL;
+                if (b91_fetch_errno == ERANGE && b91_newlen > b91_want && b91_newlen <= b91_MAX_BLOB) {
+                    b91_always([NSString stringWithFormat:@"JB91-B: ERANGE again; kernel now reports len=%u, growing the buffer", b91_newlen]);
+                    b91_want = b91_newlen;
+                } else if (b91_fetch_errno == ERANGE &&
+                           (unsigned long long)b91_want * 4ull <= (unsigned long long)b91_MAX_BLOB) {
+                    b91_always([NSString stringWithFormat:@"JB91-B: ERANGE again with no usable length; quadrupling %u -> %u", b91_want, b91_want * 4u]);
+                    b91_want = b91_want * 4u;
+                } else {
+                    b91_always([NSString stringWithFormat:@"JB91-B: FETCH gave up: rc=%d errno=%d after %d attempt(s)",
+                                b91_fetch_rc, b91_fetch_errno, b91_fetch_attempts]);
+                    break;
+                }
+            }
+        }
+        if (b91_fetched == 1) {
+            b91_blob_state = @"MEASURED_BLOB_FETCHED";
+            b91_always([NSString stringWithFormat:@"JB91-B: *** BLOB FETCHED *** buffer=%u bytes, scanned extent=%u bytes (%@), in %d attempt(s) -- the read JB90's magic gate made unreachable",
+                        b91_blob_buffer, b91_blob_len, b91_blob_len_source, b91_fetch_attempts]);
+        } else if ([b91_blob_state isEqualToString:@"NOT_EVALUATED"]) {
+            // DO NOT CALL AN UNRUN STAGE A FAILED ONE. Stages 2 and 3 are gated on
+            // b91_instrument_ok, so when csops is unresolved or a control failed nothing was
+            // ever asked of the kernel. "BLOB_UNFETCHABLE" asserts an attempt was made and
+            // refused; publishing it here would let a later round read a missing instrument
+            // as "JB91 retried properly and the kernel still said no" -- the opposite of the
+            // truth, and the same substitution of a never-evaluated for a measured negative
+            // that this round exists to stop.
+            b91_blob_state = (b91_instrument_ok == 1) ? @"NOT_EVALUATED_BLOB_UNFETCHABLE"
+                                                      : @"NOT_EVALUATED_INSTRUMENT_NOT_CERTIFIED";
+        }
+
+        // ---- STAGE 4: the full blob's own first 32 bytes, and the magic question. --------
+        unsigned int b91_full_magic_be = 0u, b91_full_len_be = 0u;
+        unsigned int b91_full_magic_le = 0u, b91_full_len_le = 0u;
+        if (b91_fetched == 1 && b91_blob_len >= 8u) {
+            size_t b91_show = (b91_blob_len >= 32u) ? (size_t)32 : (size_t)b91_blob_len;
+            b91_full_magic_be = b91_be32(b91_blob);
+            b91_full_len_be   = b91_be32(b91_blob + 4);
+            b91_full_magic_le = b91_le32(b91_blob);
+            b91_full_len_le   = b91_le32(b91_blob + 4);
+            b91_always([NSString stringWithFormat:@"JB91-B: FULL RAW[00..%zu] %@", b91_show - 1, b91_hex(b91_blob, b91_show)]);
+            b91_always([NSString stringWithFormat:@"JB91-B: FULL RAW ascii |%@|", b91_show_ascii(b91_blob, b91_show)]);
+            b91_always([NSString stringWithFormat:@"JB91-B: FULL parsed BE magic=0x%08X len=%u | LE magic=0x%08X len=%u | scanned_extent=%u",
+                        b91_full_magic_be, b91_full_len_be, b91_full_magic_le, b91_full_len_le, b91_blob_len]);
+            // Naming the known magics is a DECODE, not a claim: whatever the value is, it was
+            // printed above first.
+            if (b91_full_magic_be == 0xfade7171u) {
+                b91_always(@"JB91-B: FULL magic decodes as CSMAGIC_EMBEDDED_ENTITLEMENTS (XML/plist form)");
+            } else if (b91_full_magic_be == 0xfade7172u) {
+                b91_always(@"JB91-B: FULL magic decodes as CSMAGIC_EMBEDDED_DER_ENTITLEMENTS (DER form)");
+            } else {
+                b91_always([NSString stringWithFormat:@"JB91-B: FULL magic 0x%08X matches NEITHER known entitlement magic -- reported as measured, NOT explained",
+                            b91_full_magic_be]);
+            }
+        }
+
+        // ---- STAGE 5: the TEAMID control. WHAT IT ACTUALLY TESTS, AND WHY NOT THE MAGIC. --
+        // The first draft of this vector read op 14's bytes 0..3 as a "magic" and treated a
+        // nonzero value there as evidence that the entitlements reply's magic=0 was a
+        // short-buffer artifact. THAT CONTROL CANNOT COME BACK THE OTHER WAY. XNU's published
+        // CS_OPS_IDENTITY / CS_OPS_TEAMID arm builds an eight-byte header that it memsets to
+        // zero, writes ONLY htonl(strlen(identity)+1+8) into bytes 4..7, copies those eight
+        // bytes out, and then copies the identity string to uaddr+8. Bytes 0..3 are never
+        // written, on the success path or on the ERANGE path. (That source reading is itself a
+        // claim about kernel internals, so it is NOT asserted as a finding here -- it is the
+        // REASON the test below was changed, and the test below is on measured bytes.) If
+        // bytes 0..3 are structurally zero then TEAMID_MAGIC_NONZERO is unreachable by
+        // construction, TEAMID_MAGIC_ZERO is a constant rather than a reading, and -- worse --
+        // the draft's own comment said that constant KILLS the short-buffer hypothesis. The
+        // vector would have manufactured evidence against the explanation that is probably
+        // correct. That is rule B (a verdict restating its input) and rule C (a measurement
+        // that cannot fail) in the one place the brief called decisive. The repo already
+        // carries the misreading: IOSurfaceResearch.m:65705 calls the reply "a CS_GenericBlob:
+        // magic+length then the team id" while reading the string from +8 -- and +8 only makes
+        // sense BECAUSE the first four bytes are a synthetic filler.
+        //
+        // WHAT IS GENUINELY MULTI-VALUED, AND WHAT IS NOW TESTED: that the field at +4 is a
+        // BIG-ENDIAN length equal to strlen(identity)+1+8 while +0 is zero. That is the
+        // proposition the control was always meant to establish -- "on a path where this
+        // kernel synthesises a header, it leaves +0 zero and puts a real BE length at +4" --
+        // and it CAN fail three different ways, all reachable: a nonzero magic (this build
+        // does not zero the filler at all, which would FALSIFY the whole short-buffer
+        // reading), a length field that does not match the synthetic layout (a different
+        // layout, or a host-order length), or a failed call. The entitlements ERANGE reply
+        // this project actually observed -- magic 0x00000000 with len=3461 at the same two
+        // offsets -- has exactly the shape this control either confirms or refutes.
+        unsigned char b91_tid[256];
+        memset(b91_tid, 0, sizeof(b91_tid));
+        int b91_tid_rc = -2, b91_tid_errno = -1;
+        unsigned int b91_tid_magic_be = 0u, b91_tid_len_be = 0u;
+        unsigned int b91_tid_magic_le = 0u, b91_tid_len_le = 0u;
+        unsigned int b91_tid_expect = 0u;
+        NSString *b91_tid_str = @"NOT_EVALUATED";
+        if (b91_instrument_ok == 1) {
+            errno = 0;
+            b91_tid_rc = b91_f_csops(b91_pid, 14u, b91_tid, sizeof(b91_tid));
+            b91_tid_errno = errno;
+            b91_tid[sizeof(b91_tid) - 1] = '\0';
+            b91_always([NSString stringWithFormat:@"JB91-B: TEAMID csops(op=14, bufsize=%zu) rc=%d errno=%d", sizeof(b91_tid), b91_tid_rc, b91_tid_errno]);
+            b91_always([NSString stringWithFormat:@"JB91-B: TEAMID RAW[00..31] %@", b91_hex(b91_tid, 32)]);
+            b91_always([NSString stringWithFormat:@"JB91-B: TEAMID RAW ascii |%@|", b91_show_ascii(b91_tid, 32)]);
+            b91_tid_magic_be = b91_be32(b91_tid);
+            b91_tid_len_be   = b91_be32(b91_tid + 4);
+            b91_tid_magic_le = b91_le32(b91_tid);
+            b91_tid_len_le   = b91_le32(b91_tid + 4);
+            size_t b91_tid_strlen = strlen((const char *)(b91_tid + 8));
+            b91_tid_expect = (unsigned int)(b91_tid_strlen + (size_t)1 + (size_t)8);
+            b91_always([NSString stringWithFormat:@"JB91-B: TEAMID parsed BE field@+0=0x%08X field@+4=%u | LE field@+0=0x%08X field@+4=%u | string@+8 strlen=%zu | expected BE length(strlen+1+8)=%u",
+                        b91_tid_magic_be, b91_tid_len_be, b91_tid_magic_le, b91_tid_len_le,
+                        b91_tid_strlen, b91_tid_expect]);
+            if (b91_tid_rc == 0) {
+                NSString *b91_tid_at8 = [NSString stringWithUTF8String:(const char *)(b91_tid + 8)];
+                b91_tid_str = (b91_tid_at8 != nil) ? b91_tid_at8 : @"<non-utf8>";
+                b91_always([NSString stringWithFormat:@"JB91-B: TEAMID string@+8='%@'", b91_tid_str]);
+                if (b91_tid_magic_be != 0u) {
+                    // Reachable if this build does NOT zero the synthetic filler. It would
+                    // falsify the reading that an all-zero +0 is what a synthesised header
+                    // looks like here, and with it the short-buffer explanation of JB90's
+                    // magic=0.
+                    b91_teamid_state = @"TEAMID_PLUS0_NONZERO_SYNTHETIC_ZERO_HEADER_FALSIFIED";
+                } else if (b91_tid_len_be == b91_tid_expect) {
+                    b91_teamid_state = @"TEAMID_SYNTHETIC_HEADER_CONFIRMED_ZERO_AT_PLUS0_BE_LENGTH_AT_PLUS4";
+                } else {
+                    b91_teamid_state = @"TEAMID_HEADER_DOES_NOT_MATCH_THE_SYNTHETIC_LAYOUT";
+                }
+            } else {
+                // A failed op 14 read nothing; it did not read "". Do not clobber the
+                // NOT_EVALUATED initialiser with an empty string.
+                b91_tid_str = @"NOT_EVALUATED";
+                b91_teamid_state = @"NOT_EVALUATED_TEAMID_CALL_FAILED";
+            }
+            b91_always([NSString stringWithFormat:@"JB91-B: TEAMID CONTROL -> %@", b91_teamid_state]);
+        }
+
+        // The magic ladder. THE TEAMID CONTROL IS LOAD-BEARING HERE, not decoration.
+        // The draft computed b91_teamid_state, logged it, stored it in results and then
+        // consulted it in NO adjudication at all -- while the one state in which the magic
+        // question is still open (no full read) was forced straight to NOT_EVALUATED. The
+        // control was built for exactly that state and was discarded in exactly that state.
+        // Reachability, branch by branch:
+        //   fetched, probe magic nonzero ....... no artifact question ever arose
+        //   fetched, full magic nonzero ........ short-buffer hypothesis SUPPORTED
+        //   fetched, full magic zero ........... short-buffer hypothesis KILLED outright
+        //   no fetch, probe magic nonzero ...... no artifact question ever arose
+        //   no fetch, TEAMID synthetic layout .. SUPPORTED by the control alone (reached on
+        //                                        this device by P3 with a working op 14)
+        //   no fetch, TEAMID layout differs or
+        //     +0 nonzero ....................... CONTRADICTED by the control alone
+        //   no fetch, TEAMID call failed ....... genuinely NOT_EVALUATED
+        if (b91_fetched == 1 && b91_probe_magic_be != 0u) {
+            b91_magic_state = @"PROBE_NONZERO_NO_ARTIFACT_QUESTION";
+        } else if (b91_fetched == 1 && b91_full_magic_be != 0u) {
+            b91_magic_state = @"PROBE_ZERO_FULL_NONZERO_SHORT_BUFFER_ARTIFACT_SUPPORTED";
+        } else if (b91_fetched == 1) {
+            b91_magic_state = @"PROBE_ZERO_FULL_ZERO_ARTIFACT_CONTRADICTED";
+        } else if (b91_instrument_ok == 1 && b91_probe_magic_be != 0u) {
+            b91_magic_state = @"PROBE_NONZERO_NO_ARTIFACT_QUESTION";
+        } else if ([b91_teamid_state isEqualToString:@"TEAMID_SYNTHETIC_HEADER_CONFIRMED_ZERO_AT_PLUS0_BE_LENGTH_AT_PLUS4"]) {
+            b91_magic_state = @"PROBE_ZERO_TEAMID_SYNTHETIC_LAYOUT_ARTIFACT_SUPPORTED_BY_CONTROL_ONLY";
+        } else if ([b91_teamid_state isEqualToString:@"TEAMID_HEADER_DOES_NOT_MATCH_THE_SYNTHETIC_LAYOUT"] ||
+                   [b91_teamid_state isEqualToString:@"TEAMID_PLUS0_NONZERO_SYNTHETIC_ZERO_HEADER_FALSIFIED"]) {
+            b91_magic_state = @"PROBE_ZERO_TEAMID_LAYOUT_DIFFERS_ARTIFACT_CONTRADICTED_BY_CONTROL_ONLY";
+        } else {
+            b91_magic_state = @"NOT_EVALUATED";
+        }
+        b91_always([NSString stringWithFormat:@"JB91-B: MAGIC probe@+0=0x%08X full@+0=0x%08X teamid@+0=0x%08X fetched=%d -> %@ (teamid control: %@; when fetched=0 the TEAMID header IS the adjudicator, not decoration)",
+                    b91_probe_magic_be, b91_full_magic_be, b91_tid_magic_be, b91_fetched,
+                    b91_magic_state, b91_teamid_state]);
+
+        // ---- STAGE 6: certify the census BEFORE believing anything it says. ---------------
+        // Positive control: a known key planted in a local buffer of non-printable noise MUST
+        // come back, exactly once. Negative control: a buffer with no printable byte MUST
+        // yield zero runs. The raw-containment block is certified in the same breath, both
+        // directions. If any of the five fails, census readings are NOT_EVALUATED -- they do
+        // not become "no keys found", which is the error JB90's Vector A conformance check
+        // made when it printed answers from an instrument whose control had failed.
+        unsigned char b91_ctlbuf[192];
+        memset(b91_ctlbuf, 0x01, sizeof(b91_ctlbuf));
+        const char *b91_ctl_key = "com.apple.b91.positive.control.key";
+        memcpy(b91_ctlbuf + 40, b91_ctl_key, strlen(b91_ctl_key));
+        int b91_cp_runs = -1, b91_cp_uniq = -1, b91_cp_ab = 0;
+        NSArray *b91_cp_list = b91_census(b91_ctlbuf, sizeof(b91_ctlbuf), 0, &b91_cp_runs, &b91_cp_uniq, &b91_cp_ab);
+        int b91_census_pos = (b91_cp_list != nil && b91_cp_runs == 1 && b91_cp_uniq == 1 &&
+                              [b91_cp_list containsObject:@"com.apple.b91.positive.control.key"]) ? 1 : 0;
+        unsigned char b91_ctlneg[128];
+        memset(b91_ctlneg, 0x01, sizeof(b91_ctlneg));
+        int b91_cn_runs = -1, b91_cn_uniq = -1, b91_cn_ab = 0;
+        NSArray *b91_cn_list = b91_census(b91_ctlneg, sizeof(b91_ctlneg), 0, &b91_cn_runs, &b91_cn_uniq, &b91_cn_ab);
+        int b91_census_neg = (b91_cn_list != nil && b91_cn_runs == 0 && b91_cn_uniq == 0) ? 1 : 0;
+        int b91_raw_pos = b91_raw_contains(b91_ctlbuf, sizeof(b91_ctlbuf), b91_ctl_key) ? 1 : 0;
+        int b91_raw_neg = b91_raw_contains(b91_ctlbuf, sizeof(b91_ctlbuf), "com.apple.b91.absent.control.key") ? 0 : 1;
+        // THE CONTROL THAT MATTERS MOST: can the key hunt fire AT ALL on XML-shaped bytes?
+        // This buffer is deliberately in the shape that defeated the first draft -- one
+        // unbroken printable region with the key wrapped in markup. Mode 0 must see one run
+        // (the whole thing) and mode 1 must recover the bare key as a token. If this control
+        // fails, the novelty hunt cannot fire on an XML blob and every "no key outside the
+        // list" reading from it is NOT_EVALUATED rather than negative.
+        const char *b91_ctl_xml = "<dict><key>com.apple.b91.control.novel</key><true/></dict>";
+        unsigned char b91_ctlxml[128];
+        memset(b91_ctlxml, 0x01, sizeof(b91_ctlxml));
+        memcpy(b91_ctlxml + 16, b91_ctl_xml, strlen(b91_ctl_xml));
+        int b91_cx_runs = -1, b91_cx_uniq = -1, b91_cx_ab = 0;
+        NSArray *b91_cx_runs_list = b91_census(b91_ctlxml, sizeof(b91_ctlxml), 0, &b91_cx_runs, &b91_cx_uniq, &b91_cx_ab);
+        int b91_cxt_runs = -1, b91_cxt_uniq = -1, b91_cxt_ab = 0;
+        NSArray *b91_cx_tok_list = b91_census(b91_ctlxml, sizeof(b91_ctlxml), 1, &b91_cxt_runs, &b91_cxt_uniq, &b91_cxt_ab);
+        int b91_ctl_run_sees_key = (b91_cx_runs_list != nil && [b91_cx_runs_list containsObject:@"com.apple.b91.control.novel"]) ? 1 : 0;
+        int b91_ctl_tok_sees_key = (b91_cx_tok_list != nil && [b91_cx_tok_list containsObject:@"com.apple.b91.control.novel"]) ? 1 : 0;
+        int b91_hunt_ok = (b91_ctl_tok_sees_key == 1) ? 1 : 0;
+        // THE DER CONTROL. A DER entitlement blob stores each key as a UTF8String preceded by
+        // tag 0x0C and a ONE-BYTE LENGTH. For a key of 45, 46 or 48..57 characters that length
+        // byte is '-', '.' or '0'..'9' -- all INSIDE the mode-1 charset -- so the token comes
+        // out glued, e.g. "1com.apple.developer.kernel.increased-memory-limit" (that key is 49
+        // characters, and this device holds it). A hasPrefix: test is FALSE for such a token.
+        // This control plants exactly that shape and requires that the hunt still recovers the
+        // key; if it fails, the novelty hunt is unreachable for DER keys and its silence means
+        // nothing. Checked, not assumed: the strip count is published below as
+        // comapple_lenbyte_strips, so the encoding this ran against is readable from the log.
+        unsigned char b91_ctlder[128];
+        memset(b91_ctlder, 0x01, sizeof(b91_ctlder));
+        const char *b91_ctl_der = "1com.apple.b91.control.derlen";
+        memcpy(b91_ctlder + 24, b91_ctl_der, strlen(b91_ctl_der));
+        int b91_cd_runs = -1, b91_cd_uniq = -1, b91_cd_ab = 0;
+        NSArray *b91_cd_list = b91_census(b91_ctlder, sizeof(b91_ctlder), 1, &b91_cd_runs, &b91_cd_uniq, &b91_cd_ab);
+        int b91_der_tok_present = (b91_cd_list != nil && [b91_cd_list containsObject:@"1com.apple.b91.control.derlen"]) ? 1 : 0;
+        int b91_der_anchor_ok = 0;
+        if (b91_der_tok_present == 1) {
+            NSRange b91_dr = [@"1com.apple.b91.control.derlen" rangeOfString:@"com.apple."];
+            b91_der_anchor_ok = (b91_dr.location != NSNotFound && b91_dr.location == 1) ? 1 : 0;
+        }
+        int b91_census_ok = (b91_census_pos == 1 && b91_census_neg == 1 &&
+                             b91_raw_pos == 1 && b91_raw_neg == 1 && b91_hunt_ok == 1 &&
+                             b91_der_anchor_ok == 1) ? 1 : 0;
+        b91_always([NSString stringWithFormat:@"JB91-B: CENSUS CONTROLS planted_key_found=%d(runs=%d uniq=%d) noise_buffer_silent=%d(runs=%d) raw_finds_planted=%d raw_rejects_absent=%d -> %@",
+                    b91_census_pos, b91_cp_runs, b91_cp_uniq, b91_census_neg, b91_cn_runs,
+                    b91_raw_pos, b91_raw_neg, (b91_census_ok == 1) ? @"CERTIFIED" : @"FAILED (census readings are NOT_EVALUATED)"]);
+        b91_always([NSString stringWithFormat:@"JB91-B: HUNT CONTROL xml-shaped buffer: mode0 runs=%d finds_bare_key=%d | mode1 tokens=%d finds_bare_key=%d -> %@ (mode0 alone CANNOT find a key inside markup; that is why mode 1 exists)",
+                    b91_cx_runs, b91_ctl_run_sees_key, b91_cxt_runs, b91_ctl_tok_sees_key,
+                    (b91_hunt_ok == 1) ? @"KEY HUNT CAN FIRE" : @"KEY HUNT CANNOT FIRE (its silence would mean nothing)"]);
+        b91_always([NSString stringWithFormat:@"JB91-B: DER CONTROL length-byte-glued token seen=%d anchored_at_offset_1=%d -> %@ (a prefix test would have failed this; the hunt anchors on the SUBSTRING)",
+                    b91_der_tok_present, b91_der_anchor_ok,
+                    (b91_der_anchor_ok == 1) ? @"DER KEY HUNT CAN FIRE" : @"DER KEY HUNT CANNOT FIRE"]);
+
+        // ---- STAGE 7: the census over the whole blob. ------------------------------------
+        // THE 16-KEY LIST, QUOTED VERBATIM from IOSurfaceResearch.m:65764-65779 (JB90's
+        // a90_keys). It is reproduced here so the comparison "did the blob contain a key the
+        // list does not cover" is explicit and checkable by a reader who never opens JB90.
+        NSArray *b91_jb90_keys = @[@"application-identifier",
+                                   @"com.apple.developer.team-identifier",
+                                   @"get-task-allow",
+                                   @"com.apple.security.application-groups",
+                                   @"keychain-access-groups",
+                                   @"com.apple.developer.kernel.increased-memory-limit",
+                                   @"platform-application",
+                                   @"com.apple.private.security.no-sandbox",
+                                   @"com.apple.private.security.container-required",
+                                   @"task_for_pid-allow",
+                                   @"com.apple.system-task-ports",
+                                   @"dynamic-codesigning",
+                                   @"com.apple.security.exception.iokit-user-client-class",
+                                   @"com.apple.private.iokit.IOSurfaceRoot",
+                                   @"com.apple.private.iokit.user-access",
+                                   @"com.apple.private.memorystatus"];
+        // THE SIX JB90 FOUND PRESENT, named so that P1 asserts an IDENTITY and not a count.
+        // The draft tested b91_sectask_present == 6, which ANY six of the sixteen satisfy: a
+        // build that lost get-task-allow and gained
+        // com.apple.security.exception.iokit-user-client-class still counts 6 and would have
+        // printed "EXACTLY the six known entitlements" while the privilege picture had changed
+        // in the single most consequential way this project cares about. That is the JB90-X4
+        // shape -- a check whose name promises discrimination and whose body counts a quantity
+        // invariant across the cases it claims to separate (rule E).
+        NSArray *b91_jb90_present_six = @[@"application-identifier",
+                                          @"com.apple.developer.team-identifier",
+                                          @"get-task-allow",
+                                          @"com.apple.security.application-groups",
+                                          @"keychain-access-groups",
+                                          @"com.apple.developer.kernel.increased-memory-limit"];
+        // KNOWN VALUES THAT LOOK LIKE KEYS. JB90's own device log shows
+        // keychain-access-groups = SE4UL3VJW5.*, com.apple.token -- so "com.apple.token" is a
+        // VALUE in this blob, not a key. Reporting it as an undiscovered entitlement would be
+        // a manufactured finding, which is the specific failure mode rule E is about. It is
+        // counted separately and named, never silently dropped.
+        NSSet *b91_known_values = [NSSet setWithObjects:@"com.apple.token", nil];
+
+        int b91_runs_total = -1, b91_uniq_total = -1, b91_census_abort = 0;
+        int b91_tok_total = -1, b91_tok_uniq = -1, b91_tok_abort = 0;
+        int b91_printable_bytes = -1;
+        NSArray *b91_runs_list = nil;
+        NSArray *b91_tok_list = nil;
+        if (b91_fetched == 1 && b91_census_ok == 1) {
+            b91_runs_list = b91_census(b91_blob, (size_t)b91_blob_len, 0, &b91_runs_total, &b91_uniq_total, &b91_census_abort);
+            b91_tok_list  = b91_census(b91_blob, (size_t)b91_blob_len, 1, &b91_tok_total, &b91_tok_uniq, &b91_tok_abort);
+            if (b91_census_abort == 1 || b91_tok_abort == 1) { b91_aborted = 1; }
+            b91_printable_bytes = 0;
+            for (unsigned int b91_bi = 0; b91_bi < b91_blob_len; b91_bi++) {
+                if (b91_blob[b91_bi] >= 0x20 && b91_blob[b91_bi] <= 0x7E) { b91_printable_bytes++; }
+            }
+            b91_always([NSString stringWithFormat:@"JB91-B: CENSUS mode0 runs>=4printable total=%d distinct=%d recorded=%lu (cap=%d) printable_bytes=%d/%u aborted=%d",
+                        b91_runs_total, b91_uniq_total, (unsigned long)[b91_runs_list count],
+                        b91_CENSUS_RECORD_CAP, b91_printable_bytes, b91_blob_len, b91_census_abort]);
+            b91_always([NSString stringWithFormat:@"JB91-B: CENSUS mode1 key-charset tokens total=%d distinct=%d recorded=%lu aborted=%d -- the key hunt and the cross-check read THESE",
+                        b91_tok_total, b91_tok_uniq, (unsigned long)[b91_tok_list count], b91_tok_abort]);
+            b91_always([NSString stringWithFormat:@"JB91-B: STOP GUARDS census and band walk test isr_stopped() every 256 bytes; over %u bytes that is %u opportunities, so census_abort=%d tok_abort=%d are MEASURED values, not vacuous ones",
+                        b91_blob_len, (b91_blob_len / 256u) + 1u, b91_census_abort, b91_tok_abort]);
+            // THE CAP IS AN UNASKED QUESTION, NOT A NEGATIVE. The census counts distinct
+            // strings UNCAPPED but RECORDS only b91_CENSUS_RECORD_CAP of them, and the
+            // novelty hunt walks the RECORDED list. If more were seen than were recorded,
+            // keys exist that the hunt never looked at, and "every com.apple token is
+            // accounted for" would be a claim about the kept subset only. This is the same
+            // rule the SecTask query cap already obeys two stages later, applied where the
+            // draft did not apply it. Reachable: a DER blob yields a token every time four
+            // consecutive bytes land in [A-Za-z0-9._-], so distinct counts scale with size.
+            if ((b91_tok_list != nil && b91_tok_uniq > (int)[b91_tok_list count]) ||
+                (b91_runs_list != nil && b91_uniq_total > (int)[b91_runs_list count])) {
+                b91_census_truncated = 1;
+                b91_always([NSString stringWithFormat:@"JB91-B: CENSUS RECORDING CAP HIT -- distinct runs=%d (recorded %lu) distinct tokens=%d (recorded %lu), cap=%d. The novelty hunt reads the RECORDED list, so the tail was NEVER classified: 'no key outside the list' is NOT_EVALUATED for this run, not a negative.",
+                            b91_uniq_total, (unsigned long)[b91_runs_list count],
+                            b91_tok_uniq, (unsigned long)[b91_tok_list count], b91_CENSUS_RECORD_CAP]);
+            }
+        }
+
+        NSMutableArray *b91_novel_candidates = [NSMutableArray array];
+        // NAME SAYS WHAT IT COUNTS (rule E). These count mode-1 KEY-CHARSET TOKENS, not
+        // mode-0 printable runs. The two walks split the same bytes differently and their
+        // counts are not comparable; a reader lining comapple_* up against census_runs_total
+        // would be comparing two different quantities with one label.
+        int b91_comapple_tokens = 0;
+        int b91_known_value_hits = 0;
+        int b91_concat_suspected = 0;
+        if (b91_tok_list != nil) {
+            NSUInteger b91_i = 0;
+            for (b91_i = 0; b91_i < [b91_tok_list count]; b91_i++) {
+                if (isr_stopped()) { b91_aborted = 1; break; }
+                NSString *b91_s = b91_tok_list[b91_i];
+                b91_emit([NSString stringWithFormat:@"JB91-B: token[%lu] %@", (unsigned long)b91_i, b91_s]);
+                // ANCHOR ON THE SUBSTRING, NOT ON THE PREFIX. See the DER control above: in
+                // the DER form a key of 45, 46 or 48..57 characters carries a length byte
+                // that is itself inside the mode-1 charset, so the token arrives with that
+                // byte glued to its front and hasPrefix: is FALSE. With a prefix test the
+                // whole novelty hunt -- this vector's headline P2 outcome -- would have been
+                // unreachable for every such DER key, while the containsString:-based 16-key
+                // cross-check below still scored a clean 16/16 and hid the fact.
+                NSRange b91_car = [b91_s rangeOfString:@"com.apple."];
+                if (b91_car.location == NSNotFound) { continue; }
+                NSString *b91_cand_s = (b91_car.location == 0) ? b91_s : [b91_s substringFromIndex:b91_car.location];
+                b91_comapple_tokens++;
+                if (b91_car.location != 0) {
+                    b91_lenbyte_strips++;
+                    b91_emit([NSString stringWithFormat:@"JB91-B: token carried %lu leading charset byte(s) before 'com.apple.' (DER length-byte shape); hunting on '%@' not '%@'",
+                                (unsigned long)b91_car.location, b91_cand_s, b91_s]);
+                }
+                if ([b91_known_values containsObject:b91_cand_s]) {
+                    b91_known_value_hits++;
+                    b91_emit([NSString stringWithFormat:@"JB91-B: census com.apple TOKEN is a KNOWN VALUE, not a key: %@", b91_cand_s]);
+                } else if ([b91_jb90_keys containsObject:b91_cand_s]) {
+                    b91_emit([NSString stringWithFormat:@"JB91-B: census com.apple TOKEN is IN the 16-key list: %@", b91_cand_s]);
+                } else {
+                    // A token that CONTAINS a known key is PROBABLY that key glued to its
+                    // neighbour by a printable length byte -- but that is a hypothesis about
+                    // the encoding, not an adjudication, and containsString: is a SUPERSET
+                    // test. The draft discarded such tokens outright, which would delete a
+                    // real com.apple.security.application-groups.shared or
+                    // com.apple.private.iokit.user-access-fast before SecTask ever saw it,
+                    // and would delete it on ONE mechanism -- the census grading its own
+                    // work, the exact failure this vector exists to avoid. (The draft's
+                    // `hasPrefix: || containsString:` was also dead code: hasPrefix is
+                    // strictly subsumed by the containsString that followed it -- rule E, a
+                    // check that cannot fail.) So the superset finding becomes a LABEL and
+                    // the candidate still goes to SecTask, which returns NULL for a real
+                    // artifact and a value for a real key.
+                    int b91_isconcat = 0;
+                    for (NSUInteger b91_ki = 0; b91_ki < [b91_jb90_keys count]; b91_ki++) {
+                        NSString *b91_kk = b91_jb90_keys[b91_ki];
+                        if (![b91_cand_s isEqualToString:b91_kk] && [b91_cand_s containsString:b91_kk]) { b91_isconcat = 1; break; }
+                    }
+                    if (b91_isconcat == 1) { b91_concat_suspected++; }
+                    if (![b91_novel_candidates containsObject:b91_cand_s]) {
+                        [b91_novel_candidates addObject:b91_cand_s];
+                    }
+                    // Candidate, not finding: SecTask adjudicates it below.
+                    b91_always([NSString stringWithFormat:@"JB91-B: *** CANDIDATE com.apple string OUTSIDE the 16-key list: %@ (raw token '%@'; superset_of_a_known_key=%d; candidate only until SecTask confirms)",
+                                b91_cand_s, b91_s, b91_isconcat]);
+                }
+            }
+            if (b91_i >= [b91_tok_list count]) { b91_token_pass_complete = 1; }
+        }
+
+        // ---- STAGE 8: the certified scanner over the blob, AND ITS ANSWER READ BACK. -------
+        // Z's scope note: a sibling's silence is admissible as a negative ONLY IF that sibling
+        // publishes a NON-ZERO bytes-examined count. Every vector in this project so far has
+        // published zero. These are the first real bytes.
+        //
+        // THE DRAFT CALLED z91_scan AND THREW ITS ANSWER AWAY, then printed a PRIVATE re-walk
+        // under the heading SCAN -- an uncertified copy of the walk standing in for the
+        // certified instrument, which is JB90's "20 kernel buffers obtained and discarded"
+        // repeated. Z publishes three readings and all three are now read: the return value
+        // (band-hit count, or -1 as a REFUSAL -- NULL/short buffer, or a walk abandoned on
+        // stop), the per-call stats z91_last (windows and the five class buckets, reset on
+        // every entry), and the ledger z91_bytes_examined (incremented by the FULL length on
+        // a completed walk, left UNTOUCHED on every refusal). Our own inline stride-4 walk is
+        // kept as a SECOND, INDEPENDENT derivation and the two are compared in the log, so
+        // they can disagree instead of agreeing by construction (rule E).
+        //
+        // -1 FROM z91_scan IS NOT "ZERO HITS". A caller that prints "0 kernel pointers" after
+        // a refusal is printing a silence it has not earned. b91_scan_rc starts at -2, which
+        // the instrument itself cannot return, so "never called" is distinct from "refused".
+        int b91_ztrust = (z91_scanner_trustworthy == 1) ? 1 : 0;
+        long b91_ledger_before = z91_bytes_examined;
+        long b91_ledger_after = b91_ledger_before;
+        long b91_ledger_delta = 0;
+        int  b91_scan_rc = -2;
+        long b91_z_windows = -1;
+        unsigned int b91_z_text = 0u, b91_z_data = 0u;
+        if (b91_fetched == 1) {
+            b91_scan_rc = z91_scan(b91_blob, (size_t)b91_blob_len, @"JB91-B entitlement blob");
+            // Read z91_last IMMEDIATELY, as Z's contract requires: the next z91_scan call by
+            // any sibling overwrites it, by design, so a stale read is impossible to mistake
+            // for a fresh one.
+            b91_z_windows = z91_last.z91_windows;
+            b91_z_text    = z91_last.z91_cls[1];
+            b91_z_data    = z91_last.z91_cls[2];
+            b91_ledger_after = z91_bytes_examined;
+            b91_ledger_delta = b91_ledger_after - b91_ledger_before;
+            b91_always([NSString stringWithFormat:@"JB91-B: PUBLISHED SCANNER reading: rc=%d (-1 REFUSAL, -2 never called, >=0 band hits) windows=%ld text=%u data=%u ledger %ld -> %ld (delta %ld)",
+                        b91_scan_rc, b91_z_windows, b91_z_text, b91_z_data,
+                        b91_ledger_before, b91_ledger_after, b91_ledger_delta]);
+        }
+
+        // Our own stride-4 walk, using Z's certified predicate. Reported separately from
+        // z91_scan's own accounting so that the two can disagree in the log. The stop guard
+        // tests every 256 bytes, not every 16384, so on a ~3.4 KB blob it can actually fire.
+        long b91_windows = -1;
+        int b91_band_text = -1, b91_band_data = -1, b91_band_other = -1;
+        long b91_first_band_off = -1;
+        unsigned long long b91_first_band_val = 0ull;
+        if (b91_fetched == 1 && b91_blob_len >= 8u) {
+            b91_windows = 0; b91_band_text = 0; b91_band_data = 0; b91_band_other = 0;
+            int b91_walk_stopped = 0;
+            for (size_t b91_wo = 0; b91_wo + 8 <= (size_t)b91_blob_len; b91_wo += 4) {
+                if ((b91_wo & (size_t)0xFF) == 0 && isr_stopped()) {
+                    b91_aborted = 1;
+                    b91_walk_stopped = 1;
+                    break;
+                }
+                uint64_t b91_w = 0ull;
+                memcpy(&b91_w, b91_blob + b91_wo, sizeof(b91_w));
+                int b91_c = z91_classify(b91_w);
+                b91_windows++;
+                if (b91_c == 1) { b91_band_text++; }
+                else if (b91_c == 2) { b91_band_data++; }
+                else if (b91_c != 0) { b91_band_other++; }
+                if ((b91_c == 1 || b91_c == 2) && b91_first_band_off < 0) {
+                    b91_first_band_off = (long)b91_wo;
+                    b91_first_band_val = (unsigned long long)b91_w;
+                }
+            }
+            if (b91_walk_stopped == 0) { b91_band_walk_complete = 1; }
+        }
+
+        // TWO LEDGER DERIVATIONS, NEITHER AN IDENTITY. The first is Z's own ledger, which can
+        // genuinely fail to advance: z91_scan leaves it UNTOUCHED on a refusal, so a sibling
+        // cannot buy admissibility with a failed allocation or a stopped walk. The second is
+        // arithmetic over the declared extent, which disagrees with the walked window count
+        // exactly when a stop cut the walk short. An implausible ledger reads NOT_EVALUATED
+        // rather than becoming a number in the log.
+        long b91_windows_from_size = (b91_fetched == 1 && b91_blob_len >= 8u)
+                                   ? (long)(((size_t)b91_blob_len - 8) / 4 + 1) : -1L;
+        if (b91_fetched != 1) {
+            b91_ledger_state = @"NOT_EVALUATED_NO_BLOB";
+        } else if (b91_ledger_before < 0 || b91_ledger_after < 0 || b91_ledger_delta < 0 ||
+                   b91_ledger_delta > (long)(1 << 24)) {
+            b91_ledger_state = @"NOT_EVALUATED_LEDGER_IMPLAUSIBLE";
+        } else if (b91_ledger_delta == 0) {
+            b91_ledger_state = @"LEDGER_DID_NOT_ADVANCE";
+        } else if (b91_ledger_delta == (long)b91_blob_len) {
+            b91_ledger_state = @"LEDGER_AGREES_WITH_BYTES_HANDED_OVER";
+        } else {
+            b91_ledger_state = @"LEDGER_ADVANCED_BY_A_DIFFERENT_AMOUNT";
+        }
+        if (b91_fetched == 1) {
+            b91_always([NSString stringWithFormat:@"JB91-B: LEDGER z_delta=%ld bytes_handed=%u | windows_walked=%ld windows_from_size=%ld z_windows=%ld -> %@ (three derivations; they disagree exactly when a walk was cut short or refused)",
+                        b91_ledger_delta, b91_blob_len, b91_windows, b91_windows_from_size,
+                        b91_z_windows, b91_ledger_state]);
+            // The published-vs-inline cross-check. Reachable both ways: either walk can be
+            // abandoned on a stop, and Z refuses a buffer shorter than one window.
+            if (b91_scan_rc < 0) {
+                b91_scan_xcheck = @"NOT_EVALUATED_PUBLISHED_SCANNER_REFUSED";
+            } else if (b91_band_text < 0 || b91_windows < 0) {
+                b91_scan_xcheck = @"NOT_EVALUATED_NO_INLINE_WALK";
+            } else if (b91_scan_rc == (b91_band_text + b91_band_data) && b91_z_windows == b91_windows) {
+                b91_scan_xcheck = @"AGREE";
+            } else {
+                b91_scan_xcheck = @"DISAGREE_PUBLISHED_VS_INLINE";
+            }
+            b91_always([NSString stringWithFormat:@"JB91-B: SCANNER XCHECK published hits=%d windows=%ld | inline hits=%d windows=%ld -> %@",
+                        b91_scan_rc, b91_z_windows, b91_band_text + b91_band_data, b91_windows, b91_scan_xcheck]);
+        }
+
+        if (b91_fetched == 1 && b91_ztrust == 1) {
+            b91_always([NSString stringWithFormat:@"JB91-B: SCAN bytes_handed=%u windows=%ld text_band=%d data_band=%d other_class=%d ledger=%@ xcheck=%@",
+                        b91_blob_len, b91_windows, b91_band_text, b91_band_data, b91_band_other,
+                        b91_ledger_state, b91_scan_xcheck]);
+            if (b91_band_text > 0 || b91_band_data > 0 || b91_scan_rc > 0) {
+                // Pre-committed reading, written before the run: a band hit inside an
+                // ASCII-heavy signature blob is almost certainly a false positive manufactured
+                // by the stride straddling two text fields -- Z measured exactly that effect
+                // in its own calibration (4 straddle artifacts, no planted pointer). It is
+                // reported as startling and NOT as a leak, and Z's corroboration rule applies:
+                // one value is never a slide; two INDEPENDENT sources implying the SAME
+                // 0x4000-aligned delta against the SAME candidate base are required.
+                b91_always([NSString stringWithFormat:@"JB91-B: *** BAND HIT in the entitlement blob: inline first at offset %ld value 0x%016llX, published hit count %d. TREAT AS A PROBABLE FALSE POSITIVE in ASCII-ish data. Z's corroboration rule stands: one value is NOT a slide.",
+                            b91_first_band_off, b91_first_band_val, b91_scan_rc]);
+            } else if ([b91_ledger_state isEqualToString:@"LEDGER_AGREES_WITH_BYTES_HANDED_OVER"] &&
+                       b91_band_walk_complete == 1 && b91_scan_rc == 0 &&
+                       [b91_scan_xcheck isEqualToString:@"AGREE"] &&
+                       b91_windows == b91_windows_from_size) {
+                b91_always([NSString stringWithFormat:@"JB91-B: SCAN no band hits in %ld windows over %u bytes -- and this silence IS admissible, because the ledger advanced by exactly the bytes handed over, the walk completed, and the published and inline derivations agree",
+                            b91_windows, b91_blob_len]);
+            } else {
+                // The draft printed the admissibility sentence unconditionally, so a stop at
+                // window 3 of 863 would have published "no band hits ... this silence IS
+                // admissible" -- the one sentence in the vector that Z's corroboration rule
+                // turns on -- over three windows.
+                b91_always([NSString stringWithFormat:@"JB91-B: SCAN no band hits in %ld windows over %u bytes, but the walk did NOT complete cleanly (scan_rc=%d walk_complete=%d ledger=%@ xcheck=%@ windows_from_size=%ld) -- this silence is NOT_EVALUATED, NOT a negative",
+                            b91_windows, b91_blob_len, b91_scan_rc, b91_band_walk_complete,
+                            b91_ledger_state, b91_scan_xcheck, b91_windows_from_size]);
+            }
+        } else if (b91_fetched == 1) {
+            b91_always([NSString stringWithFormat:@"JB91-B: SCAN bytes_handed=%u windows=%ld band counts NOT_EVALUATED (z91_scanner_trustworthy=%d, the classifier is not certified this run)",
+                        b91_blob_len, b91_windows, b91_ztrust]);
+        } else {
+            b91_always(@"JB91-B: SCAN NOT_EVALUATED -- no blob was fetched, so this vector examined 0 bytes and publishes no negative");
+        }
+
+        // ---- STAGE 9: SecTask cross-check over the same 16 keys. --------------------------
+        // Three independent readings per key: the recorded census, a raw byte search over the
+        // same buffer, and SecTask. They can disagree, and each disagreement means something
+        // different:
+        //   census says yes, SecTask says no  -> the string is in the blob as a VALUE or a
+        //                                        fragment (or SecTask reads another source)
+        //   SecTask says yes, census says no  -> THE CENSUS IS NOT READING THE BLOB. This is
+        //                                        the task's stated failure rule and it voids
+        //                                        every COMPLETENESS claim below.
+        //   raw says yes, census says no      -> the recorded lists lost it. NAMED FOR WHAT IT
+        //                                        COUNTS (rule E): "recorded_loss", not
+        //                                        "cap_artifact", because at least three causes
+        //                                        produce it -- the 512-entry recording cap, a
+        //                                        run cut at the 511-byte truncation, and a
+        //                                        charset boundary inside the key -- and this
+        //                                        cell cannot tell them apart. The cap case is
+        //                                        isolated separately in token_cap_overflow.
+        const int b91_NOVEL_QUERY_CAP = 64;
+        typedef void *b91_sectask_t;
+        typedef b91_sectask_t (*b91_sectask_self_fn)(CFAllocatorRef);
+        typedef CFTypeRef (*b91_sectask_ent_fn)(b91_sectask_t, CFStringRef, CFErrorRef *);
+        void *b91_sec = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY | RTLD_LOCAL);
+        void *b91_sech = (b91_sec != NULL) ? b91_sec : RTLD_DEFAULT;
+        b91_sectask_self_fn b91_f_sectask = (b91_sectask_self_fn)dlsym(b91_sech, "SecTaskCreateFromSelf");
+        b91_sectask_ent_fn  b91_f_secent  = (b91_sectask_ent_fn)dlsym(b91_sech, "SecTaskCopyValueForEntitlement");
+        int b91_sectask_ok = 0;
+        int b91_sectask_present = 0, b91_sectask_absent = 0;
+        int b91_xc_agree_present = 0, b91_xc_agree_absent = 0;
+        int b91_xc_census_only = 0, b91_xc_sectask_only = 0;
+        int b91_xc_recorded_loss = 0, b91_xc_hard_miss = 0;
+        int b91_novel_confirmed = 0, b91_novel_rejected = 0, b91_novel_queried = 0;
+        NSMutableArray *b91_confirmed_keys = [NSMutableArray array];
+        NSMutableArray *b91_present_now = [NSMutableArray array];
+        NSMutableDictionary *b91_key_table = [NSMutableDictionary dictionary];
+        if (b91_f_sectask != NULL && b91_f_secent != NULL) {
+            b91_sectask_t b91_task = b91_f_sectask(NULL);
+            if (b91_task != NULL) {
+                b91_sectask_ok = 1;
+                for (NSUInteger b91_ki = 0; b91_ki < [b91_jb90_keys count]; b91_ki++) {
+                    if (isr_stopped()) { b91_aborted = 1; break; }
+                    NSString *b91_key = b91_jb90_keys[b91_ki];
+                    CFTypeRef b91_val = b91_f_secent(b91_task, (__bridge CFStringRef)b91_key, NULL);
+                    int b91_in_sectask = (b91_val != NULL) ? 1 : 0;
+                    NSString *b91_desc_str = @"ABSENT";
+                    if (b91_val != NULL) {
+                        CFStringRef b91_desc = CFCopyDescription(b91_val);
+                        if (b91_desc != NULL) {
+                            b91_desc_str = [NSString stringWithString:(__bridge NSString *)b91_desc];
+                            CFRelease(b91_desc);
+                        } else {
+                            b91_desc_str = @"<no-description>";
+                        }
+                        CFRelease(b91_val);
+                        b91_sectask_present++;
+                        [b91_present_now addObject:b91_key];
+                    } else {
+                        b91_sectask_absent++;
+                    }
+                    int b91_in_census = 0;
+                    if (b91_tok_list != nil) {
+                        for (NSUInteger b91_ti = 0; b91_ti < [b91_tok_list count]; b91_ti++) {
+                            if ([b91_tok_list[b91_ti] containsString:b91_key]) { b91_in_census = 1; break; }
+                        }
+                    }
+                    if (b91_in_census == 0 && b91_runs_list != nil) {
+                        for (NSUInteger b91_ri = 0; b91_ri < [b91_runs_list count]; b91_ri++) {
+                            if ([b91_runs_list[b91_ri] containsString:b91_key]) { b91_in_census = 1; break; }
+                        }
+                    }
+                    int b91_in_raw = 0;
+                    if (b91_fetched == 1) {
+                        b91_in_raw = b91_raw_contains(b91_blob, (size_t)b91_blob_len, [b91_key UTF8String]) ? 1 : 0;
+                    }
+                    // Cells are only meaningful once a blob exists; with no blob the census
+                    // columns are NOT_EVALUATED and are not scored at all.
+                    if (b91_fetched == 1 && b91_census_ok == 1 && b91_tok_list != nil) {
+                        if (b91_in_census == 1 && b91_in_sectask == 1) { b91_xc_agree_present++; }
+                        else if (b91_in_census == 0 && b91_in_sectask == 0) { b91_xc_agree_absent++; }
+                        else if (b91_in_census == 1 && b91_in_sectask == 0) { b91_xc_census_only++; }
+                        else {
+                            b91_xc_sectask_only++;
+                            if (b91_in_raw == 1) { b91_xc_recorded_loss++; } else { b91_xc_hard_miss++; }
+                        }
+                    }
+                    b91_key_table[b91_key] = [NSString stringWithFormat:@"sectask=%@ census=%@ raw=%@ value=%@",
+                                              (b91_in_sectask == 1) ? @"PRESENT" : @"ABSENT",
+                                              (b91_fetched == 1 && b91_census_ok == 1 && b91_tok_list != nil) ? ((b91_in_census == 1) ? @"FOUND" : @"MISSING") : @"NOT_EVALUATED",
+                                              (b91_fetched == 1) ? ((b91_in_raw == 1) ? @"FOUND" : @"MISSING") : @"NOT_EVALUATED",
+                                              b91_desc_str];
+                    if (b91_in_sectask == 1) {
+                        // Present entitlements are decisive: never capped.
+                        b91_always([NSString stringWithFormat:@"JB91-B: KEY PRESENT %@ = %@ [census=%d raw=%d]",
+                                    b91_key, b91_desc_str, b91_in_census, b91_in_raw]);
+                    } else {
+                        b91_emit([NSString stringWithFormat:@"JB91-B: KEY absent %@ [census=%d raw=%d]", b91_key, b91_in_census, b91_in_raw]);
+                    }
+                }
+                // Adjudicate the candidates with the SECOND mechanism. A string the census
+                // invented, a value that merely looks like a key, and a genuine concatenation
+                // artifact all get NULL here; a real key gets a value whatever it contains.
+                for (NSUInteger b91_ni = 0; b91_ni < [b91_novel_candidates count] && b91_ni < (NSUInteger)b91_NOVEL_QUERY_CAP; b91_ni++) {
+                    if (isr_stopped()) { b91_aborted = 1; break; }
+                    NSString *b91_cand = b91_novel_candidates[b91_ni];
+                    CFTypeRef b91_cv = b91_f_secent(b91_task, (__bridge CFStringRef)b91_cand, NULL);
+                    b91_novel_queried++;
+                    if (b91_cv != NULL) {
+                        CFStringRef b91_cd = CFCopyDescription(b91_cv);
+                        NSString *b91_cds = (b91_cd != NULL) ? [NSString stringWithString:(__bridge NSString *)b91_cd] : @"<no-description>";
+                        if (b91_cd != NULL) { CFRelease(b91_cd); }
+                        CFRelease(b91_cv);
+                        b91_novel_confirmed++;
+                        [b91_confirmed_keys addObject:b91_cand];
+                        b91_always([NSString stringWithFormat:@"JB91-B: *** NOVEL ENTITLEMENT CONFIRMED BY SECTASK: %@ = %@ -- this key is NOT in the project's 16-key list", b91_cand, b91_cds]);
+                    } else {
+                        b91_novel_rejected++;
+                        b91_emit([NSString stringWithFormat:@"JB91-B: candidate %@ -> SecTask has no value for it; it is a VALUE, a fragment or a concatenation artifact, not a key", b91_cand]);
+                    }
+                }
+                CFRelease((CFTypeRef)b91_task);
+            } else {
+                b91_always(@"JB91-B: SecTaskCreateFromSelf returned NULL -- the cross-check is NOT_EVALUATED; this is not evidence of absence");
+            }
+        } else {
+            b91_always([NSString stringWithFormat:@"JB91-B: SecTask UNAVAILABLE (self=%p ent=%p) -- the cross-check is NOT_EVALUATED",
+                        (void *)b91_f_sectask, (void *)b91_f_secent]);
+        }
+        if (b91_sec != NULL) { dlclose(b91_sec); b91_sec = NULL; }
+
+        // THE PRESENT SET, COMPARED AS A SET AND NOT AS A COUNT. Both lists are
+        // duplicate-free, so equal cardinality plus containment in both directions is set
+        // identity. -1 means NOT_EVALUATED (SecTask never answered), never "differs".
+        int b91_present_set_matches = -1;
+        if (b91_sectask_ok == 1) {
+            int b91_pm = ([b91_present_now count] == [b91_jb90_present_six count]) ? 1 : 0;
+            for (NSUInteger b91_pi2 = 0; b91_pm == 1 && b91_pi2 < [b91_present_now count]; b91_pi2++) {
+                if (![b91_jb90_present_six containsObject:b91_present_now[b91_pi2]]) { b91_pm = 0; }
+            }
+            b91_present_set_matches = b91_pm;
+            b91_always([NSString stringWithFormat:@"JB91-B: PRESENT SET now={%@} jb90_six={%@} identical=%d (P1 needs the SET, not the count: any six of the sixteen would satisfy a count)",
+                        [b91_present_now componentsJoinedByString:@","],
+                        [b91_jb90_present_six componentsJoinedByString:@","],
+                        b91_present_set_matches]);
+        }
+
+        int b91_xc_scored = b91_xc_agree_present + b91_xc_agree_absent + b91_xc_census_only + b91_xc_sectask_only;
+        b91_always([NSString stringWithFormat:@"JB91-B: CROSS-CHECK scored_cells=%d/%lu agree_present=%d agree_absent=%d census_only=%d sectask_only=%d (of which recorded_loss=%d hard_miss=%d)",
+                    b91_xc_scored, (unsigned long)[b91_jb90_keys count], b91_xc_agree_present, b91_xc_agree_absent,
+                    b91_xc_census_only, b91_xc_sectask_only, b91_xc_recorded_loss, b91_xc_hard_miss]);
+        // The candidate adjudication is capped. The cap is STATED, the number of candidates it
+        // left unasked is PRINTED, and it is not folded into "rejected": a candidate nobody
+        // asked about is NOT_EVALUATED, not a negative, and it gets its own verdict branch.
+        int b91_novel_due = (int)[b91_novel_candidates count];
+        if (b91_novel_due > b91_NOVEL_QUERY_CAP) { b91_novel_due = b91_NOVEL_QUERY_CAP; }
+        int b91_novel_over_cap = (int)[b91_novel_candidates count] - b91_novel_due;
+        b91_always([NSString stringWithFormat:@"JB91-B: NOVEL candidates=%lu due=%d queried=%d confirmed=%d rejected=%d not_queried_cap=%d | com.apple TOKENS (mode 1, not mode-0 runs)=%d known_values=%d concat_suspected=%d lenbyte_strips=%d",
+                    (unsigned long)[b91_novel_candidates count], b91_novel_due, b91_novel_queried,
+                    b91_novel_confirmed, b91_novel_rejected, b91_novel_over_cap,
+                    b91_comapple_tokens, b91_known_value_hits, b91_concat_suspected, b91_lenbyte_strips]);
+
+        // ---- STAGE 10: the verdict ladder. ------------------------------------------------
+        // Ordered so that an uncertified instrument outranks a fetch, a failed fetch outranks
+        // a census reading, and a broken or truncated census outranks any ENUMERATION claim --
+        // but a SecTask-confirmed novel key outranks census unreliability, because that key
+        // stands on a mechanism independent of the census. No branch restates its input: each
+        // one is decided by a measurement made above, and the data that reaches each branch is
+        // named in the header comment.
+        b91_work_remaining = 0;
+        if (b91_instrument_ok == 1 && b91_fetched == 0 &&
+            [b91_blob_state isEqualToString:@"NOT_EVALUATED_BLOB_UNFETCHABLE"]) {
+            b91_work_remaining = 1;   // the fetch was the work, and it did not finish
+        }
+        if (b91_fetched == 1 && b91_census_ok == 1 && (b91_runs_list == nil || b91_tok_list == nil)) {
+            b91_work_remaining = 1;   // a census pass was due and did not run
+        }
+        if (b91_tok_abort == 1) { b91_work_remaining = 1; }
+        if (b91_census_abort == 1) { b91_work_remaining = 1; }
+        if (b91_tok_list != nil && b91_token_pass_complete == 0) {
+            b91_work_remaining = 1;   // tokens were due for classification and were not all seen;
+                                      // the novelty hunt IS the headline and a partial hunt is
+                                      // not a negative
+        }
+        if (b91_fetched == 1 && b91_blob_len >= 8u && b91_band_walk_complete == 0) {
+            b91_work_remaining = 1;   // the band walk was due and did not finish; its silence is
+                                      // NOT admissible under Z's non-zero-bytes rule
+        }
+        if (b91_fetched == 1 && b91_scan_rc < 0) {
+            b91_work_remaining = 1;   // Z refused the buffer or abandoned its walk on a stop
+        }
+        if (b91_census_truncated == 1) { b91_work_remaining = 1; }
+        if (b91_fetched == 1 && b91_census_ok == 1 && b91_sectask_ok == 1 &&
+            b91_xc_scored < (int)[b91_jb90_keys count]) {
+            b91_work_remaining = 1;   // the cross-check is the thing that can catch a broken
+                                      // census, and an incomplete cross-check cannot
+        }
+        if (b91_sectask_ok == 1 && b91_novel_queried < b91_novel_due) {
+            b91_work_remaining = 1;   // candidates were raised and left unadjudicated
+        }
+        if (b91_novel_over_cap > 0) { b91_work_remaining = 1; }
+
+        if (b91_f_csops == NULL) {
+            b91_verdict = @"B91_NOT_EVALUATED_CSOPS_UNAVAILABLE";
+        } else if (b91_instrument_ok != 1) {
+            b91_verdict = @"B91_NOT_EVALUATED_INSTRUMENT_CONTROL_FAILED";
+        } else if (b91_aborted == 1 && b91_work_remaining == 1) {
+            // A stop that leaves work undone downgrades. A stop AFTER the work finished does
+            // not, which is why this tests the work flag and not isr_stopped() alone.
+            b91_verdict = @"B91_NOT_EVALUATED_ABORTED_BY_STOP";
+        } else if ([b91_blob_state isEqualToString:@"MEASURED_NO_ENTITLEMENT_BLOB"]) {
+            b91_verdict = @"B91_MEASURED_NO_ENTITLEMENT_BLOB";
+        } else if ([b91_blob_state isEqualToString:@"NOT_EVALUATED_REFUSED_TOO_LARGE"]) {
+            b91_verdict = @"B91_NOT_EVALUATED_BLOB_REFUSED_TOO_LARGE";
+        } else if (b91_fetched != 1) {
+            b91_verdict = @"B91_NOT_EVALUATED_BLOB_UNFETCHABLE";
+        } else if (b91_census_ok != 1) {
+            b91_verdict = @"B91_NOT_EVALUATED_CENSUS_INSTRUMENT_FAILED";
+        } else if (b91_novel_confirmed > 0) {
+            // A key the census merely RAISED and SecTask CONFIRMED stands on the second
+            // mechanism, so neither a truncated recording nor a census that missed a known
+            // key can take it away. Completeness claims still fall to the branches below.
+            b91_verdict = @"B91_MEASURED_BLOB_NOVEL_KEY";
+            if (b91_sectask_ok == 1 && b91_xc_sectask_only > 0) {
+                b91_always([NSString stringWithFormat:@"JB91-B: NOTE the novel key stands on SecTask, a mechanism independent of the census, but the census ALSO missed %d key(s) SecTask names (hard_miss=%d recorded_loss=%d): this run makes NO completeness claim -- there may be further keys it never saw.",
+                            b91_xc_sectask_only, b91_xc_hard_miss, b91_xc_recorded_loss]);
+            }
+        } else if (b91_sectask_ok == 1 && b91_xc_sectask_only > 0) {
+            b91_verdict = @"B91_MEASURED_BLOB_CENSUS_UNRELIABLE";
+        } else if (b91_census_truncated == 1) {
+            // Reachable with any blob whose distinct-token count exceeds the recording cap.
+            b91_verdict = @"B91_NOT_EVALUATED_CENSUS_RECORDING_CAP_TRUNCATED";
+        } else if (b91_novel_over_cap > 0) {
+            // Reachable when more than b91_NOVEL_QUERY_CAP com.apple strings outside the list
+            // were raised: the surplus was never put to the adjudicator, so "known only" would
+            // be a claim about the subset we happened to ask about.
+            b91_verdict = @"B91_NOT_EVALUATED_NOVEL_CANDIDATES_OVER_CAP";
+        } else if (b91_sectask_ok != 1) {
+            // Reachable whenever Security.framework will not load or SecTaskCreateFromSelf
+            // returns NULL. Without the second mechanism nothing adjudicates the candidates,
+            // so an "only known keys" claim here would be the census grading its own work.
+            // This branch exists so that a missing cross-check can never be read as a clean
+            // enumeration -- the exact shape of the JB89 defect this round is correcting.
+            b91_verdict = @"B91_MEASURED_BLOB_UNCORROBORATED_NO_SECTASK";
+        } else {
+            b91_verdict = @"B91_MEASURED_BLOB_ENUMERATED_KNOWN_ONLY";
+        }
+
+        // Which pre-committed outcome fired, said in those words.
+        if ([b91_verdict isEqualToString:@"B91_MEASURED_BLOB_NOVEL_KEY"]) {
+            b91_precommit = @"P2_NOVEL_KEY_OUTSIDE_THE_16_KEY_LIST";
+        } else if ([b91_verdict isEqualToString:@"B91_MEASURED_BLOB_ENUMERATED_KNOWN_ONLY"] &&
+                   b91_sectask_ok == 1 && b91_present_set_matches == 1 && b91_xc_sectask_only == 0) {
+            b91_precommit = @"P1_EXACTLY_THE_SIX_KNOWN_ENTITLEMENTS_ENUMERATED";
+        } else if ([b91_verdict isEqualToString:@"B91_MEASURED_BLOB_ENUMERATED_KNOWN_ONLY"] &&
+                   b91_sectask_ok == 1 && b91_present_set_matches == 0) {
+            // Reachable with any build whose present-set differs from JB90's by a member,
+            // same cardinality or not. A genuine finding, and NOT P1.
+            b91_precommit = @"PRESENT_SET_DIFFERS_FROM_JB90_SIX_NOT_P1";
+        } else if ([b91_verdict isEqualToString:@"B91_NOT_EVALUATED_BLOB_UNFETCHABLE"] ||
+                   [b91_verdict isEqualToString:@"B91_NOT_EVALUATED_BLOB_REFUSED_TOO_LARGE"]) {
+            b91_precommit = @"P3_BLOB_STILL_UNFETCHABLE_NO_ENUMERATIVE_SOURCE";
+        } else if ([b91_verdict isEqualToString:@"B91_NOT_EVALUATED_CENSUS_RECORDING_CAP_TRUNCATED"]) {
+            b91_precommit = @"NONE_OF_THE_THREE(CENSUS_TRUNCATED_NO_ENUMERATION_CLAIM)";
+        } else {
+            b91_precommit = [NSString stringWithFormat:@"NONE_OF_THE_THREE(%@)", b91_verdict];
+        }
+
+        b91_always([NSString stringWithFormat:@"JB91-B: blob_state=%@ fetched=%d scanned_extent=%u buffer=%u extent_source=%@ attempts=%d rc=%d errno=%d (rc sentinel -2 = never called; csops itself only returns 0 or -1)",
+                    b91_blob_state, b91_fetched, b91_blob_len, b91_blob_buffer, b91_blob_len_source,
+                    b91_fetch_attempts, b91_fetch_rc, b91_fetch_errno]);
+        b91_always([NSString stringWithFormat:@"JB91-B: PRE-COMMITTED OUTCOME FIRED: %@", b91_precommit]);
+        b91_always([NSString stringWithFormat:@"JB91-B: VERDICT %@ | magic=%@ | teamid=%@ | ledger=%@ | xcheck=%@ | aborted=%d work_remaining=%d | UI lines suppressed=%d (all of them are in JB91-recover.log)",
+                    b91_verdict, b91_magic_state, b91_teamid_state, b91_ledger_state, b91_scan_xcheck,
+                    b91_aborted, b91_work_remaining, b91_ui_suppressed]);
+        if ([b91_verdict isEqualToString:@"B91_NOT_EVALUATED_BLOB_UNFETCHABLE"] ||
+            [b91_verdict isEqualToString:@"B91_NOT_EVALUATED_BLOB_REFUSED_TOO_LARGE"] ||
+            [b91_verdict isEqualToString:@"B91_NOT_EVALUATED_CSOPS_UNAVAILABLE"] ||
+            [b91_verdict isEqualToString:@"B91_NOT_EVALUATED_INSTRUMENT_CONTROL_FAILED"]) {
+            b91_always(@"JB91-B: CONSEQUENCE: this project still has NO enumerative source of its own entitlements. Every privilege statement rests on a hand-written key list and cannot report a key nobody thought to ask about.");
+        }
+        if ([b91_verdict isEqualToString:@"B91_MEASURED_BLOB_ENUMERATED_KNOWN_ONLY"]) {
+            b91_always([NSString stringWithFormat:@"JB91-B: CONSEQUENCE: the blob was read and accounted for; UNPRIVILEGED_SANDBOXED_THIRD_PARTY is now an ENUMERATION over %u bytes, not an inference over 16 guessed names.", b91_blob_len]);
+        }
+
+        // ---- scope. What this vector did NOT measure. --------------------------------------
+        b91_always(@"JB91-B: SCOPE: entitlements describe what the CODE SIGNATURE CLAIMS. They are not what the SANDBOX PROFILE grants -- two different mechanisms, and a key's presence here says nothing about which operations the profile permits.");
+        b91_always(@"JB91-B: SCOPE: not measured -- whether AMFI or the kernel HONOURS any key found; the blob's DER/XML structure (no parser was run, only a byte-level string census, so a key held in a form the census cannot see is invisible to it, which is exactly what the SecTask cross-check is for); non-string entitlement values; any other process; any IOKit surface; the container's sandbox profile; and the kernel-side reason for magic=0, which this vector CONSTRAINS with the TEAMID layout control but does not open the kernel to confirm.");
+
+        // ---- results and checkpoint. JSON types only. --------------------------------------
+        // Every cell that could only have been written by a call that did not happen is
+        // published as its NOT_EVALUATED sentinel, not as a measured zero (rule A). The draft
+        // published probe_magic_be/probe_len_be/probe_magic_le/probe_len_le/teamid_len_be/
+        // teamid_string/scan_bytes_handed from untouched buffers whenever the instrument was
+        // never certified -- JSON that says the kernel answered zero when no call was made.
+        b91_out[@"verdict"]                 = b91_verdict;
+        b91_out[@"precommitted_outcome"]    = b91_precommit;
+        b91_out[@"blob_state"]              = b91_blob_state;
+        b91_out[@"magic_state"]             = b91_magic_state;
+        b91_out[@"teamid_state"]            = b91_teamid_state;
+        b91_out[@"ledger_state"]            = b91_ledger_state;
+        b91_out[@"scan_published_vs_inline"]= b91_scan_xcheck;
+        b91_out[@"retry_trigger"]           = b91_retry_trigger;
+        b91_out[@"rc_not_evaluated_sentinel"] = @(-2);
+        b91_out[@"csops_resolved"]          = (b91_f_csops != NULL) ? @"YES" : @"NO";
+        b91_out[@"control_positive"]        = @(b91_ctl_pos);
+        b91_out[@"control_negative"]        = @(b91_ctl_neg);
+        b91_out[@"instrument_certified"]    = @(b91_instrument_ok);
+        b91_out[@"probe_rc"]                = @(b91_probe_rc);
+        b91_out[@"probe_errno"]             = @(b91_probe_errno);
+        b91_out[@"probe_nonzero_bytes"]     = @(b91_probe_nonzero);
+        b91_out[@"probe_raw_hex"]           = (b91_instrument_ok == 1) ? b91_hex(b91_probe, 32) : @"NOT_EVALUATED";
+        b91_out[@"probe_magic_be"]          = (b91_instrument_ok == 1) ? [NSString stringWithFormat:@"0x%08X", b91_probe_magic_be] : @"NOT_EVALUATED";
+        b91_out[@"probe_len_be"]            = (b91_instrument_ok == 1) ? @(b91_probe_len_be) : @(-1);
+        b91_out[@"probe_magic_le"]          = (b91_instrument_ok == 1) ? [NSString stringWithFormat:@"0x%08X", b91_probe_magic_le] : @"NOT_EVALUATED";
+        b91_out[@"probe_len_le"]            = (b91_instrument_ok == 1) ? @(b91_probe_len_le) : @(-1);
+        b91_out[@"fetch_attempts"]          = @(b91_fetch_attempts);
+        b91_out[@"fetch_rc"]                = @(b91_fetch_rc);
+        b91_out[@"fetch_errno"]             = @(b91_fetch_errno);
+        b91_out[@"blob_bytes"]              = (b91_fetched == 1) ? @(b91_blob_len) : @(-1);
+        b91_out[@"blob_buffer_requested"]   = (b91_fetched == 1) ? @(b91_blob_buffer) : @(-1);
+        b91_out[@"blob_len_source"]         = b91_blob_len_source;
+        b91_out[@"blob_magic_be"]           = (b91_fetched == 1) ? [NSString stringWithFormat:@"0x%08X", b91_full_magic_be] : @"NOT_EVALUATED";
+        b91_out[@"blob_len_field_be"]       = (b91_fetched == 1) ? @(b91_full_len_be) : @(-1);
+        b91_out[@"teamid_rc"]               = @(b91_tid_rc);
+        b91_out[@"teamid_field_plus0_be"]   = (b91_instrument_ok == 1 && b91_tid_rc == 0) ? [NSString stringWithFormat:@"0x%08X", b91_tid_magic_be] : @"NOT_EVALUATED";
+        b91_out[@"teamid_field_plus4_be"]   = (b91_instrument_ok == 1 && b91_tid_rc == 0) ? @(b91_tid_len_be) : @(-1);
+        b91_out[@"teamid_expected_plus4"]   = (b91_instrument_ok == 1 && b91_tid_rc == 0) ? @(b91_tid_expect) : @(-1);
+        b91_out[@"teamid_string"]           = (b91_instrument_ok == 1 && b91_tid_rc == 0) ? b91_tid_str : @"NOT_EVALUATED";
+        b91_out[@"census_certified"]        = @(b91_census_ok);
+        b91_out[@"census_runs_total"]       = @(b91_runs_total);
+        b91_out[@"census_distinct_total"]   = @(b91_uniq_total);
+        b91_out[@"census_recorded"]         = (b91_runs_list != nil) ? @((int)[b91_runs_list count]) : @(-1);
+        b91_out[@"census_record_cap"]       = @(b91_CENSUS_RECORD_CAP);
+        b91_out[@"census_truncated"]        = @(b91_census_truncated);
+        b91_out[@"census_printable_bytes"]  = @(b91_printable_bytes);
+        b91_out[@"census_strings"]          = (b91_runs_list != nil) ? b91_runs_list : @[];
+        b91_out[@"token_total"]             = @(b91_tok_total);
+        b91_out[@"token_distinct"]          = @(b91_tok_uniq);
+        b91_out[@"token_strings"]           = (b91_tok_list != nil) ? b91_tok_list : @[];
+        b91_out[@"token_cap_overflow"]      = (b91_tok_list != nil) ? @(b91_tok_uniq - (int)[b91_tok_list count]) : @(-1);
+        b91_out[@"hunt_control"]            = @(b91_hunt_ok);
+        b91_out[@"der_anchor_control"]      = @(b91_der_anchor_ok);
+        b91_out[@"comapple_tokens"]         = @(b91_comapple_tokens);
+        b91_out[@"comapple_known_values"]   = @(b91_known_value_hits);
+        b91_out[@"comapple_concat_suspected"]= @(b91_concat_suspected);
+        b91_out[@"comapple_lenbyte_strips"] = @(b91_lenbyte_strips);
+        b91_out[@"novel_candidates"]        = b91_novel_candidates;
+        b91_out[@"novel_confirmed_keys"]    = b91_confirmed_keys;
+        b91_out[@"novel_confirmed"]         = @(b91_novel_confirmed);
+        b91_out[@"novel_rejected"]          = @(b91_novel_rejected);
+        b91_out[@"novel_query_cap"]         = @(b91_NOVEL_QUERY_CAP);
+        b91_out[@"novel_not_queried_cap"]   = @(b91_novel_over_cap);
+        b91_out[@"sectask_queried"]         = @(b91_sectask_ok);
+        b91_out[@"sectask_present"]         = (b91_sectask_ok == 1) ? @(b91_sectask_present) : @(-1);
+        b91_out[@"sectask_absent"]          = (b91_sectask_ok == 1) ? @(b91_sectask_absent) : @(-1);
+        b91_out[@"sectask_present_keys"]    = (b91_sectask_ok == 1) ? b91_present_now : @[];
+        b91_out[@"present_set_matches_jb90"]= @(b91_present_set_matches);
+        b91_out[@"key_table"]               = b91_key_table;
+        b91_out[@"xc_agree_present"]        = @(b91_xc_agree_present);
+        b91_out[@"xc_agree_absent"]         = @(b91_xc_agree_absent);
+        b91_out[@"xc_census_only"]          = @(b91_xc_census_only);
+        b91_out[@"xc_sectask_only"]         = @(b91_xc_sectask_only);
+        b91_out[@"xc_recorded_loss"]        = @(b91_xc_recorded_loss);
+        b91_out[@"xc_hard_miss"]            = @(b91_xc_hard_miss);
+        b91_out[@"scanner_trustworthy"]     = @(b91_ztrust);
+        b91_out[@"scan_rc"]                 = @(b91_scan_rc);
+        b91_out[@"scan_bytes_handed"]       = (b91_fetched == 1) ? @(b91_blob_len) : @(-1);
+        b91_out[@"scan_windows"]            = @((int)b91_windows);
+        b91_out[@"scan_windows_from_size"]  = @((int)b91_windows_from_size);
+        b91_out[@"scan_published_windows"]  = @((int)b91_z_windows);
+        b91_out[@"scan_published_text"]     = (b91_scan_rc >= 0) ? @(b91_z_text) : @(-1);
+        b91_out[@"scan_published_data"]     = (b91_scan_rc >= 0) ? @(b91_z_data) : @(-1);
+        b91_out[@"scan_band_text"]          = (b91_ztrust == 1) ? @(b91_band_text) : (id)@"NOT_EVALUATED";
+        b91_out[@"scan_band_data"]          = (b91_ztrust == 1) ? @(b91_band_data) : (id)@"NOT_EVALUATED";
+        b91_out[@"scan_band_other"]         = (b91_ztrust == 1) ? @(b91_band_other) : (id)@"NOT_EVALUATED";
+        b91_out[@"scan_first_band_offset"]  = @((int)b91_first_band_off);
+        b91_out[@"scan_ledger_delta"]       = (b91_fetched == 1) ? @((int)b91_ledger_delta) : @(-1);
+        b91_out[@"band_walk_complete"]      = @(b91_band_walk_complete);
+        b91_out[@"token_pass_complete"]     = @(b91_token_pass_complete);
+        b91_out[@"aborted"]                 = @(b91_aborted);
+        b91_out[@"work_remaining"]          = @(b91_work_remaining);
+        b91_out[@"ui_lines_suppressed"]     = @(b91_ui_suppressed);
+        b91_out[@"scope_not_measured"]      = @"code-signature claims only, NOT sandbox-profile grants; no DER/XML parse; no other process; no IOKit surface";
+        results[@"vecB_entitlement_blob"]   = b91_out;
+        results[@"vecB_verdict"]            = b91_verdict;
+        results[@"vecB_precommitted"]       = b91_precommit;
+        results[@"vecB_blob_bytes"]         = (b91_fetched == 1) ? @(b91_blob_len) : @(-1);
+        isr_checkpoint(@"JB91-B-checkpoint.json", b91_out);
+
+        if (b91_blob != NULL) { free(b91_blob); b91_blob = NULL; }
+
+        // ---- user-facing summary (Spanish, per the house convention for these lines) -------
+        log([NSString stringWithFormat:@"JB91: B entitlements  blob=%@ bytes=%@ claves_presentes=%@ novedosas=%d",
+             (b91_fetched == 1) ? @"LEIDO" : @"NO_LEIDO",
+             (b91_fetched == 1) ? [NSString stringWithFormat:@"%u", b91_blob_len] : @"NO_EVALUADO",
+             (b91_sectask_ok == 1) ? [NSString stringWithFormat:@"%d", b91_sectask_present] : @"NO_EVALUADO",
+             b91_novel_confirmed]);
+        log([NSString stringWithFormat:@"JB91: B veredicto=%@ (resultado precomprometido: %@)", b91_verdict, b91_precommit]);
+        log(@"JB91: B ALCANCE: los entitlements dicen lo que RECLAMA LA FIRMA, no lo que concede el perfil de sandbox. Son mecanismos distintos.");
+        // ══════════════════════════════════════════════════════════════════════════════
+        // VECTOR L — READ THE LEAVES JB90 WAS ALLOWED TO READ, AND ACTUALLY LOOK AT THE
+        //            BYTES.
+        //
+        // WHY THIS VECTOR EXISTS AT ALL.
+        // JB90's Vector C resolved 38 of 40 sysctl names through the {0,3} NAME2OID meta
+        // node, read leaves into c90_val[1024] (:68406), and then logged ONLY THEIR
+        // LENGTHS. The certified scanner (z90_scan) was in lexical scope in the same
+        // process, in the same function body, and was never handed a single one of those
+        // buffers. The adjudication called that the one place in the run where the
+        // instrument and the data were both present and were never introduced. Run-wide
+        // bytes-examined by the certified scanner was ZERO, which under Vector Z's own
+        // pre-committed corroboration rule means every "no kernel pointer found" in JB90
+        // was an UNINTERPRETED SILENCE, not a negative result.
+        //
+        // ONE CORRECTION TO OUR OWN BRIEF, MADE HERE RATHER THAN INHERITED SILENTLY.
+        // The brief says JB90 "read 20 leaves successfully". The device log says
+        // LEAF READ OK (16) and lists sixteen names; four more rows (hw.memsize,
+        // hw.cpufamily, hw.target, hw.product) were destroyed by a 24-line detail cap and
+        // appear in NO list — not readable, not denied, not ENOENT. Their read state is
+        // NOT_EVALUATED, and the adjudication says so explicitly ("whether the four
+        // missing C leaves read OK or ENOMEM-truncated ... both explanations are live").
+        // 16 is measured; 20 is 16 plus an assumption. This vector measures all four.
+        //
+        // This vector is the introduction. It reads the same leaves, prints the bytes,
+        // hands every buffer to the certified scanner, and publishes a non-zero
+        // bytes-examined count so that a negative here is admissible as a negative.
+        //
+        // ── PRE-COMMITTED NEGATIVE OUTCOME (written BEFORE the code, per rule C) ───────
+        // The expected result is: every readable leaf contains exactly what its name
+        // implies (ASCII build strings, small integers, a timeval, a stack address); ZERO
+        // band hits anywhere in the bytes read; the four EPERM leaves (kern.slide,
+        // kern.bootargs, kern.uuid, kern.bootsessionuuid) stay EPERM on re-attempt by
+        // numeric OID; and the invented sysctl names come back ENOENT. If that is what
+        // comes out, THIS VECTOR FOUND NOTHING — and saying so is the point. It converts
+        // "we did not look" into "we looked at N bytes with a certified predicate and
+        // found nothing", which is the only thing that makes Z's certificate mean
+        // anything about this run.
+        //
+        // ── WHAT WOULD MAKE THIS VECTOR POSITIVE ──────────────────────────────────────
+        //   * an INVENTED name RESOLVING through {0,3}  -> the oracle is not reporting
+        //     this build's tree, JB90's 38/40 measures nothing, and the whole sysctl
+        //     reading collapses exactly as sandbox filter 13 collapsed in JB90-B. This is
+        //     a NEGATIVE result about our own instrument and it is reported FIRST because
+        //     it gates everything else in this vector.
+        //   * a band-classified word inside a leaf the kernel let us read.
+        //   * one of the four EPERM leaves giving up bytes on re-attempt.
+        //
+        // ── SCOPE / RISK ──────────────────────────────────────────────────────────────
+        // Every call in this vector is sysctl(2) on a leaf or on the {0,3} meta node. The
+        // ONLY newp ever passed goes to {0,3} NAME2OID, where newp is the QUERY STRING of
+        // a name->OID lookup, not a value stored into any leaf: no ordinary sysctl is
+        // written. No IOConnectCallMethod. No driver opened. No memory mapped. No file
+        // created beyond the Documents log and checkpoint. Zero risk by construction.
+        // ══════════════════════════════════════════════════════════════════════════════
+
+        // ── constants ────────────────────────────────────────────────────────────────
+        // CTL_MAXNAME is 12 on Darwin (bsd/sys/sysctl.h). The meta nodes eat two slots
+        // ({0,N}) so a query carried through them holds at most 10 oid elements. These
+        // mirror Vector C's constants deliberately: this vector re-reads C's table and a
+        // silent divergence in the bounds would make the two runs incomparable.
+        enum {
+            l91_META_ROOT     = 0,      // CTL_UNSPEC, the magic meta parent
+            l91_META_NAME2OID = 3,      // name -> oid   (RW + ANYBODY: takes newp)
+            l91_CTL_MAXNAME   = 12,
+            l91_CTL_MINNAME   = 2,      // sysctl(2) rejects namelen < 2 on ARITY. See L3.
+            l91_OID_SLOTS     = 24,     // 2x headroom; the kernel is only ever told <= 12
+            l91_VAL_BUF       = 1024,   // leaf read buffer; ENOMEM past this is PERMITTED
+            l91_NAME_BUF      = 256,    // writable newp buffer for NAME2OID
+            l91_N_NAMES       = 40,     // JB90 Vector C's table, reproduced exactly
+            l91_N_INVENTED    = 6,      // the control JB90 omitted
+            l91_N_POSCTL      = 2,      // real names that MUST resolve
+            l91_N_REATT       = 4,      // kern.slide/bootargs/uuid/bootsessionuuid
+            l91_N_SUBTREES    = 5,      // kern / hw / vm / debug / security
+            l91_DUMP_CAP      = 192,    // bytes offered to the dumper per leaf; COUNTED
+            l91_DETAIL_CAP    = 44,     // ROUTINE in-app lines; disk is never capped
+            l91_RB_ROOT_MAX   = 9       // highest top-level root this vector will query
+        };
+        // Subtree ids. Used for the per-subtree breakdown in L7 and nowhere else.
+        enum {
+            l91_SUB_KERN = 0, l91_SUB_HW = 1, l91_SUB_VM = 2,
+            l91_SUB_DEBUG = 3, l91_SUB_SECURITY = 4
+        };
+#ifdef CTL_MAXNAME
+        _Static_assert(l91_CTL_MAXNAME == CTL_MAXNAME,
+                       "VECTOR L: CTL_MAXNAME is not 12 on this SDK; every oid bound below is wrong");
+#endif
+        _Static_assert(l91_OID_SLOTS >= l91_CTL_MAXNAME + 2,
+                       "VECTOR L: oid scratch must hold a true-length oid with headroom");
+        _Static_assert(l91_DUMP_CAP <= l91_VAL_BUF,
+                       "VECTOR L: the per-leaf dump cap cannot exceed the read buffer");
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // CROSS-BLOCK ABI CONTRACT, CHECKED AT COMPILE TIME.   [carries L-ABI-1, L-ABI-2]
+        //
+        // This vector consumes five symbols it does not declare. Across a block boundary
+        // an arity or return-type mismatch is undefined behaviour on arm64 — x2 would be
+        // read as whatever the callee thinks it is, including a writable pointer — and
+        // nothing about it is visible at the call site. These asserts turn that into a
+        // compile error, which is the only form of the check that cannot be ignored at
+        // runtime.
+        //
+        // THE SIGNATURES ARE NOT ASSUMED, THEY WERE READ. Vector Z publishes, verbatim:
+        //     int  (^z91_classify)(uint64_t)                           [author_Z.m:173]
+        //     int  (^z91_scan)(const void *, size_t, NSString *)       [author_Z.m:228]
+        //     void (^z91_dump)(const void *, size_t, NSString *)       [author_Z.m:326]
+        //     __block long z91_bytes_examined                          [author_Z.m:65]
+        //     __block int  z91_scanner_trustworthy                     [author_Z.m:66]
+        // NOTE `const void *`, NOT `const unsigned char *`: an earlier draft of this
+        // contract asserted the latter and that assertion is a hard compile failure
+        // against the scanner Z actually publishes. The buffer parameters are void, and
+        // the arrays passed below are unsigned char, which converts implicitly and
+        // without a cast.
+        //
+        // The ledger's WIDTH and SIGNEDNESS are asserted because the delta arithmetic
+        // below depends on both: an unsigned ledger would make a backwards-moving counter
+        // wrap to a vast positive number, and the LEDGER GUARD would then report MATCH
+        // over exactly the corruption it exists to notice.
+        _Static_assert(__builtin_types_compatible_p(__typeof__(z91_classify),
+                                                    int (^)(uint64_t)),
+                       "VECTOR L: z91_classify must be int (^)(uint64_t)");
+        _Static_assert(__builtin_types_compatible_p(__typeof__(z91_scan),
+                                                    int (^)(const void *, size_t, NSString *)),
+                       "VECTOR L: z91_scan must be int (^)(const void *, size_t, NSString *), returning band hits or -1 for NOT_EVALUATED");
+        _Static_assert(__builtin_types_compatible_p(__typeof__(z91_dump),
+                                                    void (^)(const void *, size_t, NSString *)),
+                       "VECTOR L: z91_dump must be void (^)(const void *, size_t, NSString *)");
+        _Static_assert(sizeof(z91_bytes_examined) == 8,
+                       "VECTOR L: z91_bytes_examined must be a 64-bit counter");
+        _Static_assert((__typeof__(z91_bytes_examined))-1 < 0,
+                       "VECTOR L: z91_bytes_examined must be SIGNED; an unsigned ledger makes a backwards delta wrap and the LEDGER GUARD would print MATCH over it");
+        _Static_assert(__builtin_types_compatible_p(__typeof__(z91_scanner_trustworthy), int),
+                       "VECTOR L: z91_scanner_trustworthy must be int");
+
+        // ── emitters ─────────────────────────────────────────────────────────────────
+        // THE RULE JB90 BROKE AND THIS BLOCK FIXES: l91_emit caps only the MAIN-THREAD
+        // SwiftUI append. It writes EVERY line to the fsynced log regardless, and it
+        // records the LABEL of every suppressed line so the trailer can name them. JB90's
+        // Vector C lost four measured rows (hw.memsize, hw.cpufamily, hw.target,
+        // hw.product) to a 24-line cap with no suppressed-names trailer, and the loss
+        // survived its own "expected==actual MATCH" cross-check because that check was an
+        // algebraic identity. l91_note is the UNCAPPED path and is used for every
+        // decisive line; nothing decisive may ever travel through l91_emit.
+        __block int l91_ui_lines   = 0;
+        __block int l91_suppressed = 0;
+        NSMutableArray<NSString *> *l91_suppressed_labels = [NSMutableArray array];
+        void (^l91_note)(NSString *) = ^(NSString *l91_l) {
+            if (l91_l == nil) { return; }
+            log(l91_l);
+            isr_append_log(@"JB91-recover.log", l91_l);
+        };
+        void (^l91_emit)(NSString *, NSString *) = ^(NSString *l91_l, NSString *l91_label) {
+            if (l91_l == nil) { return; }
+            isr_append_log(@"JB91-recover.log", l91_l);   // disk FIRST, always, uncapped
+            if (l91_ui_lines < l91_DETAIL_CAP) {
+                l91_ui_lines++;
+                log(l91_l);
+            } else {
+                l91_suppressed++;
+                if (l91_label != nil) { [l91_suppressed_labels addObject:l91_label]; }
+            }
+        };
+
+        // ── errno decoder ────────────────────────────────────────────────────────────
+        // Symbolic constants only. ENOENT/ENOTDIR/EISDIR/EINVAL/ENOMEM are the kernel
+        // ANSWERING; only EPERM and EACCES are refusals. Conflating the two is how a
+        // probe turns a missing node into a policy claim.
+        NSString *(^l91_errname)(int) = ^NSString *(int l91_e) {
+            switch (l91_e) {
+                case 0:            return @"OK";
+                case EPERM:        return @"EPERM";
+                case ENOENT:       return @"ENOENT";
+                case ESRCH:        return @"ESRCH";
+                case EIO:          return @"EIO";
+                case ENXIO:        return @"ENXIO";
+                case E2BIG:        return @"E2BIG";
+                case ENOMEM:       return @"ENOMEM";
+                case EACCES:       return @"EACCES";
+                case EFAULT:       return @"EFAULT";
+                case ENODEV:       return @"ENODEV";
+                case ENOTDIR:      return @"ENOTDIR";
+                case EISDIR:       return @"EISDIR";
+                case EINVAL:       return @"EINVAL";
+                case ENOSPC:       return @"ENOSPC";
+                case ENAMETOOLONG: return @"ENAMETOOLONG";
+                case ENOSYS:       return @"ENOSYS";
+                case EOVERFLOW:    return @"EOVERFLOW";
+                case EOPNOTSUPP:   return @"EOPNOTSUPP";
+                default:           break;
+            }
+            return [NSString stringWithFormat:@"errno(%d)", l91_e];
+        };
+        // rc == -99 means THIS CELL WAS NEVER MEASURED and must not render as errno(-99).
+        // Three states, never two (rule A).
+        NSString *(^l91_errcell)(int, int) = ^NSString *(int l91_rc, int l91_e) {
+            if (l91_rc == -99) { return @"NOT_EVALUATED"; }
+            return l91_errname(l91_e);
+        };
+        BOOL (^l91_isdenial)(int) = ^BOOL(int l91_e) {
+            return (l91_e == EPERM || l91_e == EACCES);
+        };
+        // ENOMEM means "your buffer is too small", i.e. the read was PERMITTED and the
+        // value is LONGER than our buffer. It is the strongest evidence of a permitted
+        // read WITH content and it counts as permitted everywhere in this vector. It is
+        // NOT evidence that we hold any bytes — see l91_lenstr and L5.
+        BOOL (^l91_ispermitted)(int, int) = ^BOOL(int l91_rc, int l91_e) {
+            return (l91_rc == 0 || l91_e == ENOMEM);
+        };
+
+        // ── THE LENGTH CELL. THREE STATES, BECAUSE THE KERNEL ONLY WRITES TWO OF THEM. ──
+        //                                     [carries L-OUT-1, L-OUT-2, L-04, L-05]
+        // *oldlenp is an IN/OUT parameter and xnu writes it back on ONLY TWO PATHS. In
+        // sys_sysctl (bsd/kern/kern_newsysctl.c) the sequence is:
+        //
+        //     error = userland_sysctl(..., &oldlen);
+        //     if ((error) && (error != ENOMEM)) { return error; }        <- :2075-2077
+        //   err:
+        //     if (uap->oldlenp != USER_ADDR_NULL) { suulong(uap->oldlenp, oldlen); }  <- :2084
+        //
+        // So on EPERM — the pre-committed outcome for all four re-attempt subjects — the
+        // userland variable is NEVER TOUCHED and still holds the IN value we supplied,
+        // sizeof(buf) == 1024. Rendering it as a length would print
+        //   second{rc=-1 errno=EPERM len=1024}
+        // against kern.slide, kern.bootargs, kern.uuid and kern.bootsessionuuid: the four
+        // most quotable lines in the project, each announcing 1024 bytes next to a denial.
+        // That is OUR buffer size published as a kernel measurement. It is NOT_EVALUATED.
+        //
+        // ON ENOMEM THE KERNEL DOES WRITE IT — AND IT IS STILL NOT A SIZE. This is the
+        // one point on which the two audits of this block disagreed, so it was settled
+        // against the source rather than against either of them. userland_sysctl ends:
+        //     if (req2.oldptr && req2.oldidx > req2.oldlen) *retval = req2.oldlen;
+        //     else                                          *retval = req2.oldidx;     :2197-2203
+        // and sysctl_old_user returns ENOMEM at
+        //     if (req->oldlen - req->oldidx < l) { return ENOMEM; }                    :1643-1645
+        // which is BEFORE `req->oldidx += l`. For an ordinary single-copy leaf handler
+        // oldidx is therefore still 0 when ENOMEM comes back, and the value written to
+        // our variable is 0 — not the leaf's true length, and not our buffer size either.
+        // For a multi-part handler it is however many bytes the earlier parts accounted
+        // for. In NO case is it the size of the value.
+        // THEREFORE: the ENOMEM write-back is reported as a RAW DATUM under the name
+        // oldlenp_written, with the plain statement that it is the handler's progress and
+        // not a size. Keeping it costs nothing and discarding it would repeat JB90's own
+        // habit of throwing away a free IN/OUT datum; calling it a size would be worse
+        // than discarding it, because it would be a fabricated measurement (rule F).
+        NSString *(^l91_lenstr)(int, int, size_t) = ^NSString *(int l91_rc, int l91_e, size_t l91_n) {
+            if (l91_rc == -99) { return @"NOT_EVALUATED(leaf not tried)"; }
+            if (l91_rc == 0)   { return [NSString stringWithFormat:@"%lu", (unsigned long)l91_n]; }
+            if (l91_e == ENOMEM) {
+                return [NSString stringWithFormat:
+                    @"NOT_EVALUATED(value longer than our %d-byte buffer; oldlenp_written=%lu is the handler's progress, NOT the leaf's size)",
+                    (int)l91_VAL_BUF, (unsigned long)l91_n];
+            }
+            return @"NOT_EVALUATED(kernel returned before writing oldlenp)";
+        };
+
+        // Dotted OID rendering. Pointer parameter because a block cannot capture a C array.
+        NSString *(^l91_oidstr)(const int *, size_t) = ^NSString *(const int *l91_o, size_t l91_cnt) {
+            if (l91_o == NULL || l91_cnt == 0) { return @"<none>"; }
+            NSMutableString *l91_s = [NSMutableString string];
+            for (size_t l91_k = 0; l91_k < l91_cnt; l91_k++) {
+                if (l91_k > 0) { [l91_s appendString:@"."]; }
+                [l91_s appendFormat:@"%d", l91_o[l91_k]];
+            }
+            return [l91_s copy];
+        };
+        // Byte-swap, hand-written: OSSwapInt64 lives in libkern/OSByteOrder.h and this
+        // vector adds no #include (hard rule 2).
+        uint64_t (^l91_bswap64)(uint64_t) = ^uint64_t(uint64_t l91_v) {
+            return ((l91_v & 0x00000000000000FFULL) << 56) |
+                   ((l91_v & 0x000000000000FF00ULL) << 40) |
+                   ((l91_v & 0x0000000000FF0000ULL) << 24) |
+                   ((l91_v & 0x00000000FF000000ULL) <<  8) |
+                   ((l91_v & 0x000000FF00000000ULL) >>  8) |
+                   ((l91_v & 0x0000FF0000000000ULL) >> 24) |
+                   ((l91_v & 0x00FF000000000000ULL) >> 40) |
+                   ((l91_v & 0xFF00000000000000ULL) >> 56);
+        };
+        // Vector Z's class codes, rendered. Kept in step with z91_classify's contract by
+        // hand; if Z renumbers, this prints OUT-OF-RANGE rather than a wrong name, and the
+        // out-of-range counter below makes that visible instead of silent.
+        NSString *(^l91_cname)(int) = ^NSString *(int l91_c) {
+            switch (l91_c) {
+                case 0: return @"none";
+                case 1: return @"kernel-text-band";
+                case 2: return @"kernel-data-band";
+                case 3: return @"all-ones-noise";
+                case 4: return @"sign-extension-noise";
+                default: break;
+            }
+            return @"OUT-OF-RANGE";
+        };
+        // ── THE DUMPER ───────────────────────────────────────────────────────────────
+        // There is NO private hex dumper in this vector. Vector Z publishes z91_dump(),
+        // self-certified in the same run, and a second hand-rolled dumper is exactly how
+        // this project acquired five slightly-different pointer predicates that nobody
+        // could certify. z91_dump writes EVERY row to the fsynced log and applies its own
+        // run-wide UI cap, reporting what it withheld.
+        //
+        // What this vector adds on top of it is the PER-LEAF CAP the task requires:
+        // z91_dump is handed at most l91_DUMP_CAP bytes of any one leaf and the remainder
+        // is counted and reported. "We printed 192 of 1024 bytes" and "the value was 192
+        // bytes" are different statements and a reader must be able to tell them apart.
+        // NOTE the capped bytes WERE still scanned: the cap is on printing only, and
+        // z91_scan always receives the whole buffer.
+        //
+        // THE COUNTER IS NAMED FOR WHAT IT COUNTS (rule E).      [carries L-16, part 2]
+        // It is l91_bytes_offered_to_dump, not "bytes dumped", because z91_dump stops
+        // early if isr_stopped() fires mid-dump. The number of rows it actually wrote is
+        // Z's to publish and this vector does not reach into Z's bookkeeping to guess at
+        // it. What this vector can state is exactly how many bytes it handed over.
+
+        // ── state ────────────────────────────────────────────────────────────────────
+        BOOL      l91_aborted      = NO;    // set ONLY when a loop broke with work left
+        long      l91_calls        = 0;     // sysctl(2) calls issued DIRECTLY by this vector
+        long      l91_libc_calls   = 0;     // sysctl(2) calls issued for us by sysctlnametomib
+        NSString *l91_verdict      = @"NOT_EVALUATED";
+        NSString *l91_oracle_verdict = @"NOT_EVALUATED";
+        NSString *l91_band_verdict   = @"NOT_EVALUATED";
+        NSString *l91_usc_verdict    = @"NOT_EVALUATED";
+        NSString *l91_reatt_verdict  = @"NOT_EVALUATED";
+        NSString *l91_shape_verdict  = @"NOT_EVALUATED";
+
+        // THE INSTRUMENT GATE. Vector Z runs before this vector and publishes its own
+        // certification. If the scanner is not certified, this vector STILL reads the
+        // bytes, still prints them and still reports the lengths and errnos — none of
+        // which depend on Z — but every BAND count it publishes becomes NOT_EVALUATED
+        // rather than zero. A zero from an uncertified instrument is not a negative
+        // result; it is a silence, and JB90-A printed answers off a failing positive
+        // control exactly once and the adjudication caught it.
+        int l91_scanner_ok = (z91_scanner_trustworthy == 1) ? 1 : 0;
+        // BARE LITERAL, NOT stringWithFormat:.                        [carries L-STYLE-1]
+        // An earlier draft routed this constant banner through the varargs formatter with
+        // no arguments. It compiled and was harmless on the day, but the moment anyone
+        // edits a '%' into the text -- a per-cent sign in one of the Spanish summary lines
+        // is exactly the edit this file attracts -- it reads a garbage vararg off the
+        // stack. Every constant line in this block goes to l91_note directly; the checker
+        // for this is in the self-check, and it found no zero-argument format call left.
+        l91_note(@"JB91-L: ===== VECTOR L: READ THE PERMITTED LEAVES AND LOOK AT THE BYTES =====");
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: scanner gate z91_scanner_trustworthy=%d -> band counts are %@",
+            z91_scanner_trustworthy,
+            (l91_scanner_ok == 1) ? @"MEASURED" : @"NOT_EVALUATED (lengths, errnos and dumps are unaffected)"]);
+        l91_note(@"JB91-L: PRE-COMMITTED NEGATIVE: every readable leaf holds what its name implies, zero band hits, the four EPERM leaves stay EPERM, the invented names come back ENOENT. That outcome is the expected one and is still worth having.");
+        l91_note(@"JB91-L: NOTE ON OUR OWN BRIEF: JB90's device log says LEAF READ OK (16), not 20. Four more rows (hw.memsize, hw.cpufamily, hw.target, hw.product) were destroyed by its detail cap and appear in NO list, so their read state is NOT_EVALUATED, not readable. This vector measures all four.");
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // L1 — THE CONTROL JB90 OMITTED.  *** REPORTED FIRST: IT GATES EVERYTHING ***
+        //
+        // JB90-C submitted 40 real names to {0,3} and reported "38 resolved, 0 denied" as
+        // if that measured the kernel's namespace. It measured nothing of the sort unless
+        // the oracle can also say NO. JB90-B proved the cost of skipping this control: a
+        // nonexistent sandbox operation was ALLOWED at filter 13 in 4 of 4 cells, which
+        // retroactively voided JB89-A's entire filter-13 result. The same trap is sitting
+        // under Vector C's 38/40 and nobody has sprung it.
+        //
+        // (JB90-C did return ENOENT for two REAL names, vm.compressor_mode and
+        // debug.lowpri_throttle_duration, which is weak prior evidence that the oracle can
+        // refuse. It is not the control: those names are plausible and may simply be
+        // absent from a RELEASE kernel, so their ENOENT is consistent BOTH with a resolver
+        // that walks the tree AND with one that fails on anything it has not seen. Only an
+        // invented name separates the two.)
+        //
+        // SIX invented names, chosen so the failure modes are distinguishable:
+        //   1,2  unknown ROOT         — the task's two names; the basic false-positive test
+        //   3    real root, bogus leaf — does it reject below a node it knows?
+        //   4    TRUNCATED prefix of a real name  — does it prefix-match?
+        //   5    real name + a suffix             — does it longest-prefix-match?
+        //   6    a CHILD of a real leaf           — does it walk past a terminal node?
+        // Names 4,5,6 are the sharp ones: a resolver that "helpfully" matched would be
+        // indistinguishable from a correct one on names 1 and 2 alone.
+        //
+        // POSITIVE CONTROL: kern.ostype and hw.machine MUST resolve. If they do not, the
+        // oracle is not answering at all in this run and the invented-name result is
+        // NOT_EVALUATED — an ENOENT from a dead oracle proves nothing.
+        //
+        // VERDICT BRANCHES AND THE DATA THAT REACHES EACH (rule B — proved reachable
+        // BEFORE the ladder was written):
+        //   POSITIVE_CONTROL_FAILED   <- {0,3} EPERMs this run (JB90-C's S1 shows the
+        //                                other four meta nodes already do EPERM, so a
+        //                                policy change making {0,3} join them reaches it)
+        //   ORACLE_FABRICATES         <- any invented name returns rc==0 with >=1 oid int
+        //   DISCRIMINATES             <- all six return ENOENT (the expected branch)
+        //   NEITHER_RESOLVED_NOR_ENOENT <- e.g. ENAMETOOLONG on a long name, EINVAL on a
+        //                                malformed one, EPERM on a denied one; all are
+        //                                errnos sysctl_sysctl_name2oid can produce
+        //   NOT_EVALUATED_PARTIAL     <- isr_stopped() fires mid-sweep
+        // ══════════════════════════════════════════════════════════════════════════════
+        NSArray<NSString *> *l91_invented = @[
+            @"ZZZZ.not.a.sysctl",            // unknown root
+            @"QQQQ.no.such.node.7391",       // unknown root, deeper
+            @"kern.zzzz_no_such_leaf_7391",  // real root, invented leaf
+            @"kern.ostyp",                   // truncated prefix of kern.ostype
+            @"kern.ostypeX",                 // kern.ostype plus a suffix
+            @"kern.ostype.extra"             // a child of a real LEAF
+        ];
+        NSArray<NSString *> *l91_posctl = @[ @"kern.ostype", @"hw.machine" ];
+        int l91_inv_tried      = 0;
+        int l91_inv_resolved   = 0;   // THE COLLAPSE COUNTER. Named for what it counts.
+        int l91_inv_enoent     = 0;
+        int l91_inv_denied     = 0;
+        int l91_inv_other      = 0;
+        int l91_inv_read_ok    = 0;   // a fabricated oid that then YIELDED BYTES
+        int l91_inv_read_skipped = 0; // fabricated oid outside the bound we will query
+        int l91_pos_tried      = 0;
+        int l91_pos_resolved   = 0;
+        NSMutableArray<NSString *> *l91_l1_rows = [NSMutableArray array];
+
+        for (int l91_pi = 0; l91_pi < (int)[l91_posctl count]; l91_pi++) {
+            if (isr_stopped()) { l91_aborted = YES; break; }
+            @autoreleasepool {
+                const char *l91_pnm = [l91_posctl[l91_pi] UTF8String];
+                int l91_q[2];
+                l91_q[0] = l91_META_ROOT;
+                l91_q[1] = l91_META_NAME2OID;
+                char l91_inbuf[l91_NAME_BUF];
+                memset(l91_inbuf, 0, sizeof(l91_inbuf));
+                size_t l91_inlen = strlen(l91_pnm);
+                if (l91_inlen >= sizeof(l91_inbuf)) { l91_inlen = sizeof(l91_inbuf) - 1; }
+                memcpy(l91_inbuf, l91_pnm, l91_inlen);
+                int l91_ob[l91_OID_SLOTS];
+                memset(l91_ob, 0, sizeof(l91_ob));
+                size_t l91_olen = (size_t)l91_CTL_MAXNAME * sizeof(int);   // IN/OUT: reset here
+                errno = 0;
+                int l91_rc  = sysctl(l91_q, 2, l91_ob, &l91_olen, l91_inbuf, l91_inlen);
+                int l91_er  = (l91_rc == 0) ? 0 : errno;
+                l91_calls++;
+                l91_pos_tried++;
+                size_t l91_ne = (l91_rc == 0) ? (l91_olen / sizeof(int)) : 0;
+                if (l91_ne > (size_t)l91_CTL_MAXNAME) { l91_ne = (size_t)l91_CTL_MAXNAME; }
+                if (l91_rc == 0 && l91_ne >= 1) { l91_pos_resolved++; }
+                NSString *l91_r = [NSString stringWithFormat:
+                    @"JB91-L: L1 POSCTL %@ rc=%d errno=%@ oid=%@ (MUST resolve)",
+                    l91_posctl[l91_pi], l91_rc, l91_errcell(l91_rc, l91_er),
+                    (l91_rc == 0 && l91_ne >= 1) ? l91_oidstr(l91_ob, l91_ne) : @"<none>"];
+                [l91_l1_rows addObject:l91_r];
+                l91_note(l91_r);                       // decisive: never capped
+            }
+        }
+
+        for (int l91_ii = 0; l91_ii < (int)[l91_invented count]; l91_ii++) {
+            if (isr_stopped()) { l91_aborted = YES; break; }
+            @autoreleasepool {
+                const char *l91_inm = [l91_invented[l91_ii] UTF8String];
+                int l91_q[2];
+                l91_q[0] = l91_META_ROOT;
+                l91_q[1] = l91_META_NAME2OID;
+                char l91_inbuf[l91_NAME_BUF];
+                memset(l91_inbuf, 0, sizeof(l91_inbuf));
+                size_t l91_inlen = strlen(l91_inm);
+                if (l91_inlen >= sizeof(l91_inbuf)) { l91_inlen = sizeof(l91_inbuf) - 1; }
+                memcpy(l91_inbuf, l91_inm, l91_inlen);
+                int l91_ob[l91_OID_SLOTS];
+                memset(l91_ob, 0, sizeof(l91_ob));
+                size_t l91_olen = (size_t)l91_CTL_MAXNAME * sizeof(int);   // IN/OUT: reset here
+                errno = 0;
+                int l91_rc = sysctl(l91_q, 2, l91_ob, &l91_olen, l91_inbuf, l91_inlen);
+                int l91_er = (l91_rc == 0) ? 0 : errno;
+                l91_calls++;
+                l91_inv_tried++;
+
+                NSString *l91_otxt = @"<none>";
+                NSString *l91_cls  = @"NOT_EVALUATED";
+                size_t l91_ne = 0;
+                if (l91_rc == 0) {
+                    l91_ne = l91_olen / sizeof(int);
+                    if (l91_ne > (size_t)l91_CTL_MAXNAME) { l91_ne = (size_t)l91_CTL_MAXNAME; }
+                }
+                if (l91_rc == 0 && l91_ne >= 1) {
+                    l91_inv_resolved++;
+                    l91_otxt = l91_oidstr(l91_ob, l91_ne);
+                    l91_cls  = @"RESOLVED_A_NAME_THAT_CANNOT_EXIST";
+                    // It fabricated an oid. Find out whether that oid also yields bytes —
+                    // "it invents numbers" and "it invents numbers that READ" are two very
+                    // different magnitudes of broken, and only one of them is measurable
+                    // from here.
+                    //
+                    // BOUNDED, BECAUSE THIS IS THE ONE CALL IN THE VECTOR WHOSE TARGET THE
+                    // VECTOR DID NOT CHOOSE.                           [carries L-15]
+                    // By construction this branch runs only when the oracle has just been
+                    // shown to fabricate, so its OID is the least trustworthy number in the
+                    // run. newp is NULL, so nothing is written and the zero-risk rule is not
+                    // breached either way — but a sysctl READ handler is arbitrary kernel
+                    // code selected BY THE KERNEL, and some read handlers do work rather
+                    // than copy a value. The bound costs nothing: the question this read
+                    // exists to settle ("does it invent numbers that also yield bytes?") is
+                    // answered just as well inside it.
+                    //   namelen 2..CTL_MAXNAME  — sysctl(2) rejects <2 on arity anyway (L3)
+                    //   root 1..9               — a real top-level root, never a meta node
+                    BOOL l91_rb_safe = (l91_ne >= (size_t)l91_CTL_MINNAME)
+                                    && (l91_ne <= (size_t)l91_CTL_MAXNAME)
+                                    && (l91_ob[0] > 0)
+                                    && (l91_ob[0] <= l91_RB_ROOT_MAX);
+                    if (!l91_rb_safe) {
+                        l91_inv_read_skipped++;
+                        l91_note([NSString stringWithFormat:
+                            @"JB91-L: L1 FABRICATED OID NOT READ BACK %@ oid=%@ -- outside the bound this vector will query (namelen %d..%d, root 1..%d, never a meta node). The FABRICATION is recorded; whether THIS invented OID also yields bytes is NOT_EVALUATED BY CHOICE, not by failure.",
+                            l91_invented[l91_ii], l91_otxt, (int)l91_CTL_MINNAME,
+                            (int)l91_CTL_MAXNAME, (int)l91_RB_ROOT_MAX]);
+                    } else {
+                        unsigned char l91_iv[l91_VAL_BUF];
+                        memset(l91_iv, 0, sizeof(l91_iv));
+                        size_t l91_ivlen = sizeof(l91_iv);                 // IN/OUT: reset here
+                        errno = 0;
+                        int l91_irc = sysctl(l91_ob, (u_int)l91_ne, l91_iv, &l91_ivlen, NULL, 0);
+                        int l91_ier = (l91_irc == 0) ? 0 : errno;
+                        l91_calls++;
+                        if (l91_ispermitted(l91_irc, l91_ier)) { l91_inv_read_ok++; }
+                        l91_note([NSString stringWithFormat:
+                            @"JB91-L: L1 *** FABRICATED OID READ-BACK *** %@ oid=%@ rc=%d errno=%@ len=%@",
+                            l91_invented[l91_ii], l91_otxt, l91_irc,
+                            l91_errcell(l91_irc, l91_ier),
+                            l91_lenstr(l91_irc, l91_ier, l91_ivlen)]);
+                    }
+                } else if (l91_rc == 0) {
+                    // rc==0 with zero ints back: the handler answered but gave no oid. Not
+                    // a fabrication; a degenerate answer. Its own bucket, as rule A demands.
+                    l91_inv_other++;
+                    l91_otxt = @"<zero-length>";
+                    l91_cls  = @"DEGENERATE_RC0_NO_OID";
+                } else if (l91_er == ENOENT) {
+                    l91_inv_enoent++;
+                    l91_cls = @"ENOENT_CORRECTLY_REJECTED";
+                } else if (l91_isdenial(l91_er)) {
+                    l91_inv_denied++;
+                    l91_cls = @"DENIED_ON_THE_RESOLVE";
+                } else {
+                    l91_inv_other++;
+                    l91_cls = @"ANSWERED_OTHER_ERRNO";
+                }
+                NSString *l91_r = [NSString stringWithFormat:
+                    @"JB91-L: L1 INVENTED %@ rc=%d errno=%@ oid=%@ -> %@",
+                    l91_invented[l91_ii], l91_rc, l91_errcell(l91_rc, l91_er), l91_otxt, l91_cls];
+                [l91_l1_rows addObject:l91_r];
+                l91_note(l91_r);                       // decisive: never capped
+            }
+        }
+
+        if (l91_pos_tried < l91_N_POSCTL || l91_inv_tried < l91_N_INVENTED) {
+            l91_oracle_verdict = ((l91_pos_tried == 0) && (l91_inv_tried == 0))
+                               ? @"NOT_EVALUATED" : @"NOT_EVALUATED_PARTIAL";
+        } else if (l91_pos_resolved < l91_N_POSCTL) {
+            // Positive control failed: EVERY reading from this instrument is NOT_EVALUATED.
+            l91_oracle_verdict = @"NOT_EVALUATED_POSITIVE_CONTROL_FAILED";
+        } else if (l91_inv_resolved > 0) {
+            l91_oracle_verdict = @"ORACLE_FABRICATES_INVENTED_NAME_RESOLVED";
+        } else if (l91_inv_enoent == l91_N_INVENTED) {
+            l91_oracle_verdict = @"ORACLE_DISCRIMINATES_ALL_6_INVENTED_ENOENT";
+        } else {
+            l91_oracle_verdict = @"ORACLE_REJECTS_BUT_NOT_ALWAYS_WITH_ENOENT";
+        }
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: L1 ORACLE CONTROL verdict=%@ | posctl %d/%d resolved | invented tried=%d resolved=%d enoent=%d denied=%d other=%d fabricated_oid_read=%d read_skipped_by_bound=%d",
+            l91_oracle_verdict, l91_pos_resolved, (int)l91_N_POSCTL,
+            l91_inv_tried, l91_inv_resolved, l91_inv_enoent, l91_inv_denied,
+            l91_inv_other, l91_inv_read_ok, l91_inv_read_skipped]);
+
+        // THE CONSEQUENCE LINE, GATED ON THE CONTROL AND NOT ON ONE COUNTER. [carries L-02]
+        // An earlier draft branched on l91_inv_resolved alone, which printed the
+        // affirmative conclusion ("the oracle rejected every invented name, so JB90-C's
+        // 38-of-40 stands") in three states where it is unsupported: a FAILED positive
+        // control, a sweep that never ran, and a run where names were rejected with
+        // something other than ENOENT. inv_resolved==0 over an EMPTY SET is not a
+        // rejection of anything. Rule D: a control that failed or did not run yields no
+        // reading — that is the JB90 Vector A defect, and it is not repeated here.
+        if (l91_inv_resolved > 0) {
+            l91_note(@"JB91-L: L1 CONSEQUENCE: name2oid resolved a name that cannot exist. JB90-C's 38-of-40 measures NOTHING about this build's tree and every sysctl reading downstream of that oracle is withdrawn, exactly as filter 13 was withdrawn in JB90-B.");
+        } else if ([l91_oracle_verdict hasPrefix:@"NOT_EVALUATED"]) {
+            l91_note([NSString stringWithFormat:
+                @"JB91-L: L1 CONSEQUENCE: NOT_EVALUATED (%@). The oracle control did not pass, so THIS RUN PUBLISHES NO STATEMENT ABOUT THE NAMESPACE. An ENOENT from an oracle that could not resolve kern.ostype or hw.machine proves nothing, and a zero invented-resolve count over %d of %d names tried is not a rejection. JB90-C's 38-of-40 is neither confirmed nor withdrawn by this vector.",
+                l91_oracle_verdict, l91_inv_tried, (int)l91_N_INVENTED]);
+        } else if (l91_inv_enoent == l91_N_INVENTED) {
+            l91_note(@"JB91-L: L1 CONSEQUENCE: the oracle resolved kern.ostype and hw.machine and rejected ALL SIX invented names with ENOENT, including a truncated prefix, a suffixed name and a child of a real leaf. It is discriminating BY NAME against THIS BUILD'S tree, so JB90-C's 38-of-40 stands as a measurement of the namespace (NOT of read permission, which is measured separately below).");
+        } else {
+            l91_note([NSString stringWithFormat:
+                @"JB91-L: L1 CONSEQUENCE: PARTIAL. No invented name resolved, so the oracle is NOT fabricating and JB90-C's 38-of-40 is not withdrawn. But %d of %d invented names were rejected with something other than ENOENT (denied=%d other=%d), and a denial or an EINVAL does not show the resolver walking the tree by name. This run therefore does not certify the oracle either; it only fails to break it.",
+                l91_inv_tried - l91_inv_enoent, l91_inv_tried, l91_inv_denied, l91_inv_other]);
+        }
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // L2 — JB90'S 40-NAME TABLE, REPRODUCED.
+        //
+        // Same names, same order (IOSurfaceResearch.m:68238-68290), so the two runs are
+        // row-comparable. What is NEW here is the l91_decisive column: the four names
+        // JB90's 24-line cap destroyed (hw.memsize, hw.cpufamily, hw.target, hw.product)
+        // are marked DECISIVE so their rows bypass the UI cap entirely, and so are the
+        // four EPERM re-attempt subjects, the userland negative control and the
+        // verbatim-string subjects.
+        //
+        // l91_jb90_o0/o1 carries the OID JB90's report printed for the four denied names.
+        // READ THE HEDGE: the JB90 artifact we have is an edited digest, so a disagreement
+        // between that number and this run's resolve is NOT evidence that the kernel's
+        // tree changed — it is equally well evidence that the digest is wrong. The row
+        // reports the disagreement and names both possibilities; it draws no conclusion.
+        // ══════════════════════════════════════════════════════════════════════════════
+        typedef struct {
+            const char *l91_nm;
+            int l91_sub;        // l91_SUB_*
+            int l91_decisive;   // 1 -> row and dump header bypass the UI cap
+            int l91_reatt;      // 1 -> one of the four EPERM re-attempt subjects
+            int l91_jb90_o0;    // OID element 0 as JB90 reported it, else -1
+            int l91_jb90_o1;    // OID element 1 as JB90 reported it, else -1
+            int l91_negctl;     // 1 -> the real-world userland negative control
+            int l91_verbatim;   // 1 -> also print the whole value as a C string
+        } l91_name_t;
+        const l91_name_t l91_names[] = {
+            // ordinary controls: must read on any unprivileged iOS app
+            { "kern.ostype",                   l91_SUB_KERN,     1, 0, -1,  -1, 0, 0 },
+            { "kern.osrelease",                l91_SUB_KERN,     1, 0, -1,  -1, 0, 0 },
+            { "hw.machine",                    l91_SUB_HW,       1, 0, -1,  -1, 0, 0 },
+            // the four JB90 measured as EPERM by name AND by numeric OID
+            { "kern.slide",                    l91_SUB_KERN,     1, 1,  1, 182, 0, 0 },
+            { "kern.bootargs",                 l91_SUB_KERN,     1, 1,  1, 138, 0, 0 },
+            { "kern.uuid",                     l91_SUB_KERN,     1, 1,  1, 130, 0, 0 },
+            { "kern.bootsessionuuid",          l91_SUB_KERN,     1, 1,  1, 167, 0, 0 },
+            // kern.* neighbours
+            { "kern.osversion",                l91_SUB_KERN,     0, 0, -1,  -1, 0, 0 },
+            { "kern.osproductversion",         l91_SUB_KERN,     0, 0, -1,  -1, 0, 0 },
+            // 102 bytes in JB90 and never printed. Decisive + verbatim: it names the xnu
+            // build, and a build tag is reporting hygiene, NOT a slide (see scope).
+            { "kern.version",                  l91_SUB_KERN,     1, 0, -1,  -1, 0, 1 },
+            { "kern.willshutdown",             l91_SUB_KERN,     0, 0, -1,  -1, 0, 0 },
+            { "kern.monotonicclock",           l91_SUB_KERN,     0, 0, -1,  -1, 0, 0 },
+            { "kern.osvariant_status",         l91_SUB_KERN,     1, 0, -1,  -1, 0, 0 },
+            { "kern.development",              l91_SUB_KERN,     0, 0, -1,  -1, 0, 0 },
+            { "kern.secure_kernel",            l91_SUB_KERN,     0, 0, -1,  -1, 0, 0 },
+            { "kern.hostname",                 l91_SUB_KERN,     0, 0, -1,  -1, 0, 1 },
+            { "kern.boottime",                 l91_SUB_KERN,     0, 0, -1,  -1, 0, 0 },
+            { "kern.securelevel",              l91_SUB_KERN,     0, 0, -1,  -1, 0, 0 },
+            { "kern.maxvnodes",                l91_SUB_KERN,     0, 0, -1,  -1, 0, 0 },
+            // 8 bytes, a REAL userland address from the live kernel: the negative control
+            // for the scanner's userland band (Z phase 1 tested that band only with a
+            // synthetic constant).
+            { "kern.usrstack64",               l91_SUB_KERN,     1, 0, -1,  -1, 1, 0 },
+            { "kern.procname",                 l91_SUB_KERN,     0, 0, -1,  -1, 0, 0 },
+            { "kern.hv_support",               l91_SUB_KERN,     0, 0, -1,  -1, 0, 0 },
+            { "kern.osbuildconfig",            l91_SUB_KERN,     0, 0, -1,  -1, 0, 0 },
+            { "security.mac.proc_enforce",     l91_SUB_SECURITY, 0, 0, -1,  -1, 0, 0 },
+            { "security.mac.vnode_enforce",    l91_SUB_SECURITY, 0, 0, -1,  -1, 0, 0 },
+            { "security.mac.device_enforce",   l91_SUB_SECURITY, 0, 0, -1,  -1, 0, 0 },
+            { "security.mac.sandbox.sentinel", l91_SUB_SECURITY, 1, 0, -1,  -1, 0, 0 },
+            { "vm.page_free_count",            l91_SUB_VM,       0, 0, -1,  -1, 0, 0 },
+            { "vm.pages",                      l91_SUB_VM,       0, 0, -1,  -1, 0, 0 },
+            { "vm.compressor_mode",            l91_SUB_VM,       0, 0, -1,  -1, 0, 0 },
+            { "vm.swapusage",                  l91_SUB_VM,       0, 0, -1,  -1, 0, 0 },
+            { "vm.shared_region_trace_level",  l91_SUB_VM,       0, 0, -1,  -1, 0, 0 },
+            { "debug.lowpri_throttle_enabled",    l91_SUB_DEBUG, 0, 0, -1,  -1, 0, 0 },
+            { "debug.lowpri_throttle_duration",   l91_SUB_DEBUG, 0, 0, -1,  -1, 0, 0 },
+            { "debug.lowpri_throttle_max_iosize", l91_SUB_DEBUG, 0, 0, -1,  -1, 0, 0 },
+            { "hw.model",                      l91_SUB_HW,       0, 0, -1,  -1, 0, 0 },
+            // THE FOUR JB90'S DETAIL CAP DESTROYED. Decisive, so it cannot happen twice.
+            { "hw.memsize",                    l91_SUB_HW,       1, 0, -1,  -1, 0, 0 },
+            { "hw.cpufamily",                  l91_SUB_HW,       1, 0, -1,  -1, 0, 0 },
+            { "hw.target",                     l91_SUB_HW,       1, 0, -1,  -1, 0, 1 },
+            { "hw.product",                    l91_SUB_HW,       1, 0, -1,  -1, 0, 1 }
+        };
+        _Static_assert(sizeof(l91_names) / sizeof(l91_names[0]) == (size_t)l91_N_NAMES,
+                       "VECTOR L: l91_N_NAMES does not match the table; the per-name stores would overflow");
+
+        // Count the re-attempt subjects FROM THE TABLE rather than trusting the constant,
+        // so the two can never drift apart and L5's cardinality test stays honest.
+        int l91_reatt_in_table = 0;
+        for (int l91_t = 0; l91_t < l91_N_NAMES; l91_t++) {
+            if (l91_names[l91_t].l91_reatt == 1) { l91_reatt_in_table++; }
+        }
+
+        int    l91_oid_store[l91_N_NAMES][l91_CTL_MAXNAME];
+        size_t l91_oid_len[l91_N_NAMES];
+        int    l91_oid_ok[l91_N_NAMES];
+        int    l91_leaf_rc[l91_N_NAMES];
+        int    l91_leaf_err[l91_N_NAMES];
+        size_t l91_leaf_len[l91_N_NAMES];       // bytes HELD. Only meaningful when rc==0.
+        size_t l91_leaf_oldlenp[l91_N_NAMES];   // raw IN/OUT value after the call (see l91_lenstr)
+        int    l91_leaf_band[l91_N_NAMES];
+        memset(l91_oid_store,   0, sizeof(l91_oid_store));
+        memset(l91_oid_len,     0, sizeof(l91_oid_len));
+        memset(l91_oid_ok,      0, sizeof(l91_oid_ok));
+        memset(l91_leaf_len,    0, sizeof(l91_leaf_len));
+        memset(l91_leaf_oldlenp, 0, sizeof(l91_leaf_oldlenp));
+        for (int l91_k = 0; l91_k < l91_N_NAMES; l91_k++) {
+            l91_leaf_rc[l91_k]   = -99;  // NOT_EVALUATED sentinel, not zero (rule A)
+            l91_leaf_err[l91_k]  = -99;
+            // -1, NOT 0. A leaf that was denied was never scanned, and printing band=0
+            // beside it would read as "scanned, found nothing" — a silence dressed as a
+            // negative, which is the precise mistake this whole vector exists to undo.
+            l91_leaf_band[l91_k] = -1;
+        }
+
+        // resolve-side counters
+        int l91_n_tried      = 0;
+        int l91_n_resolved   = 0;   // resolved AND queryable (>= 2 oid elements)
+        int l91_n_degenerate = 0;   // rc==0 but fewer than one int came back
+        int l91_n_short_oid  = 0;   // rc==0 with exactly ONE element: cannot be queried
+        int l91_n_enoent     = 0;
+        int l91_n_denied     = 0;
+        int l91_n_other      = 0;
+        int l91_mib_xchecked = 0;
+        int l91_mib_mismatch = 0;
+        int l91_jb90_oid_compared  = 0;
+        int l91_jb90_oid_disagreed = 0;
+        // leaf-side counters
+        int l91_leaves_tried   = 0;
+        int l91_leaves_read    = 0;
+        int l91_leaves_denied  = 0;
+        int l91_leaves_enoent  = 0;
+        int l91_leaves_other   = 0;
+        int l91_leaves_empty   = 0;   // rc==0, zero bytes: a successful read of nothing
+        int l91_leaves_trunc   = 0;   // ENOMEM: permitted, value longer than our buffer
+        // byte-side counters. THESE are the numbers that make a negative admissible.
+        unsigned long long l91_bytes_read          = 0;  // total bytes the kernel handed us
+        unsigned long long l91_bytes_offered_dump  = 0;  // bytes handed to z91_dump
+        unsigned long long l91_bytes_withheld_dump = 0;  // bytes suppressed by l91_DUMP_CAP
+        unsigned long long l91_windows        = 0;   // stride-4 windows classified
+        unsigned long long l91_cls_none    = 0;
+        unsigned long long l91_cls_text    = 0;      // class 1
+        unsigned long long l91_cls_data    = 0;      // class 2
+        unsigned long long l91_cls_allones = 0;
+        unsigned long long l91_cls_signext = 0;
+        unsigned long long l91_cls_oor     = 0;      // z91_classify returned outside 0..4
+        int l91_leaves_with_band = 0;
+        // A leaf of 1..7 bytes holds ZERO 8-byte windows. It cannot be scanned at all, and
+        // recording band=0 for it would be the exact error this vector was written to
+        // undo. On this device that is MOST OF THE TABLE, not a corner case: JB90's own
+        // readable list gives ostype(7) osrelease(7) osversion(7) osproductversion(5)
+        // monotonicclock(4) development(4) secure_kernel(4) maxvnodes(4) hw.model(6) —
+        // nine of sixteen under eight bytes. It has to be visible in the headline.
+        int l91_leaves_too_short = 0;                // 1..7 bytes: no window exists
+        int l91_leaves_scanned   = 0;                // >= 8 bytes AND the walk COMPLETED
+        int l91_walk_abandoned   = 0;                // >= 8 bytes but a stop cut the walk
+        unsigned long long l91_bytes_in_scannable = 0;
+        int l91_scan_calls   = 0;                    // z91_scan invocations
+        // TWO REFUSAL BUCKETS, NOT ONE.                      [carries L-14, L-LEDGER-1]
+        // z91_scan returns -1 for a NULL buffer, for a buffer under one 8-byte window, and
+        // for a walk abandoned on a stop. On this device the short-leaf case will DOMINATE
+        // (nine of JB90's sixteen readable leaves are 4..7 bytes), and it is entirely
+        // expected. A NULL buffer or an abandoned walk is an INSTRUMENT EVENT. Printing
+        // one number for both would put the expected case where a reader looks for the
+        // instrument failing.
+        int l91_scan_refused_short = 0;              // leaf under 8 bytes: EXPECTED
+        int l91_scan_refused_other = 0;              // NULL or stop-abandoned: AN EVENT
+        int l91_scan_agree   = 0;                    // z91_scan hits == our own walk's hits
+        int l91_scan_disagree = 0;                   // ...and the times they did not
+        int l91_ledger_guard_fail = 0;               // per-call ledger delta != expectation
+        unsigned long long l91_scan_bytes_handed = 0;
+        unsigned long long l91_scan_bytes_ok     = 0; // bytes on calls that returned >= 0
+        // Z's ledger, sampled across the block boundary. Declared long long with an
+        // explicit cast: Z currently declares `long`, the asserts above pin that, and the
+        // wider local type means a future Z change cannot silently narrow the arithmetic.
+        long long l91_ledger_before = (long long)z91_bytes_examined;
+        // 8-byte endianness guard, counted rather than appended to a row string
+        int l91_u64_band_asread = 0;                 // 8-byte leaves banded AS THE KERNEL WROTE THEM
+        int l91_u64_band_bswap  = 0;                 // banded ONLY after byte reversal
+        // re-read determinism (the check here that can genuinely fail on this build)
+        int l91_reread_tried   = 0;
+        int l91_reread_same    = 0;
+        int l91_reread_changed = 0;
+        int l91_reread_failed  = 0;
+        // userland negative control
+        int      l91_usc_measured  = 0;
+        int      l91_usc_class     = -1;     // -1 == NOT_EVALUATED, never 0 (rule A)
+        int      l91_usc_canonical = -1;
+        int      l91_usc_aligned   = -1;
+        uint64_t l91_usc_value     = 0ULL;
+
+        NSMutableArray<NSString *> *l91_rows       = [NSMutableArray array];
+        NSMutableArray<NSString *> *l91_dumps      = [NSMutableArray array];
+        NSMutableArray<NSString *> *l91_bandvals   = [NSMutableArray array];
+        NSMutableArray<NSString *> *l91_verbatims  = [NSMutableArray array];
+
+        int l91_sub_resolved[l91_N_SUBTREES];
+        int l91_sub_permitted[l91_N_SUBTREES];
+        int l91_sub_denied[l91_N_SUBTREES];
+        int l91_sub_enoent[l91_N_SUBTREES];
+        int l91_sub_other[l91_N_SUBTREES];
+        memset(l91_sub_resolved,  0, sizeof(l91_sub_resolved));
+        memset(l91_sub_permitted, 0, sizeof(l91_sub_permitted));
+        memset(l91_sub_denied,    0, sizeof(l91_sub_denied));
+        memset(l91_sub_enoent,    0, sizeof(l91_sub_enoent));
+        memset(l91_sub_other,     0, sizeof(l91_sub_other));
+        NSArray<NSString *> *l91_subnames = @[ @"kern.*", @"hw.*", @"vm.*", @"debug.*", @"security.*" ];
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // L3 — RESOLVE, READ BY NUMERIC OID, AND LOOK AT THE BYTES.
+        //
+        // Per name: {0,3} resolve -> libc cross-check -> read the leaf AT THE NUMERIC OID
+        // -> hex+ASCII dump -> hand the buffer to the certified scanner -> stride-4
+        // classify with the certified predicate -> re-read and compare.
+        //
+        // A ONE-ELEMENT OID IS NOT QUERIED.                           [carries L-11]
+        // xnu's sys_sysctl opens with
+        //     if (uap->namelen > CTL_MAXNAME || uap->namelen < 2) { return EINVAL; }
+        // (kern_newsysctl.c:2026) — an ARITY rejection taken BEFORE copyin, before any
+        // policy check and before the tree is touched. JB90's own S4 measured exactly this
+        // on this device: "kern.ostype truelen=2: len=1 -> EINVAL". Issuing a one-element
+        // query anyway would file OUR malformed call as the kernel's answer ABOUT THAT
+        // NAME, inflate l91_leaves_other, and feed L7's shape table a cell the kernel never
+        // produced. It is the mirror of the bug the libc cross-check below exists to catch.
+        //
+        // THE SCANNER CALL, AND WHY THERE ARE TWO WALKS.
+        // z91_scan is Vector Z's published, self-certified block. EVERY buffer of at least
+        // one window goes through it, so Z's bytes-examined ledger is non-zero for this
+        // run — that count is the precondition Z's own admissibility rule sets before a
+        // sibling's silence may be read as a negative, and JB90's figure for it was zero.
+        //
+        // This vector ALSO walks each buffer itself, with the same certified predicate
+        // z91_classify, because printing a hit needs its OFFSET and its VALUE and z91_scan
+        // returns only a count. The two hit counts are compared — but see L6: that
+        // comparison is a GUARD, not a check, and it is labelled as one there rather than
+        // advertised as this vector's cross-check.
+        // ══════════════════════════════════════════════════════════════════════════════
+        for (int l91_i = 0; l91_i < l91_N_NAMES; l91_i++) {
+            // Hoisted out of the loop header so an early stop is RECORDED, not merely
+            // obeyed: breaking here means names remain, so the sweep is genuinely partial.
+            if (isr_stopped()) { l91_aborted = YES; break; }
+            @autoreleasepool {
+                const char *l91_nm = l91_names[l91_i].l91_nm;
+                int  l91_sub = l91_names[l91_i].l91_sub;
+                BOOL l91_dec = (l91_names[l91_i].l91_decisive == 1);
+
+                // ---- resolve through {0,3} ------------------------------------------
+                int l91_q[2];
+                l91_q[0] = l91_META_ROOT;
+                l91_q[1] = l91_META_NAME2OID;
+                char l91_inbuf[l91_NAME_BUF];
+                memset(l91_inbuf, 0, sizeof(l91_inbuf));
+                size_t l91_inlen = strlen(l91_nm);
+                if (l91_inlen >= sizeof(l91_inbuf)) { l91_inlen = sizeof(l91_inbuf) - 1; }
+                memcpy(l91_inbuf, l91_nm, l91_inlen);
+                int l91_ob[l91_OID_SLOTS];
+                memset(l91_ob, 0, sizeof(l91_ob));
+                size_t l91_olen = (size_t)l91_CTL_MAXNAME * sizeof(int);   // IN/OUT: reset here
+                errno = 0;
+                int l91_rrc = sysctl(l91_q, 2, l91_ob, &l91_olen, l91_inbuf, l91_inlen);
+                int l91_rer = (l91_rrc == 0) ? 0 : errno;
+                l91_calls++;
+                l91_n_tried++;
+
+                NSString *l91_otxt = @"<none>";
+                size_t l91_ne = 0;
+                if (l91_rrc == 0) {
+                    l91_ne = l91_olen / sizeof(int);
+                    if (l91_ne > (size_t)l91_CTL_MAXNAME) { l91_ne = (size_t)l91_CTL_MAXNAME; }
+                    for (size_t l91_k = 0; l91_k < l91_ne; l91_k++) {
+                        l91_oid_store[l91_i][l91_k] = l91_ob[l91_k];
+                    }
+                    l91_oid_len[l91_i] = l91_ne;
+                    // QUERYABLE, not merely resolved: see the L-11 note above.
+                    l91_oid_ok[l91_i]  = (l91_ne >= (size_t)l91_CTL_MINNAME) ? 1 : 0;
+                    if (l91_ne >= (size_t)l91_CTL_MINNAME) {
+                        l91_otxt = l91_oidstr(l91_ob, l91_ne);
+                        l91_n_resolved++;
+                        l91_sub_resolved[l91_sub]++;
+                    } else if (l91_ne == 1) {
+                        l91_n_short_oid++;
+                        l91_otxt = l91_oidstr(l91_ob, l91_ne);
+                        l91_note([NSString stringWithFormat:
+                            @"JB91-L: L3 OID TOO SHORT TO QUERY %s oid=%@ (1 element). sysctl(2) rejects namelen<2 on ARITY before it reaches the tree (kern_newsysctl.c:2026; JB90-C S4 measured this on this device). No read is attempted: issuing one would record OUR call-shape error as the kernel's answer about this name. Leaf state NOT_EVALUATED.",
+                            l91_nm, l91_otxt]);
+                    } else {
+                        l91_otxt = @"<zero-length>";
+                        l91_n_degenerate++;
+                    }
+                } else if (l91_rer == ENOENT) {
+                    l91_n_enoent++;
+                } else if (l91_isdenial(l91_rer)) {
+                    l91_n_denied++;
+                } else {
+                    l91_n_other++;
+                }
+
+                // ---- libc cross-check -----------------------------------------------
+                // sysctlnametomib() is {0,3} underneath, so this does NOT independently
+                // test kernel policy and is not reported as if it did. What it CAN catch
+                // is OUR call shape: Libc's sizep is an ELEMENT count while raw sysctl's
+                // oldlenp is a BYTE count, and a mix-up there is the bug this exists for.
+                // It issues a REAL sysctl(2) to the very meta node this vector is
+                // auditing, so it is counted — just counted apart, in l91_libc_calls,
+                // because its shape is not ours to choose.          [carries L-16, part 1]
+                if (l91_oid_ok[l91_i] == 1) {
+                    int l91_mib[l91_OID_SLOTS];
+                    memset(l91_mib, 0, sizeof(l91_mib));
+                    size_t l91_mibn = (size_t)l91_CTL_MAXNAME;   // ELEMENTS, per Libc
+                    errno = 0;
+                    int l91_mrc = sysctlnametomib(l91_nm, l91_mib, &l91_mibn);
+                    l91_libc_calls++;
+                    if (l91_mrc == 0) {
+                        l91_mib_xchecked++;
+                        BOOL l91_same = (l91_mibn == l91_ne);
+                        if (l91_same) {
+                            for (size_t l91_k = 0; l91_k < l91_mibn; l91_k++) {
+                                if (l91_mib[l91_k] != l91_oid_store[l91_i][l91_k]) { l91_same = NO; break; }
+                            }
+                        }
+                        if (!l91_same) {
+                            l91_mib_mismatch++;
+                            l91_note([NSString stringWithFormat:
+                                @"JB91-L: L3 CROSSCHECK FAILED %s raw{0,3}=%@ libc=%@ -- our call shape is wrong, not the kernel",
+                                l91_nm, l91_otxt, l91_oidstr(l91_mib, l91_mibn)]);
+                        }
+                    }
+                }
+
+                // ---- compare against the OID JB90 reported, where it reported one ----
+                if (l91_names[l91_i].l91_jb90_o0 >= 0 && l91_oid_ok[l91_i] == 1) {
+                    l91_jb90_oid_compared++;
+                    BOOL l91_agrees = (l91_ne == 2)
+                                   && (l91_oid_store[l91_i][0] == l91_names[l91_i].l91_jb90_o0)
+                                   && (l91_oid_store[l91_i][1] == l91_names[l91_i].l91_jb90_o1);
+                    if (!l91_agrees) {
+                        l91_jb90_oid_disagreed++;
+                        l91_note([NSString stringWithFormat:
+                            @"JB91-L: L3 OID DISAGREES WITH JB90 REPORT %s now=%@ jb90=%d.%d -- NOTE the JB90 artifact is an edited digest, so this is EITHER a tree change OR a digest error and this line does NOT choose between them",
+                            l91_nm, l91_otxt, l91_names[l91_i].l91_jb90_o0,
+                            l91_names[l91_i].l91_jb90_o1]);
+                    }
+                }
+
+                // ---- read the leaf AT THE NUMERIC OID --------------------------------
+                NSString *l91_state = @"NOT_TRIED";
+                NSString *l91_extra = @"";
+                if (l91_oid_ok[l91_i] == 1) {
+                    int l91_leafq[l91_OID_SLOTS];
+                    memset(l91_leafq, 0, sizeof(l91_leafq));
+                    for (size_t l91_k = 0; l91_k < l91_ne; l91_k++) {
+                        l91_leafq[l91_k] = l91_oid_store[l91_i][l91_k];
+                    }
+                    unsigned char l91_val[l91_VAL_BUF];
+                    memset(l91_val, 0, sizeof(l91_val));
+                    size_t l91_vlen = sizeof(l91_val);                 // IN/OUT: reset here
+                    errno = 0;
+                    int l91_lrc = sysctl(l91_leafq, (u_int)l91_ne, l91_val, &l91_vlen, NULL, 0);
+                    int l91_ler = (l91_lrc == 0) ? 0 : errno;
+                    l91_calls++;
+                    l91_leaves_tried++;
+                    l91_leaf_rc[l91_i]  = l91_lrc;
+                    l91_leaf_err[l91_i] = l91_ler;
+                    // The raw IN/OUT value, whatever the kernel did or did not do to it.
+                    // l91_lenstr is the only thing allowed to render it, and it renders
+                    // it as a LENGTH on exactly one path.
+                    l91_leaf_oldlenp[l91_i] = l91_vlen;
+
+                    if (l91_lrc == 0) {
+                        l91_leaf_len[l91_i] = l91_vlen;
+                        l91_state = (l91_vlen == 0) ? @"READ_OK_EMPTY" : @"READ_OK";
+                        if (l91_vlen == 0) { l91_leaves_empty++; }
+                    } else if (l91_ler == ENOMEM) {
+                        // Permitted, value longer than l91_VAL_BUF. The kernel may or may
+                        // not have filled the buffer; treat the CONTENT as unmeasured and
+                        // scan nothing, because scanning a buffer whose fill state we did
+                        // not establish is how a probe invents bytes. It still counts as a
+                        // PERMITTED name for the subtree shape table in L7 — dropping it
+                        // there would quietly shrink a subtree's answering set.
+                        //
+                        // The write-back is KEPT (l91_leaf_oldlenp above) and reported as a
+                        // raw datum, NOT as a size: see l91_lenstr's comment, which settles
+                        // against kern_newsysctl.c what that number actually is.
+                        l91_leaf_len[l91_i] = 0;   // bytes HELD is zero. It is not a size.
+                        l91_state = @"READ_PERMITTED_TRUNCATED_CONTENT_NOT_MEASURED";
+                        l91_leaves_trunc++;
+                        l91_sub_permitted[l91_sub]++;
+                        l91_note([NSString stringWithFormat:
+                            @"JB91-L: L3 TRUNCATED %s oid=%@ ENOMEM: the read was PERMITTED and the value is longer than our %d-byte buffer. oldlenp_written=%lu is the handler's PROGRESS (xnu returns ENOMEM from sysctl_old_user at :1643 BEFORE advancing oldidx, and userland_sysctl reports oldidx at :2197), so it is NOT the leaf's size and is not published as one. CONTENT NOT_EVALUATED; nothing from this leaf was scanned.",
+                            l91_nm, l91_otxt, (int)l91_VAL_BUF, (unsigned long)l91_vlen]);
+                    } else if (l91_isdenial(l91_ler)) {
+                        l91_state = @"LEAF_DENIED";
+                        l91_leaves_denied++;
+                        l91_sub_denied[l91_sub]++;
+                    } else if (l91_ler == ENOENT) {
+                        l91_state = @"LEAF_ENOENT";
+                        l91_leaves_enoent++;
+                        l91_sub_enoent[l91_sub]++;
+                    } else {
+                        l91_state = @"LEAF_OTHER";
+                        l91_leaves_other++;
+                        l91_sub_other[l91_sub]++;
+                    }
+
+                    if (l91_lrc == 0) {
+                        // l91_leaves_read counts ONLY leaves whose CONTENT we hold. The
+                        // ENOMEM leaves are permitted but their bytes are unmeasured, and
+                        // a counter must not be named for something it does not count.
+                        l91_leaves_read++;
+                        l91_sub_permitted[l91_sub]++;
+                        l91_bytes_read += (unsigned long long)l91_vlen;
+                    }
+
+                    // ---- THE INTRODUCTION JB90 NEVER MADE ---------------------------
+                    if (l91_lrc == 0 && l91_vlen > 0) {
+                        // 1. hand the buffer to the shared certified scanner and KEEP ITS
+                        //    ANSWER. z91_scan returns the band-hit count, or -1 meaning
+                        //    NOT_EVALUATED (NULL, shorter than one window, or abandoned on
+                        //    a stop). -1 is a refusal, never a zero: a caller that prints
+                        //    "no pointers" after a -1 is printing a silence it has not
+                        //    earned, which is the failure this whole round exists to stop.
+                        //
+                        //    The ledger is sampled IMMEDIATELY around the call so the
+                        //    per-call delta can be checked against Z's published contract.
+                        NSString *l91_scan_label = [NSString stringWithFormat:@"L:%s", l91_nm];
+                        long long l91_lb = (long long)z91_bytes_examined;
+                        int l91_zhits = z91_scan(l91_val, l91_vlen, l91_scan_label);
+                        long long l91_la = (long long)z91_bytes_examined;
+                        l91_scan_calls++;
+                        l91_scan_bytes_handed += (unsigned long long)l91_vlen;
+
+                        // ACCEPTANCE IS GATED ON GEOMETRY WE CAN SEE, NOT ONLY ON Z'S
+                        // RETURN CODE.                       [carries L-LEDGER-1, L-14]
+                        // l91_scan_bytes_ok is this vector's half of the LEDGER GUARD, so
+                        // it must mirror Z's rule exactly: Z credits the full handed-in
+                        // length on a COMPLETED walk and leaves the ledger untouched on
+                        // every refusal. A buffer under one window has no walk to complete.
+                        // Z as published already returns -1 for len<8 (author_Z.m:235), so
+                        // today both conditions agree; gating on the geometry too means the
+                        // tally stays correct even if that return value ever changes, and
+                        // it is what lets the two refusal buckets be named honestly.
+                        if (l91_vlen < 8) {
+                            l91_scan_refused_short++;
+                        } else if (l91_zhits < 0) {
+                            l91_scan_refused_other++;
+                        } else {
+                            l91_scan_bytes_ok += (unsigned long long)l91_vlen;
+                        }
+
+                        // PER-CALL LEDGER GUARD. Z's contract: delta == length handed in on
+                        // a completed walk, delta == 0 on any refusal. This is a GUARD and
+                        // not a check — it is an identity inside Z as published — and it is
+                        // labelled as one here rather than dressed up (rule E). It would
+                        // fire if a future Z credited partial walks, credited refusals, or
+                        // credited a different quantity. IT CANNOT DETECT A STRIDE OR BOUND
+                        // DIFFERENCE: Z credits BYTES HANDED IN, not windows walked, so a
+                        // Z that strided 8 would move the ledger by exactly the same
+                        // amount. Z's own phase 2b is where the stride is certified, against
+                        // a 4-misaligned plant; this vector relies on that and does not
+                        // re-derive it, because a sixth hand-rolled walk is how this project
+                        // got five pointer predicates nobody could certify.
+                        long long l91_dexp = (l91_zhits >= 0 && l91_vlen >= 8)
+                                           ? (long long)l91_vlen : 0LL;
+                        if ((l91_la - l91_lb) != l91_dexp) {
+                            l91_ledger_guard_fail++;
+                            l91_note([NSString stringWithFormat:
+                                @"JB91-L: L3 *** LEDGER GUARD TRIPPED *** %s handed=%lu z91_scan=%d z_ledger_delta=%lld expected=%lld -- Z credited a different quantity than its published contract; no byte tally in this vector may be believed",
+                                l91_nm, (unsigned long)l91_vlen, l91_zhits,
+                                (l91_la - l91_lb), l91_dexp]);
+                        }
+
+                        // 2. our own stride-4 walk over the SAME certified predicate, so
+                        //    a hit can be printed with its offset and its value. Stride 4
+                        //    and not 8 because a 64-bit pointer preceded by a uint32 is
+                        //    invisible to an 8-stride walk.
+                        //
+                        //    THE WALK IS STOP-GUARDED AND ITS TALLIES ARE LOCAL.
+                        //                                                 [carries L-08]
+                        //    Z tests isr_stopped() on every window and ABANDONS rather than
+                        //    return a partial count, "because a partial count is a
+                        //    readable-looking negative over a buffer that was never
+                        //    finished". An unguarded walk here would apply the OPPOSITE
+                        //    policy to the SAME bytes: it would keep going, fold partial
+                        //    class counts into the run-wide tallies, record a band figure
+                        //    and claim the leaf as scanned — and the hit comparison that
+                        //    might have caught the divergence is itself skipped on that
+                        //    path, because Z returned -1. The leaf would publish band=0 and
+                        //    count as scanned. That is a silence dressed as a negative, the
+                        //    one outcome this vector exists to prevent. So: per-leaf
+                        //    tallies accumulate LOCALLY and are folded into the run-wide
+                        //    counters only if the walk finished.
+                        unsigned long long l91_lw = 0;
+                        unsigned long long l91_lc[5] = { 0ULL, 0ULL, 0ULL, 0ULL, 0ULL };
+                        unsigned long long l91_loor = 0;
+                        int l91_lband = 0;
+                        int l91_labandoned = 0;
+                        long l91_first_off = -1;
+                        uint64_t l91_first_val = 0ULL;
+                        int l91_first_cls = -1;
+                        for (size_t l91_so = 0; l91_so + 8 <= l91_vlen; l91_so += 4) {
+                            if (isr_stopped()) { l91_labandoned = 1; l91_aborted = YES; break; }
+                            uint64_t l91_w = 0ULL;
+                            memcpy(&l91_w, l91_val + l91_so, 8);
+                            int l91_c = z91_classify(l91_w);
+                            l91_lw++;
+                            if (l91_c >= 0 && l91_c <= 4) { l91_lc[l91_c]++; } else { l91_loor++; }
+                            if (l91_c == 1 || l91_c == 2) {
+                                l91_lband++;
+                                if (l91_first_off < 0) {
+                                    l91_first_off = (long)l91_so;
+                                    l91_first_val = l91_w;
+                                    l91_first_cls = l91_c;
+                                }
+                            }
+                        }
+                        if (l91_labandoned) {
+                            // NOTHING from a partial walk enters any tally. The band cell
+                            // stays at its -1 NOT_EVALUATED sentinel and the leaf is NOT
+                            // counted as scanned.
+                            l91_walk_abandoned++;
+                            l91_note([NSString stringWithFormat:
+                                @"JB91-L: L3 WALK ABANDONED ON STOP %s len=%lu windows_done=%llu -- no band figure, no class counts and no scanned-leaf credit are recorded for this leaf. It is NOT_EVALUATED, not zero.",
+                                l91_nm, (unsigned long)l91_vlen, l91_lw]);
+                        } else if (l91_lw == 0ULL) {
+                            // 1..7 bytes. No 8-byte window exists, so NOTHING was examined
+                            // and the band cell stays at its -1 NOT_EVALUATED sentinel.
+                            l91_leaves_too_short++;
+                        } else {
+                            l91_cls_none    += l91_lc[0];
+                            l91_cls_text    += l91_lc[1];
+                            l91_cls_data    += l91_lc[2];
+                            l91_cls_allones += l91_lc[3];
+                            l91_cls_signext += l91_lc[4];
+                            l91_cls_oor     += l91_loor;
+                            l91_windows     += l91_lw;
+                            l91_leaves_scanned++;
+                            l91_bytes_in_scannable += (unsigned long long)l91_vlen;
+                            l91_leaf_band[l91_i] = l91_lband;
+                        }
+
+                        // HIT-COUNT COMPARISON. Kept, but see L6: it is a GUARD against a
+                        // future edit to either loop, NOT a check, because in the
+                        // pre-committed negative both walks return zero on every leaf and
+                        // 0 == 0 tests nothing. It is reported under that name.
+                        if (l91_zhits >= 0 && l91_lw > 0ULL && l91_labandoned == 0) {
+                            if (l91_zhits == l91_lband) {
+                                l91_scan_agree++;
+                            } else {
+                                l91_scan_disagree++;
+                                l91_note([NSString stringWithFormat:
+                                    @"JB91-L: L3 *** SCANNER DISAGREEMENT *** %s len=%lu z91_scan=%d l91_walk=%d -- two walks over one certified predicate disagree; every band figure in this vector is now suspect",
+                                    l91_nm, (unsigned long)l91_vlen, l91_zhits, l91_lband]);
+                            }
+                        }
+
+                        // A BAND HIT IS GATED ON Z'S CERTIFICATE, ON THE LINE AND NOT ONLY
+                        // IN THE VERDICT.                                  [carries L-07]
+                        // The INSTRUMENT GATE above promises that an uncertified scanner
+                        // makes every band count NOT_EVALUATED. An ungated banner would
+                        // still have printed "*** BAND WORD IN A READABLE LEAF ***" with a
+                        // count, an offset, a value and a class name while
+                        // z91_scanner_trustworthy was 0, and the hedge would have lived
+                        // several hundred lines away in the verdict. That is JB90 Vector A
+                        // printing answers off a failing positive control. The bytes are
+                        // still printed either way — they are facts — but they are not
+                        // called a band hit and they do not enter any counter a verdict
+                        // reads.
+                        if (l91_lband > 0 && l91_labandoned == 0) {
+                            l91_dec = YES;   // never routine, never capped, either way
+                            NSString *l91_bv = [NSString stringWithFormat:
+                                @"%s%@ +%ld 0x%016llX %@", l91_nm,
+                                (l91_scanner_ok == 1) ? @"" : @"(UNCERTIFIED)",
+                                l91_first_off, (unsigned long long)l91_first_val,
+                                l91_cname(l91_first_cls)];
+                            [l91_bandvals addObject:l91_bv];
+                            if (l91_scanner_ok == 1) {
+                                l91_leaves_with_band++;
+                                l91_note([NSString stringWithFormat:
+                                    @"JB91-L: L3 *** BAND WORD IN A READABLE LEAF *** %s oid=%@ hits=%d first@+%ld val=0x%016llX class=%@ -- Z's rule: ONE value is NOT a slide, this is a candidate for corroboration and nothing more",
+                                    l91_nm, l91_otxt, l91_lband, l91_first_off,
+                                    (unsigned long long)l91_first_val, l91_cname(l91_first_cls)]);
+                            } else {
+                                l91_note([NSString stringWithFormat:
+                                    @"JB91-L: L3 NOT_EVALUATED(scanner uncertified): %s oid=%@ produced %d word(s) the UNCERTIFIED classifier would have banded, first@+%ld val=0x%016llX. z91_scanner_trustworthy=0, so THIS IS NOT A BAND HIT AND NOT A FINDING -- it is the raw value, printed because the bytes are facts, and it enters neither leaves_with_band nor any verdict.",
+                                    l91_nm, l91_otxt, l91_lband, l91_first_off,
+                                    (unsigned long long)l91_first_val]);
+                            }
+                        }
+
+                        // 3. the 8-byte special case: print the whole value as one word,
+                        //    as read and byte-swapped, and classify BOTH. A kernel pointer
+                        //    stored little-endian and read as a big-endian word (or the
+                        //    reverse) classifies as none; running both forms is what stops
+                        //    an endianness mistake from being published as a negative.
+                        //
+                        //    AND THE GUARD'S OWN RESULT REACHES A COUNTER.   [carries L-13]
+                        //    Appending a suffix to one row was not enough: a byte-reversed
+                        //    band hit incremented nothing, never promoted the row out of
+                        //    the UI cap, never entered a verdict and was absent from
+                        //    results, so the vector could watch its own endianness guard
+                        //    fire and still publish a clean negative with nothing in any
+                        //    tally to contradict it.
+                        if (l91_vlen == 8) {
+                            uint64_t l91_w8 = 0ULL;
+                            memcpy(&l91_w8, l91_val, 8);
+                            uint64_t l91_s8 = l91_bswap64(l91_w8);
+                            int l91_c8  = z91_classify(l91_w8);
+                            int l91_cs8 = z91_classify(l91_s8);
+                            NSString *l91_w8line = [NSString stringWithFormat:
+                                @"JB91-L: L3 U64 %s asread=0x%016llX [%@] bswap=0x%016llX [%@]",
+                                l91_nm, (unsigned long long)l91_w8, l91_cname(l91_c8),
+                                (unsigned long long)l91_s8, l91_cname(l91_cs8)];
+                            [l91_dumps addObject:l91_w8line];
+                            l91_note(l91_w8line);   // 8-byte leaves are always decisive
+                            if (l91_c8 == 1 || l91_c8 == 2) { l91_u64_band_asread++; }
+                            if ((l91_cs8 == 1 || l91_cs8 == 2) && !(l91_c8 == 1 || l91_c8 == 2)) {
+                                l91_u64_band_bswap++;
+                                l91_dec = YES;
+                                l91_note([NSString stringWithFormat:
+                                    @"JB91-L: L3 *** BYTE-REVERSED BAND WORD *** %s asread=0x%016llX [%@] bswap=0x%016llX [%@] -- the endianness guard FIRED. This is NOT a band hit in the bytes as the kernel wrote them and is NOT counted as one; it means the as-read negative for this leaf must not be quoted without this line beside it.",
+                                    l91_nm, (unsigned long long)l91_w8, l91_cname(l91_c8),
+                                    (unsigned long long)l91_s8, l91_cname(l91_cs8)]);
+                            }
+                            if (l91_c8 == 1 || l91_c8 == 2 || l91_cs8 == 1 || l91_cs8 == 2) {
+                                l91_extra = @" U64_BANDED_IN_ONE_OR_BOTH_ORDERS";
+                            }
+                        }
+
+                        // 4. the userland negative control.
+                        if (l91_names[l91_i].l91_negctl == 1 && l91_vlen == 8) {
+                            uint64_t l91_u = 0ULL;
+                            memcpy(&l91_u, l91_val, 8);
+                            l91_usc_value     = l91_u;
+                            l91_usc_measured  = 1;
+                            l91_usc_class     = z91_classify(l91_u);
+                            // canonical userland on arm64 iOS: the top 17 bits clear.
+                            l91_usc_canonical = ((l91_u >> 47) == 0ULL && l91_u != 0ULL) ? 1 : 0;
+                            l91_usc_aligned   = ((l91_u & 0x3FFFULL) == 0ULL) ? 1 : 0;
+                        }
+
+                        // 5. the verbatim string, for the leaves whose value IS a string.
+                        if (l91_names[l91_i].l91_verbatim == 1) {
+                            char l91_vstr[l91_VAL_BUF + 1];
+                            memset(l91_vstr, 0, sizeof(l91_vstr));
+                            size_t l91_cpy = (l91_vlen < (size_t)l91_VAL_BUF) ? l91_vlen : (size_t)l91_VAL_BUF;
+                            memcpy(l91_vstr, l91_val, l91_cpy);
+                            int l91_subst = 0;
+                            for (size_t l91_k = 0; l91_k < l91_cpy; l91_k++) {
+                                // Every byte outside printable ASCII becomes '.'. Two
+                                // reasons, both load-bearing: a newline would break the
+                                // one-record-per-line log format, and %s in
+                                // -stringWithFormat: decodes as UTF-8 on iOS, so a single
+                                // invalid byte can make the WHOLE formatted string come
+                                // back nil and silently delete the record. The hex dump
+                                // printed alongside carries the raw truth; the count of
+                                // substituted bytes is reported so this line can never be
+                                // mistaken for the literal value.
+                                unsigned char l91_vb = (unsigned char)l91_vstr[l91_k];
+                                if (l91_vb < 0x20 || l91_vb > 0x7E) { l91_vstr[l91_k] = '.'; l91_subst++; }
+                            }
+                            NSString *l91_vl = [NSString stringWithFormat:
+                                @"JB91-L: L3 VERBATIM %s (%lu bytes, %d non-printable bytes shown as '.') = \"%s\"",
+                                l91_nm, (unsigned long)l91_vlen, l91_subst, l91_vstr];
+                            [l91_verbatims addObject:l91_vl];
+                            l91_note(l91_vl);   // verbatim subjects are decisive by table
+                        }
+
+                        // 6. the hex + ASCII dump, through Z's certified dumper, capped
+                        //    per leaf at l91_DUMP_CAP bytes. The capped bytes were still
+                        //    SCANNED above; only the printing is capped, and the number of
+                        //    bytes withheld is counted and reported.
+                        size_t l91_dumplen = (l91_vlen > (size_t)l91_DUMP_CAP)
+                                           ? (size_t)l91_DUMP_CAP : l91_vlen;
+                        l91_bytes_withheld_dump += (unsigned long long)(l91_vlen - l91_dumplen);
+                        l91_bytes_offered_dump  += (unsigned long long)l91_dumplen;
+                        NSString *l91_dh = [NSString stringWithFormat:
+                            @"JB91-L: L3 DUMP %s oid=%@ len=%lu offering=%lu capped_out=%lu band=%@",
+                            l91_nm, l91_otxt, (unsigned long)l91_vlen,
+                            (unsigned long)l91_dumplen,
+                            (unsigned long)(l91_vlen - l91_dumplen),
+                            (l91_labandoned == 1) ? @"NOT_EVALUATED(walk abandoned on stop)"
+                                                  : ((l91_lw == 0ULL)
+                                                     ? @"NOT_EVALUATED(buffer < one window)"
+                                                     : ((l91_scanner_ok == 1)
+                                                        ? [NSString stringWithFormat:@"%d", l91_lband]
+                                                        : @"NOT_EVALUATED(scanner uncertified)"))];
+                        [l91_dumps addObject:l91_dh];
+                        if (l91_dec) { l91_note(l91_dh); }
+                        else { l91_emit(l91_dh, [NSString stringWithFormat:@"DUMPHDR %s", l91_nm]); }
+                        z91_dump(l91_val, l91_dumplen,
+                                 [NSString stringWithFormat:@"L:%s", l91_nm]);
+
+                        // 7. re-read and compare. THE CHECK IN THIS VECTOR THAT CAN
+                        //    GENUINELY FAIL ON PHYSICALLY VARYING DATA: a second read of
+                        //    the same OID can come back with a different length or
+                        //    different bytes (a counter leaf, a clock, a racing string),
+                        //    and if it does, the dump above is a snapshot and must not be
+                        //    quoted as a constant. It can also fail outright, which is its
+                        //    own cell. Nothing in this comparison is an identity: the two
+                        //    buffers come from two separate trips through the kernel.
+                        unsigned char l91_val2[l91_VAL_BUF];
+                        memset(l91_val2, 0, sizeof(l91_val2));
+                        size_t l91_vlen2 = sizeof(l91_val2);            // IN/OUT: reset here
+                        errno = 0;
+                        int l91_rc2 = sysctl(l91_leafq, (u_int)l91_ne, l91_val2, &l91_vlen2, NULL, 0);
+                        int l91_er2 = (l91_rc2 == 0) ? 0 : errno;
+                        l91_calls++;
+                        l91_reread_tried++;
+                        if (l91_rc2 != 0) {
+                            l91_reread_failed++;
+                            l91_note([NSString stringWithFormat:
+                                @"JB91-L: L3 REREAD FAILED %s first{rc=0 len=%lu} second{rc=%d errno=%@ len=%@} -- the read path is not stable and this leaf's dump is not reproducible",
+                                l91_nm, (unsigned long)l91_vlen, l91_rc2,
+                                l91_errcell(l91_rc2, l91_er2),
+                                l91_lenstr(l91_rc2, l91_er2, l91_vlen2)]);
+                        } else if (l91_vlen2 == l91_vlen && memcmp(l91_val, l91_val2, l91_vlen) == 0) {
+                            l91_reread_same++;
+                        } else {
+                            l91_reread_changed++;
+                            l91_note([NSString stringWithFormat:
+                                @"JB91-L: L3 REREAD CHANGED %s len %lu -> %lu : this leaf is a SNAPSHOT, not a constant, and its dump above must be read as one sample",
+                                l91_nm, (unsigned long)l91_vlen, (unsigned long)l91_vlen2]);
+                        }
+                    }
+                }
+
+                // THREE STATES in the band column AND in the length column, never two.
+                //                                             [carries L-OUT-2, L-04]
+                // A leaf we never scanned (denied, ENOENT, truncated, one-element OID) and
+                // a leaf we scanned and found nothing in are different facts, and so is a
+                // leaf scanned with an uncertified classifier, and so is a leaf whose walk
+                // a stop cut short. Printing 0 for all of them is how JB90's run-wide
+                // "kptr=0" came to mean nothing. The LENGTH cell is governed by the same
+                // rule: a denied leaf has no length, because xnu returned before writing
+                // oldlenp, and the zero sitting in that slot is our memset.
+                NSString *l91_bandtxt;
+                if (l91_leaf_band[l91_i] < 0) {
+                    l91_bandtxt = @"NOT_EVALUATED(not scanned)";
+                } else if (l91_scanner_ok != 1) {
+                    l91_bandtxt = @"NOT_EVALUATED(scanner uncertified)";
+                } else {
+                    l91_bandtxt = [NSString stringWithFormat:@"%d", l91_leaf_band[l91_i]];
+                }
+                NSString *l91_row = [NSString stringWithFormat:
+                    @"%s [%@] resolve{rc=%d errno=%@ oid=%@} leaf{rc=%d errno=%@ len=%@ %@} band=%@%@",
+                    l91_nm, l91_subnames[l91_sub],
+                    l91_rrc, l91_errname(l91_rer), l91_otxt,
+                    l91_leaf_rc[l91_i], l91_errcell(l91_leaf_rc[l91_i], l91_leaf_err[l91_i]),
+                    l91_lenstr(l91_leaf_rc[l91_i], l91_leaf_err[l91_i], l91_leaf_oldlenp[l91_i]),
+                    l91_state, l91_bandtxt, l91_extra];
+                [l91_rows addObject:l91_row];
+                NSString *l91_rowline = [NSString stringWithFormat:@"JB91-L: L3 %@", l91_row];
+                if (l91_dec) { l91_note(l91_rowline); }
+                else { l91_emit(l91_rowline, [NSString stringWithFormat:@"ROW %s", l91_nm]); }
+
+                // House-style watchdog yield: five sibling vectors share this dispatch
+                // block and up to 160 syscalls run back to back here.
+                if ((l91_n_tried % 16) == 0) { usleep(150); }
+            }
+        }
+
+        // ── the suppressed-names trailer. JB90 LOST FOUR ROWS HERE AND DID NOT KNOW. ──
+        // Decisive, uncapped, and it NAMES what it withheld; the lines themselves are
+        // already on disk because l91_emit writes before it caps.
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: UI CAP REPORT cap=%d routine_lines_shown=%d suppressed_from_UI=%d (all %d are in Documents/JB91-recover.log, fsynced)",
+            (int)l91_DETAIL_CAP, l91_ui_lines, l91_suppressed, l91_suppressed]);
+        if (l91_suppressed > 0) {
+            l91_note([NSString stringWithFormat:@"JB91-L: SUPPRESSED LABELS: %@",
+                      [l91_suppressed_labels componentsJoinedByString:@", "]]);
+        }
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // L4 — THE USERLAND NEGATIVE CONTROL, ADJUDICATED.
+        //
+        // kern.usrstack64 is eight bytes of REAL address produced by the live kernel for
+        // this very process. Vector Z's phase 1 tested the userland band with a synthetic
+        // constant (0x00000001041A8000); this is the same test against a value nobody in
+        // this process chose.
+        //
+        // THE ORDERING IS THE FIX, AND IT IS THE JB89 DEFECT AVOIDED.     [carries L-01]
+        // An earlier draft gated the FAILED branch behind l91_usc_canonical == 1. Under
+        // z91_classify exactly as Vector Z publishes it, EVERY non-zero class requires
+        // bits 63..48 set:
+        //     class 3 needs all ones;
+        //     class 4 needs (v & 0xFFFFFFFF00000000) == 0xFFFFFFFF00000000;
+        //     class 1 needs (v & 0xFFFFFFF000000000) == 0xFFFFFFF000000000;
+        //     class 2 needs (v & 0xFFFFFF0000000000) == 0xFFFFFE0000000000.
+        // Each of those forces (v >> 47) != 0, and l91_usc_canonical == 1 is DEFINED as
+        // (v >> 47) == 0 && v != 0. So "canonical AND banded" is the EMPTY SET over all
+        // 2^64 values: the FAILED branch was unreachable by construction, the PASS was
+        // produced by the canonical test rather than by the classifier, and the downstream
+        // L6 gate that voids the band reading on a failed control was dead for the same
+        // reason. That is JB89's decisive-rule-unreachable defect, in the one control the
+        // brief calls mandatory. Classify FIRST, so a non-zero class is reported whatever
+        // the value's shape.
+        //
+        // REACHABILITY (rule B): NOT_EVALUATED needs the leaf not to read 8 bytes (it is
+        // denied on some builds). FAILED_CLASSIFIER_BANDED needs a canonical value to
+        // classify non-zero — now reachable in principle, though only if Z's masks change,
+        // which is exactly what it is there to notice. FAILED_KERNEL_RETURNED_NON_USERLAND
+        // needs the kernel to hand back any 8 bytes that classify non-zero: an all-ones
+        // fill, a sign-extended small negative or a text-band word all do, and all are
+        // physically possible returns from a leaf this process did not fill. INCONCLUSIVE
+        // needs 8 bytes that are neither canonical nor banded. PASSED is the expected one.
+        // ══════════════════════════════════════════════════════════════════════════════
+        if (l91_usc_measured != 1) {
+            l91_usc_verdict = @"USRSTACK_NEGCTL_NOT_EVALUATED_LEAF_DID_NOT_READ_8_BYTES";
+        } else if (l91_usc_class != 0) {
+            l91_usc_verdict = (l91_usc_canonical == 1)
+                ? @"USRSTACK_NEGCTL_FAILED_CLASSIFIER_BANDED_A_REAL_USERLAND_ADDRESS"
+                : @"USRSTACK_NEGCTL_FAILED_KERNEL_RETURNED_A_NON_USERLAND_WORD_THAT_CLASSIFIED_NONZERO";
+        } else if (l91_usc_canonical != 1) {
+            l91_usc_verdict = @"USRSTACK_NEGCTL_INCONCLUSIVE_VALUE_NOT_USERLAND_SHAPED";
+        } else {
+            l91_usc_verdict = @"USRSTACK_NEGCTL_PASSED_REAL_USERLAND_ADDRESS_NOT_BANDED";
+        }
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: L4 USERLAND NEGATIVE CONTROL verdict=%@ value=0x%016llX class=%@ canonical=%@ aligned_0x4000=%@",
+            l91_usc_verdict, (unsigned long long)l91_usc_value,
+            (l91_usc_measured == 1) ? l91_cname(l91_usc_class) : @"NOT_EVALUATED",
+            (l91_usc_canonical < 0) ? @"NOT_EVALUATED" : ((l91_usc_canonical == 1) ? @"YES" : @"NO"),
+            (l91_usc_aligned < 0) ? @"NOT_EVALUATED" : ((l91_usc_aligned == 1) ? @"YES" : @"NO")]);
+        l91_note(@"JB91-L: L4 DECLARED NON-CHECK (rule E): 'canonical userland' and 'classifies 0' are NOT independent under z91_classify's published masks -- every banded class requires bits 63..48 set, which canonical excludes. So for a canonical value the PASS branch CANNOT FAIL. It is a GUARD on the read path, on the memcpy and on the SHAPE of what the kernel returned, NOT an independent test of Z's band masks; Z's masks remain tested only against values Z wrote itself. Saying so here is the point. The branch that CAN fire on a real kernel value is the non-canonical one, which is why the classifier is now consulted before the shape test rather than behind it.");
+        l91_note(@"JB91-L: L4 NOTE page alignment is reported as information, not as a pass condition.");
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // L5 — THE FOUR EPERM LEAVES, RE-ATTEMPTED BY NUMERIC OID.
+        //
+        // PRE-COMMITTED, IN ADVANCE, IN WRITING: kern.slide, kern.bootargs, kern.uuid and
+        // kern.bootsessionuuid will be EPERM again. Saying so before the call is what
+        // makes the repeat honest instead of hopeful. The re-attempt is still worth making
+        // because a denial that is not reproducible is a different object from a denial
+        // that is, and nothing in JB88/JB89/JB90 ever read one of these leaves twice.
+        //
+        // TWO OUTCOMES THAT ARE NOT ONE OUTCOME.                        [carries L-10]
+        // "The policy no longer denies this leaf" and "we hold kern.slide's bytes" are
+        // different magnitudes of result and only one of them is a recovered buffer.
+        // l91_ispermitted() is true for rc==0 OR ENOMEM, and ENOMEM hands back NO BYTES —
+        // so a single counter under it would have printed "*** DENIED LEAF READ ON
+        // RE-ATTEMPT ***" and driven the vector's third-highest verdict off a call that
+        // transferred nothing. They get separate counters and separate verdict strings.
+        // ══════════════════════════════════════════════════════════════════════════════
+        int l91_reatt_subjects   = 0;
+        int l91_reatt_eperm      = 0;
+        int l91_reatt_bytes      = 0;   // rc==0 WITH BYTES IN HAND: the finding counter
+        int l91_reatt_permitted  = 0;   // ENOMEM: no longer denied, but zero bytes returned
+        int l91_reatt_other      = 0;
+        int l91_reatt_unresolved = 0;
+        int l91_reatt_nondet     = 0;   // first read and second read disagreed
+        for (int l91_i = 0; l91_i < l91_N_NAMES; l91_i++) {
+            if (l91_names[l91_i].l91_reatt != 1) { continue; }
+            if (isr_stopped()) { l91_aborted = YES; break; }
+            @autoreleasepool {
+                const char *l91_nm = l91_names[l91_i].l91_nm;
+                l91_reatt_subjects++;
+                if (l91_oid_ok[l91_i] != 1) {
+                    l91_reatt_unresolved++;
+                    l91_note([NSString stringWithFormat:
+                        @"JB91-L: L5 %s NOT_EVALUATED: the name did not resolve to a queryable OID this run, so there was no numeric OID to re-attempt",
+                        l91_nm]);
+                    continue;
+                }
+                int l91_leafq[l91_OID_SLOTS];
+                memset(l91_leafq, 0, sizeof(l91_leafq));
+                for (size_t l91_k = 0; l91_k < l91_oid_len[l91_i]; l91_k++) {
+                    l91_leafq[l91_k] = l91_oid_store[l91_i][l91_k];
+                }
+                unsigned char l91_rv[l91_VAL_BUF];
+                memset(l91_rv, 0, sizeof(l91_rv));
+                size_t l91_rvlen = sizeof(l91_rv);                    // IN/OUT: reset here
+                errno = 0;
+                int l91_rc2 = sysctl(l91_leafq, (u_int)l91_oid_len[l91_i], l91_rv, &l91_rvlen, NULL, 0);
+                int l91_er2 = (l91_rc2 == 0) ? 0 : errno;
+                l91_calls++;
+                // On the pre-committed EPERM path the kernel never wrote this variable and
+                // it still holds our 1024. l91_lenstr is the only renderer allowed near it.
+                NSString *l91_rvlentxt = l91_lenstr(l91_rc2, l91_er2, l91_rvlen);
+
+                if (l91_rc2 == 0) {
+                    l91_reatt_bytes++;
+                    l91_note([NSString stringWithFormat:
+                        @"JB91-L: L5 *** DENIED LEAF READ ON RE-ATTEMPT, BYTES IN HAND *** %s oid=%@ rc=0 len=%@",
+                        l91_nm, l91_oidstr(l91_leafq, l91_oid_len[l91_i]), l91_rvlentxt]);
+                    if (l91_rvlen > 0) {
+                        // It gave bytes. Scan them, WALK them and print them: this would be
+                        // the single most important buffer the project has ever obtained.
+                        //
+                        // THE WALK IS NOT OPTIONAL HERE.                  [carries L-06]
+                        // Handing the buffer to z91_scan for a count and dropping it would
+                        // leave l91_windows, l91_cls_*, l91_leaves_scanned,
+                        // l91_bytes_in_scannable and l91_leaves_with_band blind to it; no
+                        // hit's offset, value or class would ever be printed; the byte
+                        // accounting would stop closing, because l91_bytes_read would
+                        // include these bytes while neither the scanned nor the too-short
+                        // bucket did; and L6 could publish NO_BAND_WORD_IN_ANY_SCANNABLE
+                        // _BYTE while a recovered kern.slide buffer sat unclassified.
+                        NSString *l91_lbl = [NSString stringWithFormat:@"L-reatt:%s", l91_nm];
+                        long long l91_rlb = (long long)z91_bytes_examined;
+                        int l91_zh2 = z91_scan(l91_rv, l91_rvlen, l91_lbl);
+                        long long l91_rla = (long long)z91_bytes_examined;
+                        l91_scan_calls++;
+                        l91_scan_bytes_handed += (unsigned long long)l91_rvlen;
+                        if (l91_rvlen < 8)        { l91_scan_refused_short++; }
+                        else if (l91_zh2 < 0)     { l91_scan_refused_other++; }
+                        else                      { l91_scan_bytes_ok += (unsigned long long)l91_rvlen; }
+                        long long l91_rdexp = (l91_zh2 >= 0 && l91_rvlen >= 8)
+                                            ? (long long)l91_rvlen : 0LL;
+                        if ((l91_rla - l91_rlb) != l91_rdexp) {
+                            l91_ledger_guard_fail++;
+                            l91_note([NSString stringWithFormat:
+                                @"JB91-L: L5 *** LEDGER GUARD TRIPPED *** %s handed=%lu z91_scan=%d z_ledger_delta=%lld expected=%lld",
+                                l91_nm, (unsigned long)l91_rvlen, l91_zh2,
+                                (l91_rla - l91_rlb), l91_rdexp]);
+                        }
+                        l91_bytes_read += (unsigned long long)l91_rvlen;
+                        l91_leaves_read++;   // its bytes are in bytes_read; so is the leaf
+
+                        unsigned long long l91_rw = 0;
+                        unsigned long long l91_rcl[5] = { 0ULL, 0ULL, 0ULL, 0ULL, 0ULL };
+                        unsigned long long l91_roor = 0;
+                        int l91_rband = 0;
+                        int l91_rabandoned = 0;
+                        for (size_t l91_ro = 0; l91_ro + 8 <= l91_rvlen; l91_ro += 4) {
+                            if (isr_stopped()) { l91_rabandoned = 1; l91_aborted = YES; break; }
+                            uint64_t l91_rwd = 0ULL;
+                            memcpy(&l91_rwd, l91_rv + l91_ro, 8);
+                            int l91_rc3 = z91_classify(l91_rwd);
+                            l91_rw++;
+                            if (l91_rc3 >= 0 && l91_rc3 <= 4) { l91_rcl[l91_rc3]++; } else { l91_roor++; }
+                            if (l91_rc3 == 1 || l91_rc3 == 2) {
+                                l91_rband++;
+                                NSString *l91_bv = [NSString stringWithFormat:
+                                    @"%s(reatt)%@ +%ld 0x%016llX %@", l91_nm,
+                                    (l91_scanner_ok == 1) ? @"" : @"(UNCERTIFIED)",
+                                    (long)l91_ro, (unsigned long long)l91_rwd, l91_cname(l91_rc3)];
+                                [l91_bandvals addObject:l91_bv];
+                                l91_note([NSString stringWithFormat:
+                                    @"JB91-L: L5 %@ %s +%ld 0x%016llX class=%@ -- Z's rule: ONE value is NOT a slide, this is a single-source candidate only",
+                                    (l91_scanner_ok == 1)
+                                        ? @"*** BAND WORD IN A RECOVERED DENIED LEAF ***"
+                                        : @"NOT_EVALUATED(scanner uncertified) word an UNCERTIFIED classifier would band in a recovered denied leaf:",
+                                    l91_nm, (long)l91_ro, (unsigned long long)l91_rwd,
+                                    l91_cname(l91_rc3)]);
+                            }
+                        }
+                        if (l91_rabandoned) {
+                            l91_walk_abandoned++;
+                            l91_note([NSString stringWithFormat:
+                                @"JB91-L: L5 WALK ABANDONED ON STOP %s len=%lu windows_done=%llu -- nothing from this partial walk enters any tally; NOT_EVALUATED, not zero",
+                                l91_nm, (unsigned long)l91_rvlen, l91_rw]);
+                        } else if (l91_rw == 0ULL) {
+                            l91_leaves_too_short++;
+                        } else {
+                            l91_cls_none    += l91_rcl[0];
+                            l91_cls_text    += l91_rcl[1];
+                            l91_cls_data    += l91_rcl[2];
+                            l91_cls_allones += l91_rcl[3];
+                            l91_cls_signext += l91_rcl[4];
+                            l91_cls_oor     += l91_roor;
+                            l91_windows     += l91_rw;
+                            l91_leaves_scanned++;
+                            l91_bytes_in_scannable += (unsigned long long)l91_rvlen;
+                            l91_leaf_band[l91_i] = l91_rband;
+                            if (l91_rband > 0 && l91_scanner_ok == 1) { l91_leaves_with_band++; }
+                            if (l91_zh2 >= 0) {
+                                if (l91_zh2 == l91_rband) { l91_scan_agree++; }
+                                else {
+                                    l91_scan_disagree++;
+                                    l91_note([NSString stringWithFormat:
+                                        @"JB91-L: L5 *** SCANNER DISAGREEMENT *** %s len=%lu z91_scan=%d l91_walk=%d",
+                                        l91_nm, (unsigned long)l91_rvlen, l91_zh2, l91_rband]);
+                                }
+                            }
+                        }
+                        size_t l91_dl2 = (l91_rvlen > (size_t)l91_DUMP_CAP)
+                                       ? (size_t)l91_DUMP_CAP : l91_rvlen;
+                        l91_bytes_withheld_dump += (unsigned long long)(l91_rvlen - l91_dl2);
+                        l91_bytes_offered_dump  += (unsigned long long)l91_dl2;
+                        z91_dump(l91_rv, l91_dl2, l91_lbl);
+                        l91_note([NSString stringWithFormat:
+                            @"JB91-L: L5 scanned the recovered buffer: z91_scan=%@ our_walk_windows=%@ len=%lu offered_to_dump=%lu",
+                            (l91_zh2 < 0) ? @"NOT_EVALUATED" : [NSString stringWithFormat:@"%d hits", l91_zh2],
+                            (l91_rabandoned == 1) ? @"NOT_EVALUATED(abandoned)"
+                                                  : [NSString stringWithFormat:@"%llu", l91_rw],
+                            (unsigned long)l91_rvlen, (unsigned long)l91_dl2]);
+                    }
+                } else if (l91_er2 == ENOMEM) {
+                    // PERMITTED, but ENOMEM hands back NO BYTES — only an errno and a
+                    // write-back that is not a size. This is a real and important change in
+                    // policy and it is NOT a recovered buffer.
+                    l91_reatt_permitted++;
+                    l91_note([NSString stringWithFormat:
+                        @"JB91-L: L5 *** DENIED LEAF NO LONGER DENIED (ENOMEM, ZERO BYTES RETURNED) *** %s oid=%@ len=%@ -- the refusal is gone; the CONTENT is still NOT_EVALUATED and nothing was scanned",
+                        l91_nm, l91_oidstr(l91_leafq, l91_oid_len[l91_i]), l91_rvlentxt]);
+                } else if (l91_isdenial(l91_er2)) {
+                    l91_reatt_eperm++;
+                } else {
+                    l91_reatt_other++;
+                }
+
+                // Did the two reads of the same OID agree?
+                BOOL l91_first_permitted = (l91_leaf_rc[l91_i] != -99)
+                                         && l91_ispermitted(l91_leaf_rc[l91_i], l91_leaf_err[l91_i]);
+                BOOL l91_second_permitted = l91_ispermitted(l91_rc2, l91_er2);
+                if (l91_leaf_rc[l91_i] != -99 && (l91_first_permitted != l91_second_permitted)) {
+                    l91_reatt_nondet++;
+                    l91_note([NSString stringWithFormat:
+                        @"JB91-L: L5 NON-DETERMINISTIC REFUSAL %s first{rc=%d errno=%@} second{rc=%d errno=%@}",
+                        l91_nm, l91_leaf_rc[l91_i],
+                        l91_errcell(l91_leaf_rc[l91_i], l91_leaf_err[l91_i]),
+                        l91_rc2, l91_errcell(l91_rc2, l91_er2)]);
+                }
+                l91_note([NSString stringWithFormat:
+                    @"JB91-L: L5 REATTEMPT %s oid=%@ first{rc=%d errno=%@} second{rc=%d errno=%@ len=%@}",
+                    l91_nm, l91_oidstr(l91_leafq, l91_oid_len[l91_i]),
+                    l91_leaf_rc[l91_i], l91_errcell(l91_leaf_rc[l91_i], l91_leaf_err[l91_i]),
+                    l91_rc2, l91_errcell(l91_rc2, l91_er2), l91_rvlentxt]);
+            }
+        }
+        // A VERDICT NAMING FOUR IS PRINTED ONLY OVER FOUR MEASURED CELLS.
+        //                                              [carries L-03, L-VERDICT-1]
+        // l91_reatt_subjects is incremented INSIDE the loop, after the stop guard, so a
+        // stop at the second subject leaves subjects=1, unresolved=0, eperm=1 — and the
+        // old test `eperm == subjects - unresolved` holds, printing the literal string
+        // ALL_FOUR_STILL_DENIED_AS_PRECOMMITTED over ONE cell. The same test also absorbs
+        // an unresolved subject by shrinking its own denominator: subjects=4,
+        // unresolved=1, eperm=3 satisfies 3 == 4-1 and publishes three measurements as
+        // four. Both paths put a complete-sounding string into
+        // results[@"vecL_reattempt_verdict"] while the headline ladder separately said
+        // ABORTED_INCOMPLETE, so the two published fields contradicted each other.
+        // The cardinality is now taken from the TABLE and tested explicitly.
+        //
+        // REACHABILITY: NO_SUBJECT_RESOLVED <- every subject failed to resolve.
+        // READ_ON_REATTEMPT <- any subject returns bytes. NO_LONGER_DENIED <- any returns
+        // ENOMEM. PARTIAL <- a stop, or one subject unresolved; both physically possible.
+        // ALL_FOUR <- four reached, four resolved, four EPERM (the pre-committed branch).
+        // MIXED <- four reached but one answered some other errno (ENOENT if a name left
+        // this build, EINVAL on a malformed oid).
+        if (l91_reatt_subjects == 0 || l91_reatt_subjects == l91_reatt_unresolved) {
+            l91_reatt_verdict = @"NOT_EVALUATED_NO_SUBJECT_RESOLVED";
+        } else if (l91_reatt_bytes > 0) {
+            l91_reatt_verdict = @"DENIED_LEAF_READ_ON_REATTEMPT_BYTES_IN_HAND";
+        } else if (l91_reatt_permitted > 0) {
+            l91_reatt_verdict = @"DENIED_LEAF_NO_LONGER_DENIED_BUT_NO_BYTES_RETURNED";
+        } else if (l91_reatt_subjects < l91_reatt_in_table || l91_reatt_unresolved > 0) {
+            l91_reatt_verdict = @"NOT_EVALUATED_PARTIAL_NOT_EVERY_SUBJECT_WAS_TESTED";
+        } else if (l91_reatt_eperm == l91_reatt_in_table) {
+            l91_reatt_verdict = @"ALL_FOUR_STILL_DENIED_AS_PRECOMMITTED";
+        } else {
+            l91_reatt_verdict = @"MIXED_SOME_SUBJECTS_ANSWERED_WITHOUT_DENIAL";
+        }
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: L5 COVERAGE subjects_in_table=%d subjects_reached=%d unresolved=%d -- a verdict naming four is printed ONLY when all four were reached AND resolved",
+            l91_reatt_in_table, l91_reatt_subjects, l91_reatt_unresolved]);
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: L5 RE-ATTEMPT verdict=%@ subjects=%d/%d eperm=%d read_with_bytes=%d permitted_no_bytes=%d other=%d unresolved=%d nondeterministic=%d (pre-committed: all four EPERM)",
+            l91_reatt_verdict, l91_reatt_subjects, l91_reatt_in_table, l91_reatt_eperm,
+            l91_reatt_bytes, l91_reatt_permitted, l91_reatt_other, l91_reatt_unresolved,
+            l91_reatt_nondet]);
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // L6 — THE BAND QUESTION, ADJUDICATED.
+        //
+        // Gated FIVE ways, in order: (1) Z's own certificate, (2) this vector's userland
+        // negative control, (3) agreement between Z's walk and ours, (4) Z's ledger
+        // contract, (5) a non-zero window count. Only after all five may a zero be
+        // published as a NEGATIVE RESULT instead of as a silence. The gate order is the
+        // part that matters: JB90 published "kptr=0" run-wide with ZERO windows examined,
+        // which is gate (5) failing silently and nobody noticing.
+        //
+        // REACHABILITY: SCANNER_UNCERTIFIED needs Z's gate to fail; CONTROL_FAILED needs
+        // kern.usrstack64 to classify non-zero (see L4 — now reachable, which it was not
+        // before); TWO_WALKS_DISAGREED needs z91_scan and our walk to differ on one leaf;
+        // LEDGER_CONTRACT_BROKEN needs Z to credit something other than its contract;
+        // NO_SCANNABLE_BYTES needs every readable leaf to be denied or shorter than eight
+        // bytes — NOT far-fetched, nine of JB90's sixteen readable leaves are 4 to 7
+        // bytes; BAND_PRESENT needs one classified word in band; the clean negative needs
+        // scannable bytes and no hits, the expected branch.
+        // ══════════════════════════════════════════════════════════════════════════════
+        if (l91_scanner_ok != 1) {
+            l91_band_verdict = @"BAND_NOT_EVALUATED_SCANNER_UNCERTIFIED";
+        } else if ([l91_usc_verdict hasPrefix:@"USRSTACK_NEGCTL_FAILED"]) {
+            l91_band_verdict = @"BAND_NOT_EVALUATED_USERLAND_NEGATIVE_CONTROL_FAILED";
+        } else if (l91_scan_disagree > 0) {
+            // Two walks over one certified predicate disagreed. Neither figure may be
+            // published as a result.
+            l91_band_verdict = @"BAND_NOT_EVALUATED_TWO_WALKS_DISAGREED";
+        } else if (l91_ledger_guard_fail > 0) {
+            l91_band_verdict = @"BAND_NOT_EVALUATED_Z_LEDGER_CONTRACT_BROKEN";
+        } else if (l91_windows == 0ULL) {
+            l91_band_verdict = @"BAND_NOT_EVALUATED_NO_SCANNABLE_BYTES";
+        } else if (l91_leaves_with_band > 0) {
+            l91_band_verdict = @"BAND_WORD_PRESENT_IN_A_READABLE_LEAF";
+        } else {
+            // The pre-committed expected branch. Note what it does and does not say: it
+            // is about the SCANNABLE bytes, not about every byte read, because a leaf
+            // shorter than one 8-byte window was never examined and is counted apart.
+            l91_band_verdict = @"NO_BAND_WORD_IN_ANY_SCANNABLE_BYTE_WE_WERE_PERMITTED_TO_READ";
+        }
+        // THE CONTROL'S THIRD STATE, CARRIED ONTO THE VERDICT LINE ITSELF. [carries L-12]
+        // The ladder forces NOT_EVALUATED only on a control that FAILED. A control that
+        // DID NOT RUN — kern.usrstack64 denied, or reading some length other than 8 —
+        // falls straight through to the clean negative with no mark anywhere on the one
+        // line a reader quotes. An absent control must not read exactly like a passed one.
+        // It does not void the band reading (that rests on Z's certificate, gated above),
+        // but it qualifies it, and the qualification travels with the verdict.
+        NSString *l91_band_qual     = @"";
+        BOOL      l91_band_qualified = NO;
+        if ([l91_usc_verdict hasPrefix:@"USRSTACK_NEGCTL_NOT_EVALUATED"]) {
+            l91_band_qualified = YES;
+            l91_band_qual = @" | CAVEAT: the real-world userland negative control DID NOT RUN (kern.usrstack64 did not read 8 bytes), so this band reading is licensed by Z's synthetic certification ALONE and by no kernel-supplied value";
+        } else if ([l91_usc_verdict hasPrefix:@"USRSTACK_NEGCTL_INCONCLUSIVE"]) {
+            l91_band_qualified = YES;
+            l91_band_qual = @" | CAVEAT: the userland negative control was INCONCLUSIVE (the 8 bytes were not userland-shaped), so it never acted as a userland control in this run";
+        }
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: L6 BAND verdict=%@%@ | bytes_read=%llu scannable_bytes=%llu windows=%llu leaves_scanned=%d leaves_TOO_SHORT_to_scan=%d walks_abandoned=%d leaves_with_band=%d",
+            l91_band_verdict, l91_band_qual, l91_bytes_read, l91_bytes_in_scannable,
+            l91_windows, l91_leaves_scanned, l91_leaves_too_short, l91_walk_abandoned,
+            l91_leaves_with_band]);
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: L6 CLASSES none=%llu text=%llu data=%llu allones=%llu signext=%llu out_of_range=%llu",
+            l91_cls_none, l91_cls_text, l91_cls_data, l91_cls_allones,
+            l91_cls_signext, l91_cls_oor]);
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: L6 A leaf of 1..7 bytes holds no 8-byte window and was NEVER EXAMINED: %d of the leaves we could read are in that class and their band cells read NOT_EVALUATED, not zero. Reporting them as zero is the error this vector exists to undo.",
+            l91_leaves_too_short]);
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: L6 ENDIANNESS GUARD 8-byte leaves banded as_read=%@ banded_only_after_reversal=%@",
+            (l91_scanner_ok == 1) ? [NSString stringWithFormat:@"%d", l91_u64_band_asread] : @"NOT_EVALUATED",
+            (l91_scanner_ok == 1) ? [NSString stringWithFormat:@"%d", l91_u64_band_bswap] : @"NOT_EVALUATED"]);
+        if (l91_u64_band_bswap > 0) {
+            l91_note([NSString stringWithFormat:
+                @"JB91-L: L6 THE ENDIANNESS GUARD FIRED on %d of the 8-byte leaves: a word that bands ONLY when byte-reversed. The band verdict above is about the bytes AS THE KERNEL WROTE THEM and stands as stated, but it must not be quoted without this figure beside it.",
+                l91_u64_band_bswap]);
+        }
+
+        // ── WHICH OF THESE COMPARISONS CAN ACTUALLY FAIL. SAID PLAINLY (rule E). ──
+        //                                               [carries L-09, L-WALK-1]
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: L6 GUARD (NOT A CHECK FOR THIS BUILD) z91_scan vs our own walk: agree=%d DISAGREE=%d",
+            l91_scan_agree, l91_scan_disagree]);
+        l91_note(@"JB91-L: L6 SAYING THIS PLAINLY (rule E): the two walks are not independent designs, they are the SAME algorithm transcribed -- same bound off+8<=len, same stride 4, same memcpy, same z91_classify, same 1-or-2 hit test. The only behaviour that could separate them, Z abandoning on a stop while ours ran on, is excluded twice over: this comparison is gated on zhits>=0 and an abandoned Z walk returns -1, and our own walk now abandons on the same condition. And in the PRE-COMMITTED NEGATIVE both walks return zero on every leaf, so the comparison is 0==0 throughout and tests nothing. DISAGREE cannot fire for the code as shipped; a zero here is evidence of NOTHING. It is retained as a GUARD so a future edit to either loop's stride, bound or predicate becomes visible, and the two ladder branches it feeds are unreachable today.");
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: L6 GUARD (ALSO NOT A CHECK FOR THIS BUILD) per-call Z ledger delta vs bytes handed: trips=%d. Z credits the FULL HANDED-IN LENGTH on a completed walk and nothing on a refusal, so for Z as published this is an identity. IT CANNOT DETECT A STRIDE OR BOUND DIFFERENCE -- Z credits bytes handed in, not windows walked, so a Z that strided 8 would move the ledger by exactly the same amount. Z's phase 2b is where the stride is certified, elementwise against a 4-misaligned plant; this vector relies on that certificate and deliberately does not hand-roll a sixth walk to re-derive it.",
+            l91_ledger_guard_fail]);
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: L6 scanner refusals: too_short_for_one_window=%d (EXPECTED -- these leaves hold no 8-byte window at all and are already counted as leaves_too_short) | NULL_or_abandoned=%d (an INSTRUMENT EVENT; non-zero here means a NULL buffer or a stop, never a short leaf)",
+            l91_scan_refused_short, l91_scan_refused_other]);
+        l91_note(@"JB91-L: L6 NOTE class out_of_range counts windows where z91_classify returned outside 0..4. For the classifier as Z published it every return is a literal in 0..4, so this counter CANNOT fire for this build: it is a GUARD against a future edit, not a check, and it is not evidence of anything when it reads zero.");
+
+        // THE LEDGER TOTAL, ACROSS A BLOCK BOUNDARY, WITH THE SIGN TESTED. [carries L-ABI-2]
+        // Z adds the full handed-in length to z91_bytes_examined on every COMPLETED walk
+        // and leaves it untouched on every refusal. l91_scan_bytes_ok is this vector's own
+        // tally of the same quantity. The SIGN is tested before the magnitudes are
+        // compared: casting a negative delta straight to unsigned long long would launder
+        // a ledger that moved BACKWARD -- the exact corruption this comparison is here to
+        // notice -- through a 2^64 wrap and print MATCH over it.
+        long long l91_ledger_after = (long long)z91_bytes_examined;
+        long long l91_ledger_delta = l91_ledger_after - l91_ledger_before;
+        BOOL l91_ledger_match = (l91_ledger_delta >= 0LL) &&
+                                ((unsigned long long)l91_ledger_delta == l91_scan_bytes_ok);
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: L6 scanner handoff calls=%d bytes_handed=%llu accepted=%llu refused_short=%d refused_other=%d | Z ledger %lld -> %lld delta=%lld | LEDGER TOTAL %@",
+            l91_scan_calls, l91_scan_bytes_handed, l91_scan_bytes_ok,
+            l91_scan_refused_short, l91_scan_refused_other,
+            l91_ledger_before, l91_ledger_after, l91_ledger_delta,
+            l91_ledger_match ? @"MATCH"
+                             : ((l91_ledger_delta < 0LL)
+                                ? @"MISMATCH -- Z's ledger moved BACKWARD; no byte figure here is readable"
+                                : @"MISMATCH -- Z's ledger and our tally disagree")]);
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: L6 THE POINT OF THIS VECTOR: Z's admissibility rule says a sibling's silence counts as a negative ONLY IF that sibling publishes a non-zero bytes-examined count. This vector's contribution to Z's ledger is %lld bytes. JB90's was zero.",
+            l91_ledger_delta]);
+        if ([l91_bandvals count] > 0) {
+            l91_note([NSString stringWithFormat:@"JB91-L: L6 BAND VALUES: %@",
+                      [l91_bandvals componentsJoinedByString:@" | "]]);
+            l91_note(@"JB91-L: L6 THIS VECTOR DOES NOT CALL THE CORROBORATION RULE: it is a SINGLE source, and Z's pre-committed threshold needs two independent sources implying the same 0x4000-aligned delta. A band hit here is a candidate, not a slide, and not a base.");
+        }
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // L7 — PER-SUBTREE BREAKDOWN, AND THE SHAPE QUESTION.
+        //
+        // The adjudication of JB90 found kern.* splitting 13 readable / 9 denied at NAME
+        // level, which means "the policy is subtree-shaped" does not survive its own
+        // table. This stage asks that question of THIS run's data instead of asserting an
+        // answer. A subtree is PURE if, among the names whose leaves actually answered,
+        // either none read or none were denied. The split is subtree-shaped only if EVERY
+        // subtree with at least two answering names is pure.
+        //
+        // REACHABILITY: SUBTREE_SHAPED needs every evaluable subtree pure (possible if
+        // this build denied all of kern.* or permitted all of it); NAME_LEVEL needs one
+        // mixed subtree (what JB90's table shows); NOT_EVALUATED needs fewer than two
+        // answering names in every subtree. A sample of 40 hand-picked names is a KEYHOLE,
+        // so every verdict string below carries _IN_SAMPLE_40.
+        // ══════════════════════════════════════════════════════════════════════════════
+        int l91_sub_evaluable = 0;
+        int l91_sub_mixed     = 0;
+        int l91_sub_pure      = 0;
+        for (int l91_s = 0; l91_s < l91_N_SUBTREES; l91_s++) {
+            // "answering" = the kernel reached a verdict on the name: permitted (rc==0
+            // or ENOMEM) or denied (EPERM/EACCES). ENOENT names are NOT answering about
+            // policy — they are absent from this build — and counting them would let an
+            // absent name masquerade as a permitted one. A one-element OID is not counted
+            // either: no query was issued, so the kernel said nothing about that name.
+            int l91_ans = l91_sub_permitted[l91_s] + l91_sub_denied[l91_s];
+            NSString *l91_shape;
+            if (l91_ans < 2) {
+                l91_shape = @"NOT_EVALUATED_FEWER_THAN_2_ANSWERING_NAMES";
+            } else {
+                l91_sub_evaluable++;
+                if (l91_sub_permitted[l91_s] > 0 && l91_sub_denied[l91_s] > 0) {
+                    l91_sub_mixed++;
+                    l91_shape = @"MIXED_AT_NAME_LEVEL";
+                } else {
+                    l91_sub_pure++;
+                    l91_shape = (l91_sub_permitted[l91_s] > 0) ? @"PURE_ALL_READABLE" : @"PURE_ALL_DENIED";
+                }
+            }
+            l91_note([NSString stringWithFormat:
+                @"JB91-L: L7 SUBTREE %@ resolved=%d permitted=%d denied=%d enoent=%d other=%d -> %@",
+                l91_subnames[l91_s], l91_sub_resolved[l91_s], l91_sub_permitted[l91_s],
+                l91_sub_denied[l91_s], l91_sub_enoent[l91_s], l91_sub_other[l91_s], l91_shape]);
+        }
+        if (l91_sub_evaluable == 0) {
+            l91_shape_verdict = @"NOT_EVALUATED_NO_SUBTREE_HAD_2_ANSWERING_NAMES_IN_SAMPLE_40";
+        } else if (l91_sub_mixed > 0) {
+            l91_shape_verdict = @"NAME_LEVEL_NOT_SUBTREE_SHAPED_IN_SAMPLE_40";
+        } else {
+            l91_shape_verdict = @"SUBTREE_SHAPED_IN_SAMPLE_40";
+        }
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: L7 SHAPE verdict=%@ evaluable_subtrees=%d mixed=%d pure=%d -- a subtree with a mixed split is sufficient to refute a subtree-level policy claim; it is NOT sufficient to describe what the policy IS, and this vector does not try",
+            l91_shape_verdict, l91_sub_evaluable, l91_sub_mixed, l91_sub_pure]);
+        if (l91_reatt_bytes > 0 || l91_reatt_permitted > 0) {
+            // The shape table is built from the L3 sweep. If L5 then found a subject's
+            // refusal gone, the table above is STALE for that name and must say so rather
+            // than be quietly recomputed under a reader who already quoted it.
+            l91_note([NSString stringWithFormat:
+                @"JB91-L: L7 STALE-TABLE WARNING: the counts above come from the L3 sweep, and L5 found %d subject(s) returning bytes and %d no longer denied AFTER that sweep. kern.* is undercounted on the permitted side by that many names and the shape verdict above does not include them.",
+                l91_reatt_bytes, l91_reatt_permitted]);
+        }
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // ACCOUNTING. Honest about which of these can fail.
+        //
+        // GUARD (an IDENTITY for this build, NOT a test, and labelled as such per rule E):
+        // l91_leaves_tried equals l91_n_resolved by construction, because the only path
+        // that reads a leaf in L3 is the one gated on l91_oid_ok, and l91_n_resolved now
+        // counts exactly the names that set it. It is retained so that a future edit
+        // introducing a second L3 read path becomes visible; it cannot fail today and it
+        // is not advertised as a check. (L5's re-attempt reads are deliberately outside
+        // both counters: they are a different stage with their own coverage line.)
+        //
+        // GUARDS THAT ALSO CANNOT FAIL TODAY, each said so in its own line above:
+        //   - z91_scan's hit count vs our walk (same algorithm transcribed)
+        //   - the per-call ledger delta (an identity inside Z as published)
+        //   - the class out-of-range counter (every z91_classify return is a 0..4 literal)
+        //   - the L4 userland control's PASS branch, for a canonical value
+        //
+        // WHAT CAN ACTUALLY FAIL ON THIS BUILD, ON DATA THAT GENUINELY VARIES:
+        //   1. THE RE-READ COMPARISON. Every readable leaf was read twice and the two
+        //      buffers compared byte for byte, from two separate trips through the kernel.
+        //      changed>0 or failed>0 is a genuine negative outcome about the read path and
+        //      about the stability of every dump printed above. kern.boottime and
+        //      kern.monotonicclock are live candidates for it.
+        //   2. THE LIBC CROSS-CHECK, which catches an element-count/byte-count mix-up in
+        //      OUR call shape.
+        //   3. THE JB90 OID COMPARISON, which can disagree.
+        //   4. The oracle control, the userland control's non-canonical branch, the
+        //      re-attempt, and every errno and length this vector prints: those are
+        //      measurements, not checks, and every one of them can come back the other way.
+        // ══════════════════════════════════════════════════════════════════════════════
+        BOOL l91_guard_ok = (l91_leaves_tried == l91_n_resolved);
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: ACCOUNTING direct_sysctl_calls=%ld + libc_sysctlnametomib_calls=%ld = %ld sysctl(2) calls in total from this vector (the libc calls reach {0,3} too; they are listed apart because their shape is not ours to choose, not because they are not syscalls)",
+            l91_calls, l91_libc_calls, l91_calls + l91_libc_calls]);
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: ACCOUNTING names tried=%d/%d resolved_and_queryable=%d one_element_oid_not_queried=%d degenerate=%d enoent=%d denied_on_resolve=%d other=%d | libc_xcheck=%d mismatch=%d | jb90_oid compared=%d disagreed=%d",
+            l91_n_tried, (int)l91_N_NAMES, l91_n_resolved, l91_n_short_oid,
+            l91_n_degenerate, l91_n_enoent, l91_n_denied, l91_n_other,
+            l91_mib_xchecked, l91_mib_mismatch,
+            l91_jb90_oid_compared, l91_jb90_oid_disagreed]);
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: ACCOUNTING leaves tried=%d read=%d (empty=%d truncated=%d) denied=%d enoent=%d other=%d | GUARD L3 tried==resolved %@ (an IDENTITY for this build, not a test)",
+            l91_leaves_tried, l91_leaves_read, l91_leaves_empty, l91_leaves_trunc,
+            l91_leaves_denied, l91_leaves_enoent, l91_leaves_other,
+            l91_guard_ok ? @"HOLDS" : @"BROKEN_A_SECOND_READ_PATH_EXISTS"]);
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: REAL CHECK re-read determinism tried=%d identical=%d CHANGED=%d FAILED=%d -- this one can fail and did not have to come out clean",
+            l91_reread_tried, l91_reread_same, l91_reread_changed, l91_reread_failed]);
+        l91_note([NSString stringWithFormat:
+            @"JB91-L: BYTES read=%llu offered_to_dumper=%llu withheld_by_per_leaf_cap=%llu (cap = %d bytes per leaf; capped bytes WERE scanned, only the printing was capped). NOTE 'offered' is what this vector handed to z91_dump: z91_dump stops early if a stop fires mid-dump, and how many rows it actually wrote is Z's figure to publish, not ours to guess.",
+            l91_bytes_read, l91_bytes_offered_dump, l91_bytes_withheld_dump, (int)l91_DUMP_CAP]);
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // THE VECTOR VERDICT.
+        //
+        // Ordered so that a finding about OUR OWN INSTRUMENT outranks any finding made
+        // with it, and so that every non-positive outcome must first prove the measurement
+        // ran. The data that reaches each branch, in order:
+        //   1 ORACLE_COLLAPSED...      <- an invented name resolved. Everything the sysctl
+        //                                 line has ever claimed about the namespace goes.
+        //   2 NOT_EVALUATED_ORACLE...  <- kern.ostype or hw.machine failed to resolve, or
+        //                                 the L1 sweep was cut short.
+        //   3 DENIED_LEAF_READ...      <- one of the four EPERM leaves returned BYTES.
+        //   4 DENIED_LEAF_NO_LONGER... <- one returned ENOMEM: no longer denied, no bytes.
+        //   5 BAND_WORD_IN...          <- a classified band word inside permitted bytes,
+        //                                 with both walks agreeing and Z certified.
+        //   6 TWO_WALKS_DISAGREED      <- z91_scan and our walk gave different hit counts
+        //                                 on the same buffer; no band figure is readable.
+        //   7 Z_LEDGER_CONTRACT_BROKEN <- Z credited something other than its contract.
+        //   8 ABORTED_INCOMPLETE       <- isr_stopped() fired with work undone.
+        //   9 NOT_EVALUATED_NO_LEAF... <- nothing read; there is nothing to report on.
+        //  10 ..._BAND_NOT_EVALUATED   <- bytes read and printed, Z's gate not passed.
+        //  11 ..._ALL_TOO_SHORT        <- bytes read and printed, but every readable leaf
+        //                                 was under eight bytes, so NOTHING was classified.
+        //  12 the expected negative    <- leaves read AND scanned, nothing banded,
+        //                                 denials held.
+        // Branch 12 restates nothing it was given: it is reachable only after bytes were
+        // obtained AND classified AND both controls were adjudicated, none of which is an
+        // input to this ladder. Branch 11 is the one a careless version of this vector
+        // would have collapsed into branch 12, publishing "found nothing" over buffers no
+        // predicate ever touched — and on this device nine of sixteen readable leaves sit
+        // in exactly that class, so it is a live branch and not a formality.
+        // ══════════════════════════════════════════════════════════════════════════════
+        if (l91_inv_resolved > 0) {
+            l91_verdict = @"ORACLE_COLLAPSED_INVENTED_NAME_RESOLVED";
+        } else if ([l91_oracle_verdict hasPrefix:@"NOT_EVALUATED"]) {
+            l91_verdict = @"NOT_EVALUATED_ORACLE_CONTROL_DID_NOT_PASS";
+        } else if (l91_reatt_bytes > 0) {
+            l91_verdict = @"DENIED_LEAF_READ_ON_REATTEMPT_BYTES_IN_HAND";
+        } else if (l91_reatt_permitted > 0) {
+            l91_verdict = @"DENIED_LEAF_NO_LONGER_DENIED_NO_BYTES";
+        } else if (l91_scanner_ok == 1 && l91_scan_disagree == 0
+                   && l91_ledger_guard_fail == 0 && l91_leaves_with_band > 0) {
+            l91_verdict = @"BAND_WORD_IN_A_PERMITTED_LEAF";
+        } else if (l91_scan_disagree > 0) {
+            // Reachable whenever Z's walk and ours report different hit counts on the
+            // same bytes. Nothing banded may be believed and nothing unbanded either.
+            l91_verdict = @"NOT_EVALUATED_TWO_WALKS_DISAGREED";
+        } else if (l91_ledger_guard_fail > 0) {
+            l91_verdict = @"NOT_EVALUATED_Z_LEDGER_CONTRACT_BROKEN";
+        } else if (l91_aborted) {
+            l91_verdict = @"ABORTED_INCOMPLETE";
+        } else if (l91_leaves_read == 0) {
+            l91_verdict = @"NOT_EVALUATED_NO_LEAF_READ";
+        } else if (l91_scanner_ok != 1) {
+            l91_verdict = @"LEAVES_READ_AND_PRINTED_BAND_NOT_EVALUATED";
+        } else if (l91_leaves_scanned == 0) {
+            l91_verdict = @"LEAVES_READ_BUT_ALL_TOO_SHORT_TO_SCAN";
+        } else {
+            l91_verdict = @"LEAVES_READ_AND_SCANNED_NOTHING_BANDED_DENIALS_HELD";
+        }
+
+        // ── results (JSON types only: NSString, NSNumber, arrays of those) ───────────
+        results[@"vecL_verdict"]                 = l91_verdict;
+        results[@"vecL_oracle_verdict"]          = l91_oracle_verdict;
+        results[@"vecL_band_verdict"]            = l91_band_verdict;
+        results[@"vecL_band_control_caveat"]     = l91_band_qualified ? l91_band_qual : @"NONE";
+        results[@"vecL_usrstack_negctl_verdict"] = l91_usc_verdict;
+        results[@"vecL_reattempt_verdict"]       = l91_reatt_verdict;
+        results[@"vecL_shape_verdict"]           = l91_shape_verdict;
+        results[@"vecL_aborted"]                 = l91_aborted ? @YES : @NO;
+        results[@"vecL_calls"]                   = @(l91_calls);
+        results[@"vecL_libc_calls"]              = @(l91_libc_calls);
+        results[@"vecL_calls_total"]             = @(l91_calls + l91_libc_calls);
+        results[@"vecL_scanner_trustworthy"]     = @(z91_scanner_trustworthy);
+        // L1
+        results[@"vecL_l1_rows"]                 = [l91_l1_rows copy];
+        results[@"vecL_invented_tried"]          = @(l91_inv_tried);
+        results[@"vecL_invented_resolved"]       = @(l91_inv_resolved);
+        results[@"vecL_invented_enoent"]         = @(l91_inv_enoent);
+        results[@"vecL_invented_denied"]         = @(l91_inv_denied);
+        results[@"vecL_invented_other"]          = @(l91_inv_other);
+        results[@"vecL_invented_oid_read_ok"]    = @(l91_inv_read_ok);
+        results[@"vecL_invented_oid_read_skipped_by_bound"] = @(l91_inv_read_skipped);
+        results[@"vecL_posctl_tried"]            = @(l91_pos_tried);
+        results[@"vecL_posctl_resolved"]         = @(l91_pos_resolved);
+        // L2/L3
+        results[@"vecL_names_total"]             = @((int)l91_N_NAMES);
+        results[@"vecL_names_tried"]             = @(l91_n_tried);
+        results[@"vecL_resolved"]                = @(l91_n_resolved);
+        results[@"vecL_resolve_one_element_not_queried"] = @(l91_n_short_oid);
+        results[@"vecL_resolve_degenerate"]      = @(l91_n_degenerate);
+        results[@"vecL_resolve_enoent"]          = @(l91_n_enoent);
+        results[@"vecL_resolve_denied"]          = @(l91_n_denied);
+        results[@"vecL_resolve_other"]           = @(l91_n_other);
+        results[@"vecL_libc_crosschecked"]       = @(l91_mib_xchecked);
+        results[@"vecL_libc_mismatch"]           = @(l91_mib_mismatch);
+        results[@"vecL_jb90_oid_compared"]       = @(l91_jb90_oid_compared);
+        results[@"vecL_jb90_oid_disagreed"]      = @(l91_jb90_oid_disagreed);
+        results[@"vecL_rows"]                    = [l91_rows copy];
+        results[@"vecL_dump_lines"]              = [l91_dumps copy];
+        results[@"vecL_verbatim_values"]         = [l91_verbatims copy];
+        results[@"vecL_leaves_tried"]            = @(l91_leaves_tried);
+        results[@"vecL_leaves_read"]             = @(l91_leaves_read);
+        results[@"vecL_leaves_read_empty"]       = @(l91_leaves_empty);
+        results[@"vecL_leaves_permitted_truncated"] = @(l91_leaves_trunc);
+        results[@"vecL_leaves_denied"]           = @(l91_leaves_denied);
+        results[@"vecL_leaves_enoent"]           = @(l91_leaves_enoent);
+        results[@"vecL_leaves_other"]            = @(l91_leaves_other);
+        // bytes and bands. Three states: a real count, or -1 for NOT_EVALUATED.
+        results[@"vecL_bytes_read"]              = @(l91_bytes_read);
+        results[@"vecL_bytes_offered_to_dump"]   = @(l91_bytes_offered_dump);
+        results[@"vecL_bytes_withheld_from_dump"] = @(l91_bytes_withheld_dump);
+        results[@"vecL_dump_cap_bytes"]          = @((int)l91_DUMP_CAP);
+        results[@"vecL_scan_calls"]              = @(l91_scan_calls);
+        results[@"vecL_scan_refused_too_short"]  = @(l91_scan_refused_short);
+        results[@"vecL_scan_refused_instrument"] = @(l91_scan_refused_other);
+        results[@"vecL_scan_agree"]              = @(l91_scan_agree);
+        results[@"vecL_scan_disagree"]           = @(l91_scan_disagree);
+        results[@"vecL_two_walks_is_guard_not_check"] = @YES;
+        results[@"vecL_ledger_guard_trips"]      = @(l91_ledger_guard_fail);
+        results[@"vecL_ledger_guard_is_identity"] = @YES;
+        results[@"vecL_scan_bytes_accepted"]     = @(l91_scan_bytes_ok);
+        results[@"vecL_scan_bytes_handed"]       = @(l91_scan_bytes_handed);
+        results[@"vecL_z_ledger_before"]         = @(l91_ledger_before);
+        results[@"vecL_z_ledger_after"]          = @(l91_ledger_after);
+        results[@"vecL_z_ledger_delta"]          = @(l91_ledger_delta);
+        results[@"vecL_z_ledger_match"]          = l91_ledger_match ? @YES : @NO;
+        results[@"vecL_leaves_too_short_to_scan"] = @(l91_leaves_too_short);
+        results[@"vecL_leaves_scanned"]          = @(l91_leaves_scanned);
+        results[@"vecL_walks_abandoned_on_stop"] = @(l91_walk_abandoned);
+        results[@"vecL_bytes_scannable"]         = @(l91_bytes_in_scannable);
+        results[@"vecL_windows_examined"]        = (l91_scanner_ok == 1) ? @(l91_windows) : @(-1);
+        results[@"vecL_band_text"]               = (l91_scanner_ok == 1) ? @(l91_cls_text) : @(-1);
+        results[@"vecL_band_data"]               = (l91_scanner_ok == 1) ? @(l91_cls_data) : @(-1);
+        results[@"vecL_class_none"]              = (l91_scanner_ok == 1) ? @(l91_cls_none) : @(-1);
+        results[@"vecL_class_allones"]           = (l91_scanner_ok == 1) ? @(l91_cls_allones) : @(-1);
+        results[@"vecL_class_signext"]           = (l91_scanner_ok == 1) ? @(l91_cls_signext) : @(-1);
+        results[@"vecL_class_out_of_range"]      = (l91_scanner_ok == 1) ? @(l91_cls_oor) : @(-1);
+        results[@"vecL_leaves_with_band_hit"]    = (l91_scanner_ok == 1) ? @(l91_leaves_with_band) : @(-1);
+        results[@"vecL_u64_band_asread"]         = (l91_scanner_ok == 1) ? @(l91_u64_band_asread) : @(-1);
+        results[@"vecL_u64_band_bswap_only"]     = (l91_scanner_ok == 1) ? @(l91_u64_band_bswap) : @(-1);
+        results[@"vecL_band_values"]             = [l91_bandvals copy];
+        // L4
+        results[@"vecL_usrstack_measured"]       = @(l91_usc_measured);
+        results[@"vecL_usrstack_value_hex"]      = (l91_usc_measured == 1)
+            ? [NSString stringWithFormat:@"0x%016llX", (unsigned long long)l91_usc_value]
+            : @"NOT_EVALUATED";
+        results[@"vecL_usrstack_class"]          = @(l91_usc_class);
+        results[@"vecL_usrstack_canonical"]      = @(l91_usc_canonical);
+        results[@"vecL_usrstack_aligned_16k"]    = @(l91_usc_aligned);
+        results[@"vecL_usrstack_pass_is_guard_not_check"] = @YES;
+        // L5
+        results[@"vecL_reattempt_subjects_in_table"] = @(l91_reatt_in_table);
+        results[@"vecL_reattempt_subjects"]      = @(l91_reatt_subjects);
+        results[@"vecL_reattempt_eperm"]         = @(l91_reatt_eperm);
+        results[@"vecL_reattempt_read_with_bytes"] = @(l91_reatt_bytes);
+        results[@"vecL_reattempt_permitted_no_bytes"] = @(l91_reatt_permitted);
+        results[@"vecL_reattempt_other"]         = @(l91_reatt_other);
+        results[@"vecL_reattempt_unresolved"]    = @(l91_reatt_unresolved);
+        results[@"vecL_reattempt_nondeterministic"] = @(l91_reatt_nondet);
+        // re-read check
+        results[@"vecL_reread_tried"]            = @(l91_reread_tried);
+        results[@"vecL_reread_identical"]        = @(l91_reread_same);
+        results[@"vecL_reread_changed"]          = @(l91_reread_changed);
+        results[@"vecL_reread_failed"]           = @(l91_reread_failed);
+        // L7
+        results[@"vecL_sub_names"]               = [l91_subnames copy];
+        results[@"vecL_sub_evaluable"]           = @(l91_sub_evaluable);
+        results[@"vecL_sub_mixed"]               = @(l91_sub_mixed);
+        results[@"vecL_sub_pure"]                = @(l91_sub_pure);
+        results[@"vecL_sub_resolved_kern"]       = @(l91_sub_resolved[l91_SUB_KERN]);
+        results[@"vecL_sub_permitted_kern"]      = @(l91_sub_permitted[l91_SUB_KERN]);
+        results[@"vecL_sub_denied_kern"]         = @(l91_sub_denied[l91_SUB_KERN]);
+        results[@"vecL_sub_permitted_hw"]        = @(l91_sub_permitted[l91_SUB_HW]);
+        results[@"vecL_sub_denied_hw"]           = @(l91_sub_denied[l91_SUB_HW]);
+        results[@"vecL_sub_permitted_vm"]        = @(l91_sub_permitted[l91_SUB_VM]);
+        results[@"vecL_sub_denied_vm"]           = @(l91_sub_denied[l91_SUB_VM]);
+        results[@"vecL_sub_permitted_debug"]     = @(l91_sub_permitted[l91_SUB_DEBUG]);
+        results[@"vecL_sub_denied_debug"]        = @(l91_sub_denied[l91_SUB_DEBUG]);
+        results[@"vecL_sub_permitted_security"]  = @(l91_sub_permitted[l91_SUB_SECURITY]);
+        results[@"vecL_sub_denied_security"]     = @(l91_sub_denied[l91_SUB_SECURITY]);
+        // reporting hygiene
+        results[@"vecL_ui_lines_shown"]          = @(l91_ui_lines);
+        results[@"vecL_ui_suppressed"]           = @(l91_suppressed);
+        results[@"vecL_ui_suppressed_labels"]    = [l91_suppressed_labels copy];
+        results[@"vecL_guard_tried_eq_resolved"] = l91_guard_ok ? @YES : @NO;
+        results[@"vecL_guard_is_identity"]       = @YES;   // stated, not hidden (rule E)
+
+        isr_checkpoint(@"JB91-L-checkpoint.json", @{
+            @"verdict":              l91_verdict,
+            @"oracle":               l91_oracle_verdict,
+            @"band":                 l91_band_verdict,
+            @"usrstack_negctl":      l91_usc_verdict,
+            @"reattempt":            l91_reatt_verdict,
+            @"shape":                l91_shape_verdict,
+            @"invented_resolved":    @(l91_inv_resolved),
+            @"posctl_resolved":      @(l91_pos_resolved),
+            @"leaves_read":          @(l91_leaves_read),
+            @"bytes_read":           @(l91_bytes_read),
+            @"windows_examined":     (l91_scanner_ok == 1) ? @(l91_windows) : @(-1),
+            @"leaves_scanned":       @(l91_leaves_scanned),
+            @"leaves_too_short":     @(l91_leaves_too_short),
+            @"walks_abandoned":      @(l91_walk_abandoned),
+            @"scan_disagree":        @(l91_scan_disagree),
+            @"ledger_guard_trips":   @(l91_ledger_guard_fail),
+            @"z_ledger_delta":       @(l91_ledger_delta),
+            @"z_ledger_match":       l91_ledger_match ? @YES : @NO,
+            @"leaves_with_band_hit": (l91_scanner_ok == 1) ? @(l91_leaves_with_band) : @(-1),
+            @"u64_band_bswap_only":  (l91_scanner_ok == 1) ? @(l91_u64_band_bswap) : @(-1),
+            @"reattempt_read_bytes": @(l91_reatt_bytes),
+            @"reattempt_no_bytes":   @(l91_reatt_permitted),
+            @"reread_changed":       @(l91_reread_changed),
+            @"ui_suppressed":        @(l91_suppressed),
+            @"aborted":              l91_aborted ? @YES : @NO,
+            @"calls":                @(l91_calls),
+            @"libc_calls":           @(l91_libc_calls)
+        });
+
+        l91_note([NSString stringWithFormat:
+            @"JB91-L SUMMARY verdict=%@ | oracle=%@ | band=%@ | usrstack=%@ | reattempt=%@ | shape=%@",
+            l91_verdict, l91_oracle_verdict, l91_band_verdict, l91_usc_verdict,
+            l91_reatt_verdict, l91_shape_verdict]);
+        l91_note([NSString stringWithFormat:
+            @"JB91-L SUMMARY names=%d/%d resolved=%d | leaves read=%d denied=%d scanned=%d too_short=%d abandoned=%d | BYTES READ=%llu SCANNABLE=%llu WINDOWS=%@ BAND HITS=%@ | invented resolved=%d/%d | calls=%ld(+%ld libc) aborted=%@ suppressed=%d",
+            l91_n_tried, (int)l91_N_NAMES, l91_n_resolved, l91_leaves_read, l91_leaves_denied,
+            l91_leaves_scanned, l91_leaves_too_short, l91_walk_abandoned,
+            l91_bytes_read, l91_bytes_in_scannable,
+            (l91_scanner_ok == 1) ? [NSString stringWithFormat:@"%llu", l91_windows] : @"NOT_EVALUATED",
+            (l91_scanner_ok == 1 && l91_scan_disagree == 0 && l91_ledger_guard_fail == 0)
+                ? [NSString stringWithFormat:@"%d", l91_leaves_with_band] : @"NOT_EVALUATED",
+            l91_inv_resolved, l91_inv_tried, l91_calls, l91_libc_calls,
+            l91_aborted ? @"YES" : @"NO", l91_suppressed]);
+
+        // ── user-facing summary (Spanish, per the house convention for these lines) ──
+        l91_note([NSString stringWithFormat:
+            @"JB91: L lectura    control_nombre_inventado=%@ resueltos_inventados=%d/%d | hojas_leidas=%d BYTES=%llu | aciertos_banda=%@ | las_4_denegadas=%@",
+            (l91_inv_resolved > 0) ? @"FALLO_EL_ORACULO_INVENTA" : @"OK_ENOENT",
+            l91_inv_resolved, l91_inv_tried, l91_leaves_read, l91_bytes_read,
+            (l91_scanner_ok == 1 && l91_scan_disagree == 0 && l91_ledger_guard_fail == 0)
+                ? [NSString stringWithFormat:@"%d", l91_leaves_with_band] : @"NO_EVALUADO",
+            l91_reatt_verdict]);
+        l91_note([NSString stringWithFormat:
+            @"JB91: L  Esto convierte \"no miramos\" en \"leimos %llu bytes, de los cuales %llu eran escaneables, con un predicado certificado\". Las hojas de menos de 8 bytes NO se examinaron y se informan como NO_EVALUADO, no como cero: son %d. Veredicto: %@",
+            l91_bytes_read, l91_bytes_in_scannable, l91_leaves_too_short, l91_verdict]);
+
+        // ══════════════════════════════════════════════════════════════════════════════
+        // SCOPE — WHAT THIS VECTOR DID NOT MEASURE (rule G).
+        //
+        // This vector READ LEAVES THE KERNEL ALREADY PERMITS. It is NOT a bypass, it does
+        // not attack the MAC hook, and nothing in it attempts to widen what this process
+        // may read. Specifically NOT measured here:
+        //   * Whether the sysctl policy is an allowlist or a denylist. 40 hand-picked
+        //     names across five subtrees is a KEYHOLE, not a census; the namespace cannot
+        //     be enumerated (JB90-C: NAME, NEXT, OIDFMT, OIDDESCR all EPERM) so no census
+        //     is available from this process at all.
+        //   * WHERE the refusal is implemented. An EPERM from sysctl(2) does not name the
+        //     MAC hook, the policy module, or the sandbox profile that produced it. Any
+        //     statement about which kernel component refused would be a HYPOTHESIS, and
+        //     this vector states none.
+        //   * The CONTENT of any leaf that returned ENOMEM. Those reads were PERMITTED and
+        //     the value is longer than 1024 bytes, but the buffer's fill state was never
+        //     established, so nothing was scanned and nothing is claimed about it. Nor is
+        //     the SIZE measured: the number xnu writes back on the ENOMEM path is the
+        //     handler's progress through its own output, not the length of the value, and
+        //     this vector publishes it as a raw datum under that name and nothing more.
+        //   * The LENGTH of any leaf that was refused. xnu returns before writing oldlenp
+        //     for every errno but ENOMEM, so the IN value is all there is and it is ours,
+        //     not a measurement. Every such cell reads NOT_EVALUATED.
+        //   * The KASLR slide. kern.version names the xnu build. A BUILD TAG IS NOT A
+        //     SLIDE: it identifies which kernel binary is running, not where it was
+        //     loaded, and JB88-A already captured a build tag, so printing it here is
+        //     REPORTING HYGIENE, not new capability. Nothing in this vector moves the
+        //     slide question forward, and a band hit here would be a single-source
+        //     candidate that Z's corroboration rule explicitly refuses to call a slide.
+        //   * The CONTENT of any leaf shorter than eight bytes. A 4-byte or 7-byte value
+        //     holds no 8-byte window, so the band predicate never ran on it. Those bytes
+        //     were READ and PRINTED but they were not CLASSIFIED, and this vector reports
+        //     them as NOT_EVALUATED rather than as zero. Most of JB90's readable leaves
+        //     are in this class, which is itself worth knowing.
+        //   * The STRIDE and BOUND of Vector Z's published scanner. Z certifies those
+        //     itself in its phase 2b, elementwise, against a 4-misaligned plant. Nothing
+        //     this vector computes could detect a stride difference — Z's ledger credits
+        //     bytes handed in, not windows walked — and a sixth hand-rolled walk to
+        //     re-derive it is how this project acquired five pointer predicates nobody
+        //     could certify. The band readings here rest on Z's certificate, and if that
+        //     certificate is wrong they are wrong with it.
+        //   * Whether any invented OID outside namelen 2..12 with a root in 1..9 yields
+        //     bytes. That read is NOT_EVALUATED BY CHOICE, not by failure: the target
+        //     would have been a number a demonstrably-broken oracle produced.
+        //   * Any leaf outside the 40-name table, any non-sysctl surface, and anything at
+        //     all about IOKit: no driver was opened, no external method was called, no
+        //     memory was mapped.
+        //   * Whether JB90's reported OIDs were right. Where this run disagrees with the
+        //     JB90 digest, the disagreement is reported and NOT attributed, because that
+        //     digest is known to be an edited artifact and a digest error is as likely an
+        //     explanation as a change in the kernel's tree.
+        // ══════════════════════════════════════════════════════════════════════════════
+        // ═══════════════════════════════════════════════════════════════════════════════
+        // JB91 VECTOR P — NAME THE USER CLIENT WITHOUT HANDING A CONNECT HANDLE TO AN
+        //                 io_object_t-TYPED ROUTINE.
+        //
+        // WHY THIS VECTOR EXISTS
+        // ──────────────────────
+        // JB90's Vector A asked "are 14 opens 14 surfaces or 4?" and could not answer,
+        // because every io_object_t-typed routine refused all fourteen io_connect_t
+        // handles: IOObjectGetClass 14/14 -> 0xE00002C2, IORegistryEntryGetRegistryEntryID
+        // 14/14 -> 0xE00002C2, IOConnectGetService 14/14 -> 0xE00002C7, while the SAME
+        // IOObjectGetClass succeeded 4/4 on the io_service_t handles. A's own conformance
+        // positive control (OSObject on the connection) returned 0 on all fourteen, so A
+        // published NOT_EVALUATED and was right to.
+        //
+        // THE MECHANISM IS NOT KNOWN AND THIS VECTOR DOES NOT CLAIM ONE.
+        // JB90's source carried a pre-written MIG in-translator / IKOT_IOKIT_CONNECT
+        // explanation as a comment and the adjudicator caught that comment being read back
+        // as a finding. It is not a finding here either. The adjudication also showed
+        // 0xE00002C2 is NOT diagnostic of handle-type rejection: IOConnectCallMethod, which
+        // IS connect-typed and therefore cannot be refused for taking a connect handle,
+        // returned 0xE00002C2 on 256 of 256 selectors against IOSurfaceRoot in Vector E.
+        // So "the API family rejects connect handles" is an UNEXPLAINED REGULARITY, not a
+        // mechanism. HYPOTHESIS (labelled, as house rule F requires): the io_object_t entry
+        // points perform a port-type check that connect ports fail. OBSERVATION THAT WOULD
+        // KILL IT: any one of those same routines returning KERN_SUCCESS on a connect
+        // handle — which the appendix below tests directly on a live connection, so the
+        // hypothesis is falsifiable inside this very block and is not assumed anywhere.
+        //
+        // This vector therefore stops arguing about why A failed and takes two routes that
+        // never pass a connect handle to that API family at all.
+        //
+        //   ROUTE 1 — IORegistryEntryCreateCFProperties on PROVIDER io_service_t handles.
+        //     A pure IORegistry read. It opens nothing, connects to nothing, and calls no
+        //     external method. IOUserClientClass, if the provider publishes it, is literally
+        //     the name Vector A could not read. Ten classes are read, in three roles:
+        //       PROVIDER x4 — IOSurfaceRoot, IOGPU (resolves to AGXAcceleratorG14P on this
+        //         build), AppleM2ScalerCSCDriver, IOMobileFramebuffer (resolves to
+        //         AppleCLCD2). These are A's and E's four providers.
+        //       DENIER x5 — the five classes JB90's Vector D measured as 0xE00002E2
+        //         NotPermitted on all six types: AppleMobileFileIntegrity, and the two the
+        //         device actually has under other names, AppleS8000AESAccelerator (for
+        //         IOAESAccelerator) and AppleANS3CGv2Controller (for
+        //         AppleEmbeddedNVMeController), plus AppleCredentialManager and
+        //         AppleSPUProfileDriver.
+        //       OPENER x1 — AppleKeyStore, the ONE class D opened on all six types.
+        //     THE DECISIVE COMPARISON: D's headline result names an unidentified layer —
+        //     a sandbox/AMFI hook and a driver's own newUserClient entitlement check both
+        //     surface as 0xE00002E2 and D could not separate them. If IOUserClientEntitlements
+        //     is PRESENT on the deniers and ABSENT on AppleKeyStore, the refusal localises to
+        //     a generic IOKit entitlement check rather than to the sandbox. If the property is
+        //     absent everywhere, that reading is DEAD and this block says so in those words.
+        //     If it is present on AppleKeyStore too, the split is refuted. All three are
+        //     printed outcomes, not an assumption.
+        //     EVERY VALUE AT EVERY DEPTH IS PRINTED. An earlier draft of this block printed
+        //     only the six wanted keys and rendered nested containers as "<dict keys=3>",
+        //     so ten kernel-built dictionaries were obtained and then almost entirely
+        //     discarded — JB90's Vector C defect (twenty kernel-filled buffers logged by
+        //     length only, with a certified scanner in lexical scope) recurring in the very
+        //     vector written to avoid it. The property tree is walked with an explicit
+        //     worklist, short NSData values are hex-dumped rather than summarised by length
+        //     (a 12-byte IOUserClientEntitlements blob IS the datum this vector exists to
+        //     read), and every NSData and every genuine 64-bit NSNumber at every depth is
+        //     handed to Vector Z's published scanner.
+        //
+        //   ROUTE 2 — SIX SIMULTANEOUS OPENS + REGISTRY-PLANE CHILD DIFF.
+        //     JB90's Vector E found AppleM2ScalerCSCDriver types 0..5 produced BYTE-IDENTICAL
+        //     selector maps and could only say so behaviourally, because E closed each
+        //     connection before opening the next and never recorded the handle. Here all six
+        //     are opened and HELD LIVE at once. While they are live, the provider's children
+        //     in the "IOService" plane are walked with IORegistryEntryGetChildIterator and
+        //     each CHILD is interrogated with IOObjectGetClass and
+        //     IORegistryEntryGetRegistryEntryID. Those children are io_object_t handles
+        //     obtained FROM THE REGISTRY, so the API family that refused connect handles is
+        //     not involved: the thing A could not do is not being retried under a new name.
+        //     A BASELINE walk is taken BEFORE any open and the two are diffed. The children
+        //     that APPEAR are the user clients (HYPOTHESIS — IOUserClient attaches to its
+        //     provider in the IOService plane; KILLED BY: a live walk identical to the
+        //     baseline, which is exactly the control below and is reported as NOT_EVALUATED,
+        //     never as "no clients exist").
+        //     SECOND, INDEPENDENT IDENTITY SIGNAL AT ZERO COST: the six io_connect_t mach
+        //     port NAMES, which JB90 printed for D and never recorded for E. HYPOTHESIS
+        //     (labelled, per house rule F, because it is a statement about IOKit internals
+        //     and not an observation): one user-client object owns one ipc_port, so two
+        //     SIMULTANEOUSLY LIVE send rights bearing the same port name in this task name one
+        //     object. OBSERVATION THAT WOULD KILL IT: two opens returning the same name while
+        //     the registry diff below shows two DISTINCT new children — the two routes are
+        //     independent and can contradict each other, which is the point of running both.
+        //     The inference is also ASYMMETRIC and is labelled so wherever it is printed:
+        //     distinct names prove nothing at all, because one task may legitimately hold two
+        //     names for one port. Reported beside the registry diff, never merged into it.
+        //
+        // PRE-COMMITTED NEGATIVE OUTCOME, WRITTEN BEFORE THE MEASUREMENT CODE (house rule C)
+        // ──────────────────────────────────────────────────────────────────────────────────
+        // This vector FAILS TO FIND ANYTHING if and only if ALL FOUR of these hold together:
+        //   (1) no IOUserClientClass property is readable on any of the ten classes;
+        //   (2) no IOUserClientEntitlements property is present on any denier or on
+        //       AppleKeyStore, i.e. the entitlement reading is DEAD;
+        //   (3) no child appears in the live walk that was not already in the baseline, under
+        //       walks that passed their controls;
+        //   (4) the appendix INSTRUMENT WORKED — its service-side controls passed — and the
+        //       connect-side positive control still returned 0.
+        // That outcome is printed as P_NO_USERSPACE_ROUTE_TO_A_USER_CLIENT_NAME and it is a
+        // RESULT, not a bug: it is the first genuine evidence the project would have that
+        // userspace has no route to a user-client name on this OS, which it currently does not
+        // possess. The verdict ladder at the bottom tests ALL FOUR OF THESE AND NOTHING LESS.
+        // An earlier draft tested two and a half: it omitted (2) entirely, so the project's
+        // loudest possible "we found nothing" could have been printed in the same run in which
+        // the entitlement half LOCALISED JB90-D's 30 NotPermitted — a headline contradicting a
+        // measurement made twenty lines above it; and it weakened (4) to a bare "the appendix
+        // did not decide", which is also true when the appendix's own positive controls FAILED,
+        // i.e. exactly JB90-A's defect (failing positive control, answers printed anyway)
+        // landing on this vector's most quotable line.
+        //
+        // CONTROLS (house rule D) — all four run BEFORE any substantive reading is believed.
+        //   POSITIVE P1  IORegistryEntryCreateCFProperties on the IORegistry ROOT entry must
+        //                return KERN_SUCCESS with a non-empty dictionary. If it does not, the
+        //                property instrument is broken and EVERY Route-1 reading becomes
+        //                NOT_EVALUATED — absent properties are not reported as absent. P1 and
+        //                N1 gate the ENTITLEMENT ladder too, not only the Route-1 ladder: every
+        //                state in that ladder is a present/absent judgement from the same
+        //                instrument, and ENT_ABSENT_EVERYWHERE_READING_DEAD is the claim that
+        //                RETIRES the only route the project has to localise D's refusals. An
+        //                earlier draft gated the R1 ladder and left the ENT ladder ungated, so
+        //                it could print R1_NOT_EVALUATED_INSTRUMENT_UNCERTIFIED on one line and
+        //                kill a live reading on the next.
+        //   POSITIVE P2  IORegistryEntryGetChildIterator on the ROOT entry in the "IOService"
+        //                plane must yield at least one child whose class reads. The registry
+        //                root always has children on a booted device; zero means the walk is
+        //                blind and Route 2's diff is NOT_EVALUATED rather than "no clients".
+        //   NEGATIVE N1  IORegistryEntryCreateCFProperties(0, ...) on the null registry entry
+        //                must FAIL. If a null handle yields properties, success carries no
+        //                information and Route 1 is void.
+        //   NEGATIVE N2  IOServiceMatching on an invented class name must match ZERO services.
+        //                This is what makes "ABSENT" a measured outcome rather than a label:
+        //                JB90-D reported six absent classes and had no such control, so it
+        //                could not show the absent branch was produced by matching at all.
+        //
+        // HARD SCOPE, ENFORCED BY CONSTRUCTION
+        //   - NO IOConnectCallMethod, at any arity, on any driver. The symbol is NOT RESOLVED
+        //     in this block, so the call cannot be made even by accident.
+        //   - AGXAcceleratorG14P and AppleCLCD2 are READ (registry properties of their
+        //     provider nodes) and NEVER OPENED. IOServiceOpen is called on exactly one class,
+        //     AppleM2ScalerCSCDriver, types 0..5 — the identical set JB90 opened with no
+        //     incident — plus one type-0 open of the same class for the appendix.
+        //   - No sysctl is written, no driver memory is mapped, and the only files touched
+        //     are JB91-recover.log and JB91-P-checkpoint.json under Documents.
+        //
+        // HOUSE RULES OBSERVED
+        //   - Every identifier carries the p91_ prefix: variables, loop counters, block
+        //     names, BLOCK PARAMETERS, enum members, struct fields and typedef names. Four
+        //     sibling vectors share this function body. The ONLY unprefixed identifiers this
+        //     block uses are the shared harness (log, isr_stopped, isr_append_log,
+        //     isr_checkpoint, results) and exactly THREE of Vector Z's published symbols:
+        //     z91_scanner_trustworthy, z91_scan and z91_bytes_examined. Nothing of Z's that
+        //     is not on that published list is touched -- in particular not z91_last or
+        //     z91_SCAN_SLOTS, which are Z's private per-call statistics.
+        //   - No early return and no goto. Every bail-out is an if-guard. The only `return`s
+        //     are inside block literals, where they return from the block.
+        //   - No block captures a C array (clang rejects it outright): the child maps are
+        //     NSMutableDictionary and the property worklist is a pair of NSMutableArrays.
+        //   - log() takes exactly ONE NSString; every line is built with stringWithFormat.
+        //   - UI line cap applies to ROUTINE detail only; it is 70, it is COUNTED, the count
+        //     is printed, and EVERY suppressed line is still fsynced to JB91-recover.log.
+        //     JB90-C silently lost four measured sysctl rows to an uncounted cap.
+        //   - isr_stopped() is checked in every loop; p91_aborted is set only when the stop
+        //     left WORK REMAINING, so a stop after the last unit of work does not downgrade
+        //     the verdict. Connections are closed on the stop path too: a stop must not leak.
+        // ═══════════════════════════════════════════════════════════════════════════════
+
+        // ---- emitters. Routine detail is capped in the UI ONLY. --------------------------
+        __block int p91_uilines    = 0;
+        __block int p91_suppressed = 0;
+        const int   p91_line_cap   = 70;
+        void (^p91_always)(NSString *) = ^(NSString *p91_l) {
+            if (p91_l == nil) { return; }
+            log(p91_l);
+            isr_append_log(@"JB91-recover.log", p91_l);
+        };
+        void (^p91_emit)(NSString *) = ^(NSString *p91_l) {
+            if (p91_l == nil) { return; }
+            // Disk FIRST and UNCONDITIONALLY. The cap must never be able to destroy a
+            // measured row; it may only keep it off the SwiftUI main-thread appender.
+            isr_append_log(@"JB91-recover.log", p91_l);
+            if (p91_uilines < p91_line_cap) { p91_uilines++; log(p91_l); }
+            else { p91_suppressed++; }
+        };
+
+        // Return-code decoder. Values from xnu osfmk/mach/kern_return.h and
+        // iokit/IOKit/IOReturn.h. sys_iokit = 0x38<<26 = 0xE0000000, sub_iokit_common = 0.
+        // A switch, not a captured C array. NotPermitted's low bits are 0x2e2; BadArgument's
+        // are 0x2c2 — the two most confusable codes in this whole project. 0xFFFFFFFF is this
+        // block's own "the call was never made" sentinel and is decoded as such so it can
+        // never be read as a kernel return value.
+        NSString *(^p91_decode)(unsigned int) = ^NSString *(unsigned int p91_kr) {
+            switch (p91_kr) {
+                case 0x00000000u: return @"KERN_SUCCESS";
+                case 0x00000004u: return @"KERN_INVALID_ARGUMENT";
+                case 0x00000005u: return @"KERN_FAILURE";
+                case 0x00000008u: return @"KERN_NO_ACCESS";
+                case 0x0000000Fu: return @"KERN_INVALID_NAME";
+                case 0x00000010u: return @"KERN_INVALID_TASK";
+                case 0x00000035u: return @"KERN_DENIED";
+                case 0xE0000001u: return @"kIOReturnInvalid";
+                case 0xE00002BCu: return @"kIOReturnError";
+                case 0xE00002BDu: return @"kIOReturnNoMemory";
+                case 0xE00002C0u: return @"kIOReturnNoDevice";
+                case 0xE00002C1u: return @"kIOReturnNotPrivileged";
+                case 0xE00002C2u: return @"kIOReturnBadArgument";
+                case 0xE00002C5u: return @"kIOReturnExclusiveAccess";
+                case 0xE00002C7u: return @"kIOReturnUnsupported";
+                case 0xE00002D9u: return @"kIOReturnNotAttached";
+                case 0xE00002E2u: return @"kIOReturnNotPermitted";
+                case 0xE00002F0u: return @"kIOReturnNotFound";
+                case 0xFFFFFFFFu: return @"P91_CALL_NOT_MADE_SENTINEL";
+                default: break;
+            }
+            if (((p91_kr >> 26) & 0x3Fu) == 0x38u) {
+                return [NSString stringWithFormat:@"iokit_err(sub=0x%x,code=0x%x)",
+                        (unsigned int)((p91_kr >> 14) & 0xFFFu), (unsigned int)(p91_kr & 0x3FFFu)];
+            }
+            return @"UNKNOWN";
+        };
+
+        p91_always(@"JB91-P: === VECTOR P: name the user client WITHOUT the io_object_t API on connect handles ===");
+        p91_always(@"JB91-P: ROUTE 1 = IORegistryEntryCreateCFProperties on provider/denier/opener io_service_t handles (a registry READ; opens nothing)");
+        p91_always(@"JB91-P: ROUTE 2 = six SIMULTANEOUS AppleM2ScalerCSCDriver opens + IOService-plane child walk, baseline vs live, then diff");
+        p91_always(@"JB91-P: SCOPE no IOConnectCallMethod anywhere in this vector; AGX and AppleCLCD2 are READ ONLY and never opened");
+        p91_always(@"JB91-P: the MIG port-type story for JB90-A's 14/14 refusals is a HYPOTHESIS, not a finding; the appendix below can falsify it");
+
+        // ---- JSON-safe stringifier for a CF property value. Non-recursive on purpose: a
+        // self-referential block needs a __block self-pointer and a nested registry value
+        // is not worth that hazard. NESTED CONTAINERS ARE NOT DISCARDED — the Route-1 walk
+        // below descends into them with an explicit worklist and prints every leaf; this
+        // block renders ONE value for the per-key summary line and nothing else depends on it.
+        NSString *(^p91_strval)(id) = ^NSString *(id p91_v) {
+            if (p91_v == nil) { return @"<nil>"; }
+            if ([p91_v isKindOfClass:[NSString class]]) { return (NSString *)p91_v; }
+            if ([p91_v isKindOfClass:[NSNumber class]]) { return [(NSNumber *)p91_v stringValue]; }
+            if ([p91_v isKindOfClass:[NSData class]]) {
+                return [NSString stringWithFormat:@"<NSData len=%lu>", (unsigned long)[(NSData *)p91_v length]];
+            }
+            if ([p91_v isKindOfClass:[NSArray class]]) {
+                NSMutableArray *p91_parts = [NSMutableArray array];
+                for (id p91_e in (NSArray *)p91_v) {
+                    if ([p91_e isKindOfClass:[NSString class]]) { [p91_parts addObject:(NSString *)p91_e]; }
+                    else if ([p91_e isKindOfClass:[NSNumber class]]) { [p91_parts addObject:[(NSNumber *)p91_e stringValue]]; }
+                    else { [p91_parts addObject:NSStringFromClass([p91_e class])]; }
+                }
+                return [NSString stringWithFormat:@"[%@]", [p91_parts componentsJoinedByString:@","]];
+            }
+            if ([p91_v isKindOfClass:[NSDictionary class]]) {
+                return [NSString stringWithFormat:@"<dict keys=%lu>", (unsigned long)[(NSDictionary *)p91_v count]];
+            }
+            return [NSString stringWithFormat:@"<%@>", NSStringFromClass([p91_v class])];
+        };
+
+        // ---- the borrowed instrument, the licence that governs it, and the hang guard -----
+        // THE CROSS-VECTOR DEPENDENCY, DECLARED OPENLY AND KEPT TO THREE IDENTIFIERS.
+        // This block reads z91_scanner_trustworthy (an int gate), calls z91_scan (a block,
+        // int(^)(const void *, size_t, NSString *)) and reads z91_bytes_examined (Z's ledger,
+        // read twice for a delta and NEVER assigned to, which Z's text forbids). All three are
+        // on Z's published list; nothing private to Z is touched. They are plain function-scope
+        // locals of the shared body, so THIS BLOCK MUST BE PLACED AFTER VECTOR Z — an ordering
+        // with P before Z does not compile and takes all five vectors with it.
+        //
+        // WHY z91_scan AND NOT A PRIVATE COPY OF THE PREDICATE. Vector Z's admissibility rule
+        // is that a sibling's silence counts as a negative ONLY IF the ledger is non-zero, and
+        // the ledger z91_bytes_examined is incremented BY z91_scan AND BY NOTHING ELSE. A
+        // private copy of the classifier would therefore scan bytes that the rule cannot see,
+        // and this vector's entire claim to converting MEASURED_NEGATIVE_NO_BAND_HITS into a
+        // real negative would be false. Calling z91_scan is what Z's own text sanctions:
+        // "Siblings add to it by calling z91_scan; they must never assign to it."
+        // Delegating also puts the band predicate where it is certified: the literal constants
+        // 1 and 2 are Z's, Z's own phases prove its code table is 0..4, Z counts out-of-range
+        // codes itself, and any failure of any of that sets z91_scanner_trustworthy to 0 —
+        // which gates every figure below. An earlier draft hand-rolled the walk, claimed in a
+        // comment that its own histogram "shows a renumbered table as an unknown bucket
+        // instead of silently misreading a band", and then tested `c == 1 || c == 2` against
+        // the raw integer with nothing reading the bucket: a stated safeguard that was inert.
+        // That draft justified the hand-rolled walk by asserting z91_scan "takes a
+        // caller-sized slot array whose dimension is a Vector Z constant this block may not
+        // name". That assertion is FALSE — z91_scan's parameters are (const void *, size_t,
+        // NSString *); z91_SCAN_SLOTS dimensions a struct PRIVATE to Z — and the whole
+        // justification falls with it.
+        //
+        // z91_scan RETURNS -1 AS A REFUSAL, NOT A ZERO: NULL buffer, a buffer under one
+        // 8-byte window, or a walk abandoned on isr_stopped(). Every -1 is counted here as a
+        // refusal and demotes the band state; none is ever read as "no kernel pointers".
+        //
+        // THE HANG GUARD. z91_scan's loop is bounded by the length handed in, and that length
+        // comes from a KERNEL-SUPPLIED property value this vector does not control: the IOGPU
+        // and IOMobileFramebuffer personalities are exactly where an Apple GPU/display stack
+        // keeps its largest blobs. The two caps below are a HANG GUARD, NOT A CHECK: they are
+        // expected never to fire on a normal personality, and if one does fire that is counted,
+        // printed, and DEMOTES the band reading to NOT_EVALUATED, because a zero band count
+        // over a truncated read is a FLOOR and publishing it as a measured negative is the
+        // precise unlicensed silence Z's rule exists to forbid.
+        const int  p91_scan_licensed  = (z91_scanner_trustworthy == 1) ? 1 : 0;
+        const long p91_scan_value_cap = 1L << 20;   // 1 MiB of any one property value
+        const long p91_scan_total_cap = 8L << 20;   // 8 MiB across the whole vector
+        if (p91_scan_licensed != 1) {
+            p91_always(@"JB91-P: Z SCANNER NOT CERTIFIED -- every band figure below is NOT_EVALUATED, never 'no kernel pointers found'");
+        } else {
+            p91_always(@"JB91-P: band instrument = Vector Z's PUBLISHED z91_scan; the bytes it is handed are credited to Z's own ledger, which is the quantity Z's admissibility rule is about");
+        }
+        __block long p91_values_seen    = 0;   // scannable values P looked at (type OK, len >= 8)
+        __block long p91_values_scanned = 0;   // values actually handed to z91_scan
+        __block long p91_bytes_offered  = 0;   // bytes P passed as z91_scan's length argument
+        __block long p91_scan_ok        = 0;   // z91_scan calls that returned >= 0
+        __block long p91_scan_refusals  = 0;   // z91_scan calls that returned -1 (NOT_EVALUATED)
+        __block long p91_scan_hits      = 0;   // band hits summed over completed calls only
+        __block long p91_scan_capped    = 0;   // values truncated or skipped by the hang guard
+        __block NSString *p91_first_band_where = @"NOT_EVALUATED";
+        void (^p91_scan_data)(NSData *, NSString *) = ^(NSData *p91_d, NSString *p91_where) {
+            if (p91_scan_licensed != 1) { return; }
+            if (p91_d == nil) { return; }
+            const void *p91_b = [p91_d bytes];
+            size_t p91_n = (size_t)[p91_d length];
+            // Under 8 bytes z91_scan refuses by contract; offering it would manufacture a
+            // refusal that says nothing, so such values are not offered and not counted as
+            // refused. They are also not counted as scanned.
+            if (p91_b == NULL || p91_n < 8) { return; }
+            p91_values_seen++;
+            if (p91_bytes_offered >= p91_scan_total_cap) {
+                p91_scan_capped++;
+                p91_emit([NSString stringWithFormat:@"JB91-P: BAND GUARD run cap reached, value %@ (%zu bytes) NOT scanned -- band figures become a FLOOR",
+                          (p91_where != nil) ? p91_where : @"<unnamed>", p91_n]);
+                return;
+            }
+            size_t p91_use = p91_n;
+            if ((long)p91_use > p91_scan_value_cap) {
+                p91_use = (size_t)p91_scan_value_cap;
+                p91_scan_capped++;
+                p91_emit([NSString stringWithFormat:@"JB91-P: BAND GUARD value %@ is %zu bytes, TRUNCATED to %zu for scanning -- band figures become a FLOOR",
+                          (p91_where != nil) ? p91_where : @"<unnamed>", p91_n, p91_use]);
+            }
+            p91_values_scanned++;
+            p91_bytes_offered += (long)p91_use;
+            int p91_rc = z91_scan(p91_b, p91_use, (p91_where != nil) ? p91_where : @"P-unnamed");
+            if (p91_rc < 0) {
+                // -1 is Z's REFUSAL, not a zero. It never becomes a negative here.
+                p91_scan_refusals++;
+            } else {
+                p91_scan_ok++;
+                p91_scan_hits += (long)p91_rc;
+                if (p91_rc > 0 && [p91_first_band_where isEqualToString:@"NOT_EVALUATED"]) {
+                    p91_first_band_where = (p91_where != nil) ? p91_where : @"<unnamed>";
+                }
+            }
+        };
+        void (^p91_scan_number)(NSNumber *, NSString *) = ^(NSNumber *p91_nv, NSString *p91_where) {
+            if (p91_scan_licensed != 1) { return; }
+            if (p91_nv == nil) { return; }
+            // Only genuine 64-bit integers. Reading a float's bits as a pointer manufactures
+            // band hits out of nothing, which is the exact class of false positive Vector Z
+            // was built to stop.
+            const char *p91_oct = [p91_nv objCType];
+            if (p91_oct == NULL) { return; }
+            if (!((p91_oct[0] == 'q' || p91_oct[0] == 'Q') && p91_oct[1] == '\0')) { return; }
+            p91_values_seen++;
+            if (p91_bytes_offered >= p91_scan_total_cap) { p91_scan_capped++; return; }
+            uint64_t p91_w = (uint64_t)[p91_nv unsignedLongLongValue];
+            p91_values_scanned++;
+            p91_bytes_offered += 8;
+            int p91_rc = z91_scan(&p91_w, sizeof(p91_w), (p91_where != nil) ? p91_where : @"P-unnamed");
+            if (p91_rc < 0) {
+                p91_scan_refusals++;
+            } else {
+                p91_scan_ok++;
+                p91_scan_hits += (long)p91_rc;
+                if (p91_rc > 0 && [p91_first_band_where isEqualToString:@"NOT_EVALUATED"]) {
+                    p91_first_band_where = (p91_where != nil) ? p91_where : @"<unnamed>";
+                }
+            }
+        };
+        // Ledger snapshot. The DELTA is the number Z's admissibility rule turns on: bytes
+        // HANDED TO the scanner on completed walks. An earlier draft published a counter whose
+        // own comment said "bytes handed to the walk" under the results key
+        // vecP_bytes_examined — a rename, on the one counter in this whole round whose name is
+        // load-bearing. Both figures are published below under their true names.
+        const long p91_ledger_before = z91_bytes_examined;
+
+        // ---- symbols. IOKit is not statically linked here and this file never includes
+        // IOKitLib.h, so every entry point is resolved by hand. Types follow IOKitLib.h
+        // exactly: io_object_t / io_service_t / io_connect_t / io_iterator_t /
+        // io_registry_entry_t / mach_port_t are all `unsigned int`, never `int`. io_name_t is
+        // char[128], which decays to char * as a parameter, so `const io_name_t` is
+        // `const char *`. IOOptionBits is uint32_t. NONE of these is variadic, so a
+        // fixed-arity typedef is correct for every one of them (contrast sandbox_check, whose
+        // fixed-arity spelling has crashed three probes in this repo; it is not used here).
+        // IOObjectConformsTo returns boolean_t, which on arm64 Darwin is `typedef int
+        // boolean_t;` — it CANNOT report an error, which is precisely why it is bracketed by
+        // controls below and why its zero is never read as a negative on its own.
+        //   kern_return_t IORegistryEntryCreateCFProperties(io_registry_entry_t, CFMutableDictionaryRef *, CFAllocatorRef, IOOptionBits);
+        //   kern_return_t IORegistryEntryGetChildIterator(io_registry_entry_t, const io_name_t, io_iterator_t *);
+        //   io_registry_entry_t IORegistryGetRootEntry(mach_port_t);
+        typedef CFMutableDictionaryRef (*p91_match_fn)(const char *);
+        typedef kern_return_t (*p91_getsvcs_fn)(unsigned int, CFDictionaryRef, unsigned int *);
+        typedef unsigned int  (*p91_iternext_fn)(unsigned int);
+        typedef kern_return_t (*p91_open_fn)(unsigned int, unsigned int, uint32_t, unsigned int *);
+        typedef kern_return_t (*p91_close_fn)(unsigned int);
+        typedef kern_return_t (*p91_release_fn)(unsigned int);
+        typedef kern_return_t (*p91_name_fn)(unsigned int, char *);
+        typedef kern_return_t (*p91_regid_fn)(unsigned int, uint64_t *);
+        typedef int           (*p91_conforms_fn)(unsigned int, const char *);
+        typedef kern_return_t (*p91_props_fn)(unsigned int, CFMutableDictionaryRef *, CFAllocatorRef, uint32_t);
+        typedef kern_return_t (*p91_childiter_fn)(unsigned int, const char *, unsigned int *);
+        typedef unsigned int  (*p91_root_fn)(unsigned int);
+
+        // RTLD_LOCAL handle, deliberately never dlclose'd: IOKit is already resident (UIKit
+        // links it), so closing frees nothing and would invalidate pointers sibling vectors
+        // hold. Resolution does not depend on the dlopen succeeding — IOKit being resident is
+        // exactly why RTLD_DEFAULT works — so a NULL handle must not zero the vector.
+        void *p91_iokit  = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+        void *p91_h      = (p91_iokit != NULL) ? p91_iokit : RTLD_DEFAULT;
+        NSString *p91_symsrc = (p91_iokit != NULL) ? @"dlopen-handle" : @"RTLD_DEFAULT-fallback";
+
+        p91_match_fn      p91_f_match     = (p91_match_fn)dlsym(p91_h, "IOServiceMatching");
+        p91_getsvcs_fn    p91_f_getsvcs   = (p91_getsvcs_fn)dlsym(p91_h, "IOServiceGetMatchingServices");
+        p91_iternext_fn   p91_f_next      = (p91_iternext_fn)dlsym(p91_h, "IOIteratorNext");
+        p91_open_fn       p91_f_open      = (p91_open_fn)dlsym(p91_h, "IOServiceOpen");
+        p91_close_fn      p91_f_close     = (p91_close_fn)dlsym(p91_h, "IOServiceClose");
+        p91_release_fn    p91_f_release   = (p91_release_fn)dlsym(p91_h, "IOObjectRelease");
+        p91_name_fn       p91_f_objclass  = (p91_name_fn)dlsym(p91_h, "IOObjectGetClass");
+        p91_name_fn       p91_f_regname   = (p91_name_fn)dlsym(p91_h, "IORegistryEntryGetName");
+        p91_regid_fn      p91_f_regid     = (p91_regid_fn)dlsym(p91_h, "IORegistryEntryGetRegistryEntryID");
+        p91_conforms_fn   p91_f_conforms  = (p91_conforms_fn)dlsym(p91_h, "IOObjectConformsTo");
+        p91_props_fn      p91_f_props     = (p91_props_fn)dlsym(p91_h, "IORegistryEntryCreateCFProperties");
+        p91_childiter_fn  p91_f_childiter = (p91_childiter_fn)dlsym(p91_h, "IORegistryEntryGetChildIterator");
+        p91_root_fn       p91_f_root      = (p91_root_fn)dlsym(p91_h, "IORegistryGetRootEntry");
+        // IOConnectCallMethod is DELIBERATELY NOT RESOLVED. Hard scope, enforced by the
+        // absence of the pointer rather than by anyone's discipline.
+
+        p91_always([NSString stringWithFormat:@"JB91-P: symsrc=%@ match=%p getsvcs=%p next=%p open=%p close=%p release=%p objclass=%p",
+                    p91_symsrc, (void *)p91_f_match, (void *)p91_f_getsvcs, (void *)p91_f_next,
+                    (void *)p91_f_open, (void *)p91_f_close, (void *)p91_f_release, (void *)p91_f_objclass]);
+        p91_always([NSString stringWithFormat:@"JB91-P: symsrc=%@ props=%p childiter=%p root=%p regid=%p regname=%p conforms=%p",
+                    p91_symsrc, (void *)p91_f_props, (void *)p91_f_childiter, (void *)p91_f_root,
+                    (void *)p91_f_regid, (void *)p91_f_regname, (void *)p91_f_conforms]);
+
+        // ---- state. Every string state starts at the literal "NOT_EVALUATED" and every
+        // integer sentinel at -1, so a stage that never ran can never be mistaken for a
+        // stage that ran and found nothing (house rule A).
+        NSMutableArray      *p91_r1_report   = [NSMutableArray array];       // one dict per class
+        NSMutableArray      *p91_ucclass_names = [NSMutableArray array];     // IOUserClientClass values seen
+        NSMutableDictionary *p91_r2_baseline = [NSMutableDictionary dictionary]; // regid-key -> class
+        NSMutableDictionary *p91_r2_live     = [NSMutableDictionary dictionary];
+        NSMutableDictionary *p91_r2_live2    = [NSMutableDictionary dictionary]; // determinism re-walk
+        NSMutableArray      *p91_r2_new      = [NSMutableArray array];       // dicts for appeared children
+        NSMutableArray      *p91_conn_names  = [NSMutableArray array];       // live io_connect_t port names
+
+        int p91_ctl_props_pos   = -1;   // -1 NOT_EVALUATED, 0 failed, 1 passed
+        int p91_ctl_walk_pos    = -1;
+        int p91_ctl_props_neg   = -1;
+        int p91_ctl_match_neg   = -1;
+        int p91_ctl_root_kids   = -1;   // children of the registry root, -1 until measured
+        int p91_ctl_bogus_svcs  = -1;   // services matching an invented class name
+
+        int p91_r1_tried        = 0;
+        int p91_r1_lookupfail   = 0;
+        int p91_r1_absent       = 0;
+        int p91_r1_present      = 0;
+        int p91_r1_props_ok     = 0;
+        int p91_r1_props_fail   = 0;
+        int p91_r1_svcclass_ok  = 0;
+        int p91_r1_svcclass_fail = 0;
+        int p91_r1_ucclass_found = 0;
+        int p91_r1_ucclass_nonstring = 0;   // key PRESENT but not a string: NOT a name
+        int p91_r1_keys_total   = 0;
+        int p91_r1_tree_cuts    = 0;        // property-tree walks left incomplete
+
+        int p91_ent_deniers_measured = 0;   // deniers whose property dict was readable
+        int p91_ent_deniers_present  = 0;
+        int p91_ent_deniers_absent   = 0;
+        NSString *p91_ent_opener_state = @"NOT_EVALUATED";
+
+        int p91_r2_opens_ok     = 0;
+        int p91_r2_opens_fail   = 0;
+        int p91_r2_closes_ok    = 0;
+        int p91_r2_closes_fail  = 0;
+        int p91_r2_held_live    = -1;   // non-zero handle slots counted at the live walk
+        int p91_r2_base_kids    = -1;
+        int p91_r2_live_kids    = -1;
+        int p91_r2_live2_kids   = -1;
+        int p91_r2_new_kids     = -1;
+        int p91_r2_gone_kids    = -1;
+        int p91_r2_new_classes  = -1;   // DISTINCT class names among the appeared children
+        int p91_r2_base_noregid = 0;    // baseline-walk children with no readable registry ID
+        int p91_r2_live_noregid = 0;    // live-walk children with no readable registry ID
+        int p91_r2_walk_determ  = -1;   // 1 if the two live walks agree, 0 if not, -1 if not run
+        int p91_r2_determ_deltas = -1;  // entries that differ between the two live walks
+        int p91_r2_distinct_ports = -1;
+        kern_return_t p91_r2_base_kr  = (kern_return_t)0xFFFFFFFFu;
+        kern_return_t p91_r2_live_kr  = (kern_return_t)0xFFFFFFFFu;
+
+        int p91_cf_close_ok   = 0;      // the APPENDIX connection's close, counted apart from
+        int p91_cf_close_fail = 0;      // Route 2's six: a counter named for six opens must not
+                                        // silently acquire a seventh from another stage.
+        NSString *p91_cf_svc_pos   = @"NOT_EVALUATED";  // conforms(service,"IOService")
+        NSString *p91_cf_svc_neg   = @"NOT_EVALUATED";  // conforms(service, invented class)
+        NSString *p91_cf_conn_pos  = @"NOT_EVALUATED";  // conforms(connection,"OSObject")
+        NSString *p91_cf_conn_uc   = @"NOT_EVALUATED";
+        NSString *p91_cf_conn_uc22 = @"NOT_EVALUATED";
+        NSString *p91_cn_regname   = @"NOT_EVALUATED";
+        NSString *p91_cn_objclass  = @"NOT_EVALUATED";
+        NSString *p91_cn_regid     = @"NOT_EVALUATED";
+
+        NSString *p91_r1_verdict   = @"NOT_RUN";
+        NSString *p91_ent_verdict  = @"NOT_RUN";
+        NSString *p91_r2_verdict   = @"NOT_RUN";
+        NSString *p91_cf_verdict   = @"NOT_RUN";
+        NSString *p91_verdict      = @"NOT_RUN";
+        BOOL p91_aborted           = NO;    // a stop that LEFT WORK UNDONE, nothing else
+
+        BOOL p91_ready = (p91_f_match != NULL && p91_f_getsvcs != NULL && p91_f_next != NULL &&
+                          p91_f_release != NULL && p91_f_objclass != NULL && p91_f_props != NULL);
+        if (!p91_ready) {
+            p91_verdict  = @"P_DLSYM_FAIL";
+            p91_r1_verdict = @"NOT_EVALUATED_DLSYM";
+            p91_r2_verdict = @"NOT_EVALUATED_DLSYM";
+            p91_cf_verdict = @"NOT_EVALUATED_DLSYM";
+            p91_ent_verdict = @"NOT_EVALUATED_DLSYM";
+            p91_always(@"JB91-P: FATAL dlsym gate failed -- NOTHING below ran; this is NOT a negative result about the registry");
+        }
+        if (p91_f_childiter == NULL || p91_f_root == NULL || p91_f_regid == NULL) {
+            p91_always([NSString stringWithFormat:@"JB91-P: NOTE childiter=%p root=%p regid=%p -- any NULL here makes ROUTE 2 NOT_EVALUATED, never 'no children'",
+                        (void *)p91_f_childiter, (void *)p91_f_root, (void *)p91_f_regid]);
+        }
+
+        // ---- the child-walk instrument, written once and used four times (root control,
+        // baseline, live, live re-walk) so the readings cannot differ by implementation. It
+        // returns the kern_return_t of IORegistryEntryGetChildIterator, which is the ONLY
+        // thing that distinguishes "walked and saw nothing" from "was not allowed to walk".
+        // IDENTITY WARNING, stated here so no reader mistakes it for a test: the output map is
+        // KEYED by registry ID, so "distinct registry IDs" and "entry count" are the same
+        // number BY CONSTRUCTION. That number is therefore never presented as a cross-check.
+        // The falsifiable quantities are the DISTINCT CLASS NAMES among the entries, the count
+        // of children whose registry ID could not be read at all, and the agreement of the two
+        // live walks.
+        // Mutated from inside p91_walk, so these MUST be __block: a block cannot assign to a
+        // captured plain local. p91_walk_noregid_total counts children seen by ANY of the four
+        // walks whose registry ID could not be read, and it is named for exactly that -- the
+        // per-walk figures below are deltas taken around each call, not this total.
+        __block int p91_walk_noregid_total = 0;
+        __block int p91_walk_cap_hits = 0;
+        // A walk cut short by the stop flag or by the 512-child bound RETURNS KERN_SUCCESS,
+        // because the iterator call itself did succeed. Published on its own, that is a
+        // truncated walk wearing a completed walk's return code -- so both cuts are counted
+        // and both GATE the Route 2 verdict below, rather than being reported beside it.
+        __block int p91_walk_stop_cut = 0;
+        kern_return_t (^p91_walk)(unsigned int, NSMutableDictionary *, NSString *) =
+            ^kern_return_t(unsigned int p91_wsvc, NSMutableDictionary *p91_wout, NSString *p91_wtag) {
+            if (p91_wout == nil) { return (kern_return_t)0xFFFFFFFFu; }
+            [p91_wout removeAllObjects];
+            if (p91_f_childiter == NULL || p91_wsvc == 0) { return (kern_return_t)0xFFFFFFFFu; }
+            unsigned int p91_wit = 0;
+            kern_return_t p91_wkr = p91_f_childiter(p91_wsvc, "IOService", &p91_wit);
+            if (p91_wkr != KERN_SUCCESS || p91_wit == 0) {
+                // The iterator is OURS if the callee handed one back, error path included.
+                if (p91_wit != 0) { p91_f_release(p91_wit); }
+                return (p91_wkr != KERN_SUCCESS) ? p91_wkr : (kern_return_t)0xFFFFFFFFu;
+            }
+            unsigned int p91_wc = 0;
+            int p91_wn = 0;
+            while ((p91_wc = p91_f_next(p91_wit)) != 0) {
+                // A stop releases what we hold and stops walking; the caller decides whether
+                // that left work undone. Never leak the child or the iterator.
+                if (isr_stopped()) { p91_f_release(p91_wc); p91_walk_stop_cut++; break; }
+                p91_wn++;
+                char p91_wbuf[128];
+                memset(p91_wbuf, 0, sizeof(p91_wbuf));
+                NSString *p91_wcls = @"<unread>";
+                if (p91_f_objclass(p91_wc, p91_wbuf) == KERN_SUCCESS) {
+                    p91_wbuf[sizeof(p91_wbuf) - 1] = '\0';
+                    NSString *p91_wt = [NSString stringWithUTF8String:p91_wbuf];
+                    if (p91_wt != nil) { p91_wcls = p91_wt; }
+                }
+                uint64_t p91_wid = 0ULL;
+                if (p91_f_regid != NULL && p91_f_regid(p91_wc, &p91_wid) == KERN_SUCCESS) {
+                    NSString *p91_wkey = [NSString stringWithFormat:@"0x%llx", (unsigned long long)p91_wid];
+                    p91_wout[p91_wkey] = p91_wcls;
+                } else {
+                    // No identity, so this child CANNOT take part in the diff and is NOT put
+                    // in the map. An earlier draft synthesised a key from the walk tag, which
+                    // made the determinism re-walk compare UNEQUAL BY CONSTRUCTION (live vs
+                    // live2 tags) and would have manufactured a DISAGREE every run. It is
+                    // counted instead, and the count is what degrades the Route 2 reading:
+                    // in the BASELINE it is an ARTEFACT hazard (a child that was always there
+                    // but yields an ID only on the live walk is diffed as APPEARED), and in the
+                    // LIVE walk it makes the appeared-children figure a FLOOR, not a total.
+                    p91_walk_noregid_total++;
+                    p91_emit([NSString stringWithFormat:@"JB91-P: WALK[%@] child #%d class=%@ has NO readable registry ID -- excluded from the diff, which is therefore INCOMPLETE by one",
+                              p91_wtag, p91_wn, p91_wcls]);
+                }
+                p91_f_release(p91_wc);
+                if (p91_wn >= 512) { p91_walk_cap_hits++; break; }
+            }
+            p91_f_release(p91_wit);
+            return KERN_SUCCESS;
+        };
+
+        if (p91_ready && !isr_stopped()) {
+
+            // kIOMainPortDefault is documented in IOKitLib.h as a synonym for NULL, so
+            // MACH_PORT_NULL is the portable spelling and sidesteps the
+            // kIOMasterPortDefault -> kIOMainPortDefault rename entirely.
+            const unsigned int p91_mainport = (unsigned int)MACH_PORT_NULL;
+
+            // ═══ CONTROLS ═══════════════════════════════════════════════════════════════
+            // Run FIRST. Nothing below is believed if they fail; it is reported NOT_EVALUATED.
+            p91_always(@"JB91-P: --- CONTROLS (run before anything is believed) ---");
+
+            // NEGATIVE N1: a null registry entry must NOT yield properties.
+            {
+                CFMutableDictionaryRef p91_nullprops = NULL;
+                kern_return_t p91_nkr = p91_f_props(0, &p91_nullprops, NULL, 0);
+                if (p91_nullprops != NULL) {
+                    NSDictionary *p91_nd = (__bridge_transfer NSDictionary *)p91_nullprops;
+                    p91_nullprops = NULL;
+                    p91_ctl_props_neg = 0;
+                    p91_always([NSString stringWithFormat:@"JB91-P: CTL N1 FAILED -- entry 0 returned kr=0x%08X with %lu keys; a success code from this API carries NO information and ROUTE 1 is VOID",
+                                (unsigned int)p91_nkr, (unsigned long)[p91_nd count]]);
+                } else {
+                    p91_ctl_props_neg = (p91_nkr == KERN_SUCCESS) ? 0 : 1;
+                    p91_always([NSString stringWithFormat:@"JB91-P: CTL N1 %@ -- props(entry 0) kr=0x%08X (%@), dict=NULL",
+                                (p91_ctl_props_neg == 1) ? @"PASS" : @"FAILED",
+                                (unsigned int)p91_nkr, p91_decode((unsigned int)p91_nkr)]);
+                }
+            }
+
+            // NEGATIVE N2: an invented class name must match ZERO services. This is what
+            // makes "ABSENT" in Route 1 a measured outcome and not a label. JB90-D called six
+            // classes absent with no such control.
+            {
+                CFMutableDictionaryRef p91_bogusdict = p91_f_match("P91NoSuchIOKitClassJB91");
+                if (p91_bogusdict == NULL) {
+                    p91_ctl_match_neg = -1;
+                    p91_always(@"JB91-P: CTL N2 NOT_EVALUATED -- IOServiceMatching returned NULL for the invented class; the absent-branch control did not run");
+                } else {
+                    unsigned int p91_bogusiter = 0;
+                    kern_return_t p91_bkr = p91_f_getsvcs(p91_mainport, (CFDictionaryRef)p91_bogusdict, &p91_bogusiter);
+                    // IOServiceGetMatchingServices is CF_RELEASES_ARGUMENT: it consumes one
+                    // reference on EVERY path. CFRelease here would be an over-release.
+                    p91_bogusdict = NULL;
+                    int p91_bn = 0;
+                    if (p91_bkr == KERN_SUCCESS && p91_bogusiter != 0) {
+                        unsigned int p91_bone = 0;
+                        while ((p91_bone = p91_f_next(p91_bogusiter)) != 0) { p91_bn++; p91_f_release(p91_bone); if (p91_bn >= 8) { break; } }
+                    }
+                    // The io_iterator_t is OURS on EVERY path the callee hands one back on,
+                    // the failure path included.
+                    if (p91_bogusiter != 0) { p91_f_release(p91_bogusiter); p91_bogusiter = 0; }
+                    p91_ctl_bogus_svcs = (p91_bkr == KERN_SUCCESS) ? p91_bn : -1;
+                    p91_ctl_match_neg  = (p91_bkr == KERN_SUCCESS && p91_bn == 0) ? 1 : 0;
+                    p91_always([NSString stringWithFormat:@"JB91-P: CTL N2 %@ -- invented class matched %d services (kr=0x%08X %@); ABSENT is %@ a measured outcome",
+                                (p91_ctl_match_neg == 1) ? @"PASS" : @"FAILED",
+                                p91_bn, (unsigned int)p91_bkr, p91_decode((unsigned int)p91_bkr),
+                                (p91_ctl_match_neg == 1) ? @"therefore" : @"NOT"]);
+                }
+            }
+
+            // POSITIVE P1 and P2, both on the IORegistry ROOT entry. The root always exists
+            // and always has children on a booted device, so a zero here is an instrument
+            // failure and never a fact about the registry.
+            unsigned int p91_root = 0;
+            if (p91_f_root != NULL) { p91_root = p91_f_root(p91_mainport); }
+            if (p91_root == 0) {
+                p91_always(@"JB91-P: CTL P1/P2 NOT_EVALUATED -- IORegistryGetRootEntry gave 0; both positive controls are unrun, so Route 1 and Route 2 readings stay NOT_EVALUATED");
+            } else {
+                CFMutableDictionaryRef p91_rp = NULL;
+                kern_return_t p91_rkr = p91_f_props(p91_root, &p91_rp, NULL, 0);
+                if (p91_rkr == KERN_SUCCESS && p91_rp != NULL) {
+                    NSDictionary *p91_rd = (__bridge_transfer NSDictionary *)p91_rp;
+                    p91_rp = NULL;
+                    p91_ctl_props_pos = ([p91_rd count] > 0) ? 1 : 0;
+                    p91_always([NSString stringWithFormat:@"JB91-P: CTL P1 %@ -- root properties kr=0x%08X keys=%lu",
+                                (p91_ctl_props_pos == 1) ? @"PASS" : @"FAILED",
+                                (unsigned int)p91_rkr, (unsigned long)[p91_rd count]]);
+                } else {
+                    if (p91_rp != NULL) {
+                        NSDictionary *p91_dd = (__bridge_transfer NSDictionary *)p91_rp;
+                        (void)p91_dd;
+                        p91_rp = NULL;
+                    }
+                    p91_ctl_props_pos = 0;
+                    p91_always([NSString stringWithFormat:@"JB91-P: CTL P1 FAILED -- root properties kr=0x%08X (%@); EVERY Route-1 absence below is NOT_EVALUATED, not absent",
+                                (unsigned int)p91_rkr, p91_decode((unsigned int)p91_rkr)]);
+                }
+
+                NSMutableDictionary *p91_rootkids = [NSMutableDictionary dictionary];
+                kern_return_t p91_rwkr = p91_walk(p91_root, p91_rootkids, @"root");
+                p91_ctl_root_kids = (int)[p91_rootkids count];
+                p91_ctl_walk_pos  = (p91_rwkr == KERN_SUCCESS && p91_ctl_root_kids > 0) ? 1 : 0;
+                p91_always([NSString stringWithFormat:@"JB91-P: CTL P2 %@ -- root child walk kr=0x%08X (%@) children=%d",
+                            (p91_ctl_walk_pos == 1) ? @"PASS" : @"FAILED",
+                            (unsigned int)p91_rwkr, p91_decode((unsigned int)p91_rwkr), p91_ctl_root_kids]);
+                p91_f_release(p91_root);
+                p91_root = 0;
+            }
+
+            // ═══ ROUTE 1 — REGISTRY PROPERTIES OF TEN CLASSES ═══════════════════════════
+            // Reads only. No IOServiceOpen is issued anywhere in this stage.
+            p91_always(@"JB91-P: --- ROUTE 1: IORegistryEntryCreateCFProperties on 4 PROVIDER + 5 DENIER + 1 OPENER classes (no opens) ---");
+
+            typedef struct {
+                const char *p91_t_cls;    // class name fed to IOServiceMatching
+                const char *p91_t_role;   // PROVIDER | DENIER | OPENER
+                const char *p91_t_note;   // why this class is in the table
+            } p91_target_t;
+            p91_target_t p91_targets[] = {
+                { "IOSurfaceRoot",            "PROVIDER", "JB90-A/E provider; E's oracle was MUTE here (256/256 BadArgument)" },
+                { "IOGPU",                    "PROVIDER", "resolves to AGXAcceleratorG14P; READ ONLY, never opened" },
+                { "AppleM2ScalerCSCDriver",   "PROVIDER", "JB90-E live oracle, 8 existing selectors + sel 11 success; Route 2 target" },
+                { "IOMobileFramebuffer",      "PROVIDER", "resolves to AppleCLCD2; READ ONLY, never opened" },
+                { "AppleMobileFileIntegrity", "DENIER",   "JB90-D 0xE00002E2 NotPermitted on t0..t5" },
+                { "AppleS8000AESAccelerator", "DENIER",   "the AES accelerator this device ACTUALLY has; D denied t0..t5" },
+                { "AppleCredentialManager",   "DENIER",   "JB90-D NotPermitted t0..t5" },
+                { "AppleSPUProfileDriver",    "DENIER",   "JB90-D NotPermitted t0..t5" },
+                { "AppleANS3CGv2Controller",  "DENIER",   "the NVMe controller this device ACTUALLY has; D denied t0..t5" },
+                { "AppleKeyStore",            "OPENER",   "the ONE class JB90-D opened on all six types" },
+            };
+            const int p91_ntargets = (int)(sizeof(p91_targets) / sizeof(p91_targets[0]));
+
+            NSArray *p91_keys_wanted = @[ @"IOUserClientClass", @"IOUserClientEntitlements",
+                                          @"IOUserClientCreateMethod", @"IOClass",
+                                          @"IOProviderClass", @"IOMatchCategory" ];
+
+            for (int p91_ti = 0; p91_ti < p91_ntargets; p91_ti++) {
+                // Hoisted out of the loop header so a stop is RECORDED and not merely obeyed.
+                // Reaching here means targets p91_ti..p91_ntargets-1 are undone, so there IS
+                // work remaining and the abort flag is earned.
+                if (isr_stopped()) {
+                    p91_aborted = YES;
+                    p91_always([NSString stringWithFormat:@"JB91-P: ROUTE1 STOP at index %d of %d -- the remaining classes are UNMEASURED, not absent",
+                                p91_ti, p91_ntargets]);
+                    break;
+                }
+
+                p91_r1_tried++;
+                NSString *p91_cls  = [NSString stringWithUTF8String:p91_targets[p91_ti].p91_t_cls];
+                NSString *p91_role = [NSString stringWithUTF8String:p91_targets[p91_ti].p91_t_role];
+                NSString *p91_note = [NSString stringWithUTF8String:p91_targets[p91_ti].p91_t_note];
+                if (p91_cls  == nil) { p91_cls  = @"<non-utf8>"; }
+                if (p91_role == nil) { p91_role = @"<non-utf8>"; }
+                if (p91_note == nil) { p91_note = @""; }
+
+                NSMutableDictionary *p91_rec = [NSMutableDictionary dictionary];
+                p91_rec[@"requested_class"] = p91_cls;
+                p91_rec[@"role"]            = p91_role;
+                p91_rec[@"why_in_table"]    = p91_note;
+                p91_rec[@"real_class"]      = @"NOT_EVALUATED";
+                p91_rec[@"presence"]        = @"NOT_EVALUATED";
+                p91_rec[@"props_kr"]        = @"NOT_EVALUATED";
+                p91_rec[@"key_count"]       = @(-1);
+                p91_rec[@"IOUserClientClass"]        = @"NOT_EVALUATED";
+                p91_rec[@"IOUserClientEntitlements"] = @"NOT_EVALUATED";
+                p91_rec[@"IOUserClientCreateMethod"] = @"NOT_EVALUATED";
+                p91_rec[@"IOClass"]                  = @"NOT_EVALUATED";
+                p91_rec[@"IOProviderClass"]          = @"NOT_EVALUATED";
+                p91_rec[@"IOMatchCategory"]          = @"NOT_EVALUATED";
+                p91_rec[@"all_keys"]        = @"NOT_EVALUATED";
+                // -1, seeded here with the rest, because the two early-continue paths below
+                // (IOServiceMatching==NULL, GetMatchingServices failed) append the record
+                // without ever draining an iterator. Without the seed those rows carry no
+                // match_count key at all and a defaulting JSON reader turns that into 0, i.e.
+                // "zero services matched" -- an absence claim on the two rows where the lookup
+                // provably did not run. Overwritten with the real count below.
+                p91_rec[@"match_count"]     = @(-1);
+
+                CFMutableDictionaryRef p91_mdict = p91_f_match(p91_targets[p91_ti].p91_t_cls);
+                if (p91_mdict == NULL) {
+                    p91_r1_lookupfail++;
+                    p91_rec[@"presence"] = @"NOT_EVALUATED_MATCHING_NULL";
+                    [p91_r1_report addObject:p91_rec];
+                    p91_always([NSString stringWithFormat:@"JB91-P: R1 %@ (%@) IOServiceMatching=NULL -- presence UNKNOWN, NOT absent", p91_cls, p91_role]);
+                    usleep(1500);
+                    continue;
+                }
+                unsigned int p91_iter = 0;
+                kern_return_t p91_mkr = p91_f_getsvcs(p91_mainport, (CFDictionaryRef)p91_mdict, &p91_iter);
+                p91_mdict = NULL;   // consumed on every path; releasing it here would over-release
+                if (p91_mkr != KERN_SUCCESS) {
+                    // The CF dictionary is consumed by the callee on every path, but the
+                    // io_iterator_t is OURS if the callee handed one back. MIG normally zeroes
+                    // it on error; "normally" is not an ownership rule, and this block releases
+                    // every other object it takes.
+                    if (p91_iter != 0) { p91_f_release(p91_iter); p91_iter = 0; }
+                    p91_r1_lookupfail++;
+                    p91_rec[@"presence"] = [NSString stringWithFormat:@"NOT_EVALUATED_GETSVCS_0x%08X", (unsigned int)p91_mkr];
+                    [p91_r1_report addObject:p91_rec];
+                    p91_always([NSString stringWithFormat:@"JB91-P: R1 %@ (%@) GetMatchingServices FAIL 0x%08X (%@) -- presence UNKNOWN",
+                                p91_cls, p91_role, (unsigned int)p91_mkr, p91_decode((unsigned int)p91_mkr)]);
+                    usleep(1500);
+                    continue;
+                }
+
+                // First matching node only, exactly as JB90-A and JB90-D did, so the result is
+                // directly comparable to theirs. The rest of the iterator is drained so its
+                // references do not leak, and the match count is carried into the record
+                // because a verdict about one node is not a verdict about the class.
+                unsigned int p91_svc = 0;
+                unsigned int p91_one = 0;
+                int p91_nmatched = 0;
+                while ((p91_one = p91_f_next(p91_iter)) != 0) {
+                    p91_nmatched++;
+                    if (p91_svc == 0) { p91_svc = p91_one; } else { p91_f_release(p91_one); }
+                    if (p91_nmatched >= 64) { break; }
+                }
+                p91_f_release(p91_iter);
+                p91_iter = 0;
+                p91_rec[@"match_count"] = @(p91_nmatched);
+
+                if (p91_svc == 0) {
+                    p91_r1_absent++;
+                    // "ABSENT" is only sayable because CTL N2 showed an invented name matches
+                    // zero services; without that control this would be a label, not a result.
+                    p91_rec[@"presence"] = (p91_ctl_match_neg == 1) ? @"ABSENT_MEASURED" : @"ABSENT_UNCONTROLLED";
+                    [p91_r1_report addObject:p91_rec];
+                    p91_always([NSString stringWithFormat:@"JB91-P: R1 %@ (%@) %@ -- 0 services matched; says NOTHING about permission",
+                                p91_cls, p91_role, p91_rec[@"presence"]]);
+                    usleep(1500);
+                    continue;
+                }
+                p91_r1_present++;
+                p91_rec[@"presence"] = @"PRESENT";
+
+                // Provider-side class read. JB90 measured this working 4/4 on io_service_t,
+                // which is the whole reason this route exists; it is re-measured here rather
+                // than assumed, and a failure demotes this row's readings, not the vector.
+                char p91_cbuf[128];
+                memset(p91_cbuf, 0, sizeof(p91_cbuf));
+                NSString *p91_realcls = @"<unread>";
+                kern_return_t p91_ckr = p91_f_objclass(p91_svc, p91_cbuf);
+                if (p91_ckr == KERN_SUCCESS) {
+                    p91_cbuf[sizeof(p91_cbuf) - 1] = '\0';
+                    NSString *p91_ct = [NSString stringWithUTF8String:p91_cbuf];
+                    if (p91_ct != nil) { p91_realcls = p91_ct; }
+                    p91_r1_svcclass_ok++;
+                } else {
+                    p91_r1_svcclass_fail++;
+                }
+                p91_rec[@"real_class"] = p91_realcls;
+
+                // The read itself.
+                CFMutableDictionaryRef p91_props = NULL;
+                kern_return_t p91_pkr = p91_f_props(p91_svc, &p91_props, NULL, 0);
+                p91_rec[@"props_kr"] = [NSString stringWithFormat:@"0x%08X (%@)", (unsigned int)p91_pkr, p91_decode((unsigned int)p91_pkr)];
+                if (p91_pkr == KERN_SUCCESS && p91_props != NULL) {
+                    NSDictionary *p91_pd = (__bridge_transfer NSDictionary *)p91_props;
+                    p91_props = NULL;
+                    p91_r1_props_ok++;
+                    p91_rec[@"key_count"] = @((int)[p91_pd count]);
+                    p91_r1_keys_total += (int)[p91_pd count];
+
+                    for (NSString *p91_wk in p91_keys_wanted) {
+                        id p91_wv = p91_pd[p91_wk];
+                        if (p91_wv != nil) { p91_rec[p91_wk] = p91_strval(p91_wv); }
+                        else { p91_rec[p91_wk] = @"ABSENT"; }
+                    }
+
+                    // The headline of this whole vector is "a class was NAMED", and a name is
+                    // a STRING. p91_strval renders a non-string value as "<NSData len=12>" or
+                    // "<dict keys=3>", and neither equals "ABSENT" nor "NOT_EVALUATED", so an
+                    // earlier draft's test on the RENDERED string accepted both -- and
+                    // R1_USER_CLIENT_CLASS_NAMED, then
+                    // P_USER_CLIENT_CLASS_NAMED_BY_REGISTRY_PROPERTY, could have been published
+                    // with "<NSData len=12>" standing in for the name. Test the RAW value's
+                    // class. A present-but-not-a-string value is a genuine observation, printed
+                    // decisively, that moves no verdict.
+                    id p91_ucraw = p91_pd[@"IOUserClientClass"];
+                    if ([p91_ucraw isKindOfClass:[NSString class]] && [(NSString *)p91_ucraw length] > 0) {
+                        NSString *p91_ucc = (NSString *)p91_ucraw;
+                        p91_r1_ucclass_found++;
+                        if (![p91_ucclass_names containsObject:p91_ucc]) { [p91_ucclass_names addObject:p91_ucc]; }
+                        p91_always([NSString stringWithFormat:@"JB91-P: R1 *** %@ (%@) IOUserClientClass = %@ *** -- this is the name JB90-A could not read, obtained WITHOUT touching a connect handle",
+                                    p91_cls, p91_role, p91_ucc]);
+                    } else if (p91_ucraw != nil) {
+                        p91_r1_ucclass_nonstring++;
+                        p91_always([NSString stringWithFormat:@"JB91-P: R1 %@ (%@) IOUserClientClass PRESENT but is a %@ rendered as %@ -- NOT counted as a name; this class stays UNNAMED and the R1 verdict does not move",
+                                    p91_cls, p91_role, NSStringFromClass([p91_ucraw class]), p91_rec[@"IOUserClientClass"]]);
+                    }
+
+                    // Entitlement tally, by role. Only roles the comparison needs.
+                    NSString *p91_ent = p91_rec[@"IOUserClientEntitlements"];
+                    if ([p91_role isEqualToString:@"DENIER"]) {
+                        p91_ent_deniers_measured++;
+                        if ([p91_ent isEqualToString:@"ABSENT"]) { p91_ent_deniers_absent++; }
+                        else { p91_ent_deniers_present++; }
+                    } else if ([p91_role isEqualToString:@"OPENER"]) {
+                        p91_ent_opener_state = [p91_ent isEqualToString:@"ABSENT"] ? @"ABSENT" : @"PRESENT";
+                    }
+
+                    // Full key list: sorted for stable diffs, always fsynced, UI-capped.
+                    NSArray *p91_sorted = [[p91_pd allKeys] sortedArrayUsingSelector:@selector(compare:)];
+                    NSString *p91_keyline = [p91_sorted componentsJoinedByString:@","];
+                    if (p91_keyline == nil) { p91_keyline = @""; }
+                    p91_rec[@"all_keys"] = p91_keyline;
+                    p91_emit([NSString stringWithFormat:@"JB91-P: R1 %@ (%@) real=%@ keys=%lu ALLKEYS=%@",
+                              p91_cls, p91_role, p91_realcls, (unsigned long)[p91_sorted count], p91_keyline]);
+
+                    // ---- FULL PROPERTY-TREE WALK: print AND scan every value, at every depth.
+                    // An earlier draft visited only the TOP LEVEL and rendered nested
+                    // containers by shape, so bytes obtained from the kernel were dropped
+                    // unprinted and unscanned -- JB90's Vector C defect recurring in the vector
+                    // written to avoid it. An explicit worklist, not recursion and not a
+                    // self-referential block. The 4096-node bound is a HANG GUARD, not a check:
+                    // it is not expected to fire on any real personality, and if it does that
+                    // is printed decisively and this class's values are a floor.
+                    NSMutableArray *p91_wl_obj  = [NSMutableArray array];
+                    NSMutableArray *p91_wl_path = [NSMutableArray array];
+                    for (NSString *p91_k in p91_sorted) {
+                        id p91_v0 = p91_pd[p91_k];
+                        if (p91_v0 == nil) { continue; }
+                        [p91_wl_obj  addObject:p91_v0];
+                        [p91_wl_path addObject:[NSString stringWithFormat:@"%@/%@", p91_cls, p91_k]];
+                    }
+                    int p91_wl_i = 0;
+                    int p91_wl_cut = 0;
+                    while (p91_wl_i < (int)[p91_wl_obj count]) {
+                        if ([p91_wl_obj count] >= 4096) { p91_wl_cut = 1; break; }
+                        if (isr_stopped()) {
+                            // Work remains: this class's values AND the classes after it.
+                            p91_wl_cut = 1;
+                            p91_aborted = YES;
+                            break;
+                        }
+                        id p91_v = p91_wl_obj[(NSUInteger)p91_wl_i];
+                        NSString *p91_wp = p91_wl_path[(NSUInteger)p91_wl_i];
+                        p91_wl_i++;
+                        if ([p91_v isKindOfClass:[NSData class]]) {
+                            NSData *p91_dv = (NSData *)p91_v;
+                            p91_scan_data(p91_dv, p91_wp);
+                            const unsigned char *p91_db = (const unsigned char *)[p91_dv bytes];
+                            size_t p91_dn   = (size_t)[p91_dv length];
+                            size_t p91_dmax = (p91_dn > (size_t)64) ? (size_t)64 : p91_dn;
+                            NSMutableString *p91_hex = [NSMutableString string];
+                            if (p91_db != NULL) {
+                                for (size_t p91_di = 0; p91_di < p91_dmax; p91_di++) {
+                                    [p91_hex appendFormat:@"%02x", (unsigned int)p91_db[p91_di]];
+                                }
+                            }
+                            p91_emit([NSString stringWithFormat:@"JB91-P: R1 VAL %@ NSData len=%zu first%zu=%@%@",
+                                      p91_wp, p91_dn, p91_dmax, p91_hex, (p91_dn > p91_dmax) ? @"..." : @""]);
+                        } else if ([p91_v isKindOfClass:[NSNumber class]]) {
+                            p91_scan_number((NSNumber *)p91_v, p91_wp);
+                            p91_emit([NSString stringWithFormat:@"JB91-P: R1 VAL %@ = %@", p91_wp, p91_strval(p91_v)]);
+                        } else if ([p91_v isKindOfClass:[NSDictionary class]]) {
+                            NSDictionary *p91_sub = (NSDictionary *)p91_v;
+                            // Keys are filtered to NSString BEFORE sorting, because
+                            // sortedArrayUsingSelector: requires a selector returning
+                            // NSComparisonResult and handing it a non-comparator such as
+                            // description is undefined behaviour.
+                            // SAY WHAT THIS IS (house rule E): an OSDictionary's keys are
+                            // OSSymbols and bridge to NSString, so for a dictionary that came
+                            // from IORegistryEntryCreateCFProperties the filter CANNOT drop a
+                            // key and the branch below CANNOT fire. It is a DEFENSIVE GUARD
+                            // against a type this block cannot prove at compile time, not a
+                            // check, and a reviewer must not score it as one. If it ever does
+                            // fire, that is news about the API, the subtree is declared
+                            // INCOMPLETE and this class's values become a floor.
+                            NSMutableArray *p91_subkeys = [NSMutableArray array];
+                            for (id p91_sk in [p91_sub allKeys]) {
+                                if ([p91_sk isKindOfClass:[NSString class]]) { [p91_subkeys addObject:(NSString *)p91_sk]; }
+                            }
+                            NSArray *p91_subsorted = [p91_subkeys sortedArrayUsingSelector:@selector(compare:)];
+                            for (NSString *p91_sk2 in p91_subsorted) {
+                                id p91_sv = p91_sub[p91_sk2];
+                                if (p91_sv == nil) { continue; }
+                                [p91_wl_obj  addObject:p91_sv];
+                                [p91_wl_path addObject:[NSString stringWithFormat:@"%@/%@", p91_wp, p91_sk2]];
+                            }
+                            if ([p91_subkeys count] != [p91_sub count]) {
+                                p91_wl_cut = 1;
+                                p91_emit([NSString stringWithFormat:@"JB91-P: R1 VAL %@ sub-dict has %lu key(s) of which %lu are strings -- the rest were NOT descended into and this subtree is INCOMPLETE",
+                                          p91_wp, (unsigned long)[p91_sub count], (unsigned long)[p91_subkeys count]]);
+                            }
+                        } else if ([p91_v isKindOfClass:[NSArray class]]) {
+                            int p91_ai = 0;
+                            for (id p91_sv2 in (NSArray *)p91_v) {
+                                if (p91_sv2 == nil) { continue; }
+                                [p91_wl_obj  addObject:p91_sv2];
+                                [p91_wl_path addObject:[NSString stringWithFormat:@"%@[%d]", p91_wp, p91_ai]];
+                                p91_ai++;
+                            }
+                        } else {
+                            p91_emit([NSString stringWithFormat:@"JB91-P: R1 VAL %@ = %@", p91_wp, p91_strval(p91_v)]);
+                        }
+                    }
+                    if (p91_wl_cut != 0) {
+                        p91_r1_tree_cuts++;
+                        p91_always([NSString stringWithFormat:@"JB91-P: R1 %@ property-tree walk INCOMPLETE at node %d of %lu -- values and band figures for this class are a FLOOR, not a total",
+                                    p91_cls, p91_wl_i, (unsigned long)[p91_wl_obj count]]);
+                    }
+
+                    p91_emit([NSString stringWithFormat:@"JB91-P: R1 %@ UCClass=%@ UCEnt=%@ UCCreate=%@ IOClass=%@ Provider=%@ MatchCat=%@",
+                              p91_cls, p91_rec[@"IOUserClientClass"], p91_rec[@"IOUserClientEntitlements"],
+                              p91_rec[@"IOUserClientCreateMethod"], p91_rec[@"IOClass"],
+                              p91_rec[@"IOProviderClass"], p91_rec[@"IOMatchCategory"]]);
+                } else {
+                    if (p91_props != NULL) {
+                        NSDictionary *p91_drop2 = (__bridge_transfer NSDictionary *)p91_props;
+                        (void)p91_drop2;
+                        p91_props = NULL;
+                    }
+                    p91_r1_props_fail++;
+                    // A failed read is NOT an absent property. Every key stays NOT_EVALUATED.
+                    p91_always([NSString stringWithFormat:@"JB91-P: R1 %@ (%@) real=%@ PROPERTIES UNREADABLE kr=0x%08X (%@) -- every key for this class stays NOT_EVALUATED, none is 'absent'",
+                                p91_cls, p91_role, p91_realcls, (unsigned int)p91_pkr, p91_decode((unsigned int)p91_pkr)]);
+                }
+
+                [p91_r1_report addObject:p91_rec];
+                p91_f_release(p91_svc);
+                p91_svc = 0;
+                usleep(1500);
+            }
+
+            // ---- ROUTE 1 LADDERS -------------------------------------------------------
+            // REACHABILITY, branch by branch, with the data that reaches each one:
+            //   R1_NOT_EVALUATED_INSTRUMENT_UNCERTIFIED  reached if CTL P1 or CTL N1 failed —
+            //       i.e. the root entry has no properties, or entry 0 yields some. Both are
+            //       physically possible on a build that changes this API's error handling.
+            //   R1_NOT_EVALUATED_NO_CLASS_PRESENT_TO_READ  reached when ZERO reads were even
+            //       ATTEMPTED: every class absent, or every lookup failed. Physically possible
+            //       on a device that has none of the ten classes, or with matching broken. An
+            //       earlier draft folded this into the next state, printing a string that
+            //       asserts the registry refused us in a world where the registry was never
+            //       asked — the same defect the adjudicator caught in JB90-A. The discriminator
+            //       was free: p91_r1_props_fail counts attempted-and-failed reads.
+            //   R1_NOT_EVALUATED_NO_PROPERTIES_READABLE  at least one read was attempted and
+            //       every one was refused — what a sandbox filtering iokit-get-properties would
+            //       produce, and this app holds no iokit entitlements at all.
+            //   R1_NO_IOUSERCLIENTCLASS_PROPERTY_ANYWHERE  dictionaries read, none carries the
+            //       key AS A STRING — normal for drivers that override newUserClient in code
+            //       rather than declaring the class in their personality. Route 1's
+            //       pre-committed negative.
+            //   R1_USER_CLIENT_CLASS_NAMED  any one dictionary carries it AS A STRING, the
+            //       ordinary case for personalities using the default IOService::newUserClient.
+            if (p91_ctl_props_pos != 1 || p91_ctl_props_neg != 1) {
+                p91_r1_verdict = @"R1_NOT_EVALUATED_INSTRUMENT_UNCERTIFIED";
+            } else if (p91_r1_props_ok == 0 && p91_r1_props_fail == 0) {
+                p91_r1_verdict = @"R1_NOT_EVALUATED_NO_CLASS_PRESENT_TO_READ";
+            } else if (p91_r1_props_ok == 0) {
+                p91_r1_verdict = @"R1_NOT_EVALUATED_NO_PROPERTIES_READABLE";
+            } else if (p91_r1_ucclass_found == 0) {
+                p91_r1_verdict = @"R1_NO_IOUSERCLIENTCLASS_PROPERTY_ANYWHERE";
+            } else {
+                p91_r1_verdict = @"R1_USER_CLIENT_CLASS_NAMED";
+            }
+
+            // Entitlement-localisation ladder. GATED FIRST on the same controls as the R1
+            // ladder, because every state in it is a present/absent judgement from the same
+            // instrument, and on p91_aborted, because "every readable denier carries it" over a
+            // denier set truncated by a watchdog stop is an artefact of where the stop landed,
+            // not a split. REACHABILITY:
+            //   ENT_NOT_EVALUATED        instrument uncertified, or the Route-1 denier set was
+            //       truncated, or no denier dict read, or the opener's dict unread.
+            //   ENT_ABSENT_EVERYWHERE_READING_DEAD  the key exists on no denier and not on
+            //       AppleKeyStore — the outcome in which this reading is DEAD and declared dead.
+            //   ENT_SPLIT_LOCALISES_TO_IOKIT_ENTITLEMENT_CHECK  every readable denier carries
+            //       it and AppleKeyStore does not: the arrangement that moves D's 30
+            //       NotPermitted off the sandbox and onto a generic IOKit entitlement check.
+            //   ENT_PRESENT_ON_OPENER_TOO_NO_LOCALISATION  deniers carry it AND so does the
+            //       class we opened, which REFUTES the localisation: we hold no iokit
+            //       entitlement, so a required one would have refused AppleKeyStore too.
+            //   ENT_PARTIAL_SPLIT        some but not all readable deniers carry it.
+            //   ENT_OPENER_ONLY_INVERTED no denier carries it but AppleKeyStore does — the
+            //       inverted arrangement, which would falsify the whole reading outright.
+            if (p91_ctl_props_pos != 1 || p91_ctl_props_neg != 1 || p91_aborted) {
+                p91_ent_verdict = @"ENT_NOT_EVALUATED";
+                p91_always([NSString stringWithFormat:@"JB91-P: ENT NOT_EVALUATED -- property instrument uncertified (P1=%d N1=%d) or the Route-1 denier set was truncated by a stop (aborted=%@). NO entitlement absence below is an absence",
+                            p91_ctl_props_pos, p91_ctl_props_neg, p91_aborted ? @"YES" : @"NO"]);
+            } else if (p91_ent_deniers_measured == 0 || [p91_ent_opener_state isEqualToString:@"NOT_EVALUATED"]) {
+                p91_ent_verdict = @"ENT_NOT_EVALUATED";
+            } else if (p91_ent_deniers_present == 0 && [p91_ent_opener_state isEqualToString:@"ABSENT"]) {
+                p91_ent_verdict = @"ENT_ABSENT_EVERYWHERE_READING_DEAD";
+            } else if (p91_ent_deniers_present == p91_ent_deniers_measured && [p91_ent_opener_state isEqualToString:@"ABSENT"]) {
+                p91_ent_verdict = @"ENT_SPLIT_LOCALISES_TO_IOKIT_ENTITLEMENT_CHECK";
+            } else if (p91_ent_deniers_present > 0 && [p91_ent_opener_state isEqualToString:@"PRESENT"]) {
+                p91_ent_verdict = @"ENT_PRESENT_ON_OPENER_TOO_NO_LOCALISATION";
+            } else if (p91_ent_deniers_present > 0) {
+                p91_ent_verdict = @"ENT_PARTIAL_SPLIT";
+            } else {
+                p91_ent_verdict = @"ENT_OPENER_ONLY_INVERTED";
+            }
+
+            p91_always([NSString stringWithFormat:@"JB91-P: R1 RESULT tried=%d present=%d absent=%d lookupfail=%d props_ok=%d props_fail=%d svcclass_ok=%d svcclass_fail=%d ucclass_named=%d ucclass_present_but_not_a_string=%d distinct_ucclass=%lu tree_cuts=%d",
+                        p91_r1_tried, p91_r1_present, p91_r1_absent, p91_r1_lookupfail,
+                        p91_r1_props_ok, p91_r1_props_fail, p91_r1_svcclass_ok, p91_r1_svcclass_fail,
+                        p91_r1_ucclass_found, p91_r1_ucclass_nonstring,
+                        (unsigned long)[p91_ucclass_names count], p91_r1_tree_cuts]);
+            p91_always([NSString stringWithFormat:@"JB91-P: R1 VERDICT %@ | names=%@",
+                        p91_r1_verdict,
+                        ([p91_ucclass_names count] > 0) ? [p91_ucclass_names componentsJoinedByString:@","] : @"NONE"]);
+            p91_always([NSString stringWithFormat:@"JB91-P: ENT deniers_measured=%d present=%d absent=%d opener(AppleKeyStore)=%@ -> %@",
+                        p91_ent_deniers_measured, p91_ent_deniers_present, p91_ent_deniers_absent,
+                        p91_ent_opener_state, p91_ent_verdict]);
+            if ([p91_ent_verdict isEqualToString:@"ENT_ABSENT_EVERYWHERE_READING_DEAD"]) {
+                p91_always(@"JB91-P: ENT NOTE the IOUserClientEntitlements route to localising JB90-D's 30 NotPermitted is DEAD on this build; the layer issuing 0xE00002E2 remains UNIDENTIFIED and must keep being reported that way");
+            }
+
+            // ═══ ROUTE 2 — SIX SIMULTANEOUS OPENS + CHILD DIFF ══════════════════════════
+            p91_always(@"JB91-P: --- ROUTE 2: AppleM2ScalerCSCDriver t0..t5 opened SIMULTANEOUSLY, IOService-plane child walk before and during ---");
+            p91_always(@"JB91-P: ROUTE2 PREMISE IS A HYPOTHESIS: user clients attach to their provider in the IOService plane. A live walk identical to the baseline KILLS it and is reported NOT_EVALUATED, never 'no clients'");
+
+            // Six slots, fixed. Declared as straight-line scalars rather than an array because
+            // the close path below must run from a block-free context and because no block in
+            // this vector may capture a C array.
+            unsigned int p91_c0 = 0, p91_c1 = 0, p91_c2 = 0, p91_c3 = 0, p91_c4 = 0, p91_c5 = 0;
+            unsigned int p91_prov = 0;
+
+            if (p91_f_open == NULL || p91_f_close == NULL || p91_f_childiter == NULL || p91_f_regid == NULL) {
+                p91_r2_verdict = @"R2_NOT_EVALUATED_SYMBOLS_MISSING";
+                p91_always(@"JB91-P: R2 NOT_EVALUATED -- open/close/childiter/regid not all resolved; no opens attempted");
+            } else if (isr_stopped()) {
+                p91_aborted = YES;
+                p91_r2_verdict = @"R2_NOT_EVALUATED_STOPPED_BEFORE_START";
+                p91_always(@"JB91-P: R2 NOT_EVALUATED -- stop requested before Route 2 began; the entire route is UNMEASURED");
+            } else {
+                CFMutableDictionaryRef p91_pdict = p91_f_match("AppleM2ScalerCSCDriver");
+                unsigned int p91_piter = 0;
+                if (p91_pdict != NULL) {
+                    kern_return_t p91_pgkr = p91_f_getsvcs(p91_mainport, (CFDictionaryRef)p91_pdict, &p91_piter);
+                    p91_pdict = NULL;   // consumed on every path
+                    if (p91_pgkr != KERN_SUCCESS) {
+                        // An earlier draft wrote `p91_piter = 0;` here, which destroys the only
+                        // reference to a port right the callee may have handed back.
+                        if (p91_piter != 0) { p91_f_release(p91_piter); }
+                        p91_piter = 0;
+                    }
+                }
+                if (p91_piter != 0) {
+                    unsigned int p91_pone = 0;
+                    int p91_pn = 0;
+                    while ((p91_pone = p91_f_next(p91_piter)) != 0) {
+                        p91_pn++;
+                        if (p91_prov == 0) { p91_prov = p91_pone; } else { p91_f_release(p91_pone); }
+                        if (p91_pn >= 64) { break; }
+                    }
+                    p91_f_release(p91_piter);
+                    p91_piter = 0;
+                }
+
+                if (p91_prov == 0) {
+                    p91_r2_verdict = @"R2_NOT_EVALUATED_PROVIDER_NOT_FOUND";
+                    p91_always(@"JB91-P: R2 NOT_EVALUATED -- AppleM2ScalerCSCDriver did not match; no opens attempted, and this is NOT a statement about user clients");
+                } else {
+                    char p91_pbuf[128];
+                    memset(p91_pbuf, 0, sizeof(p91_pbuf));
+                    NSString *p91_provcls = @"<unread>";
+                    if (p91_f_objclass(p91_prov, p91_pbuf) == KERN_SUCCESS) {
+                        p91_pbuf[sizeof(p91_pbuf) - 1] = '\0';
+                        NSString *p91_pt = [NSString stringWithUTF8String:p91_pbuf];
+                        if (p91_pt != nil) { p91_provcls = p91_pt; }
+                    }
+                    uint64_t p91_provid = 0ULL;
+                    NSString *p91_providstr = @"NOT_EVALUATED";
+                    if (p91_f_regid(p91_prov, &p91_provid) == KERN_SUCCESS) {
+                        p91_providstr = [NSString stringWithFormat:@"0x%llx", (unsigned long long)p91_provid];
+                    }
+                    p91_always([NSString stringWithFormat:@"JB91-P: R2 provider obj=0x%x class=%@ regid=%@", p91_prov, p91_provcls, p91_providstr]);
+
+                    // --- BASELINE walk, BEFORE anything is opened. This is the control that
+                    //     makes the diff mean something: without it, children that were
+                    //     always there would be read as newly created user clients.
+                    int p91_nr_mark = p91_walk_noregid_total;
+                    p91_r2_base_kr = p91_walk(p91_prov, p91_r2_baseline, @"base");
+                    p91_r2_base_kids = (int)[p91_r2_baseline count];
+                    p91_r2_base_noregid = p91_walk_noregid_total - p91_nr_mark;
+                    p91_always([NSString stringWithFormat:@"JB91-P: R2 BASELINE walk kr=0x%08X (%@) children=%d unidentified=%d (entries are keyed BY registry ID, so entry count and distinct-ID count are the SAME NUMBER by construction and neither is a cross-check)",
+                                (unsigned int)p91_r2_base_kr, p91_decode((unsigned int)p91_r2_base_kr),
+                                p91_r2_base_kids, p91_r2_base_noregid]);
+                    for (NSString *p91_bk in [[p91_r2_baseline allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+                        p91_emit([NSString stringWithFormat:@"JB91-P: R2 BASE child regid=%@ class=%@", p91_bk, p91_r2_baseline[p91_bk]]);
+                    }
+
+                    // --- SIX OPENS, HELD LIVE. JB90-E opened exactly this set and closed each
+                    //     before the next, which is why it could only say the six behaved
+                    //     identically and never whether they WERE identical.
+                    unsigned int p91_conn = 0;
+                    for (uint32_t p91_ty = 0; p91_ty <= 5; p91_ty++) {
+                        if (isr_stopped()) {
+                            p91_aborted = YES;
+                            p91_always([NSString stringWithFormat:@"JB91-P: R2 STOP during opens at type %u -- types %u..5 UNATTEMPTED; whatever is live will still be closed below",
+                                        (unsigned int)p91_ty, (unsigned int)p91_ty]);
+                            break;
+                        }
+                        p91_conn = 0;
+                        kern_return_t p91_okr = p91_f_open(p91_prov, mach_task_self(), p91_ty, &p91_conn);
+                        if (p91_okr == KERN_SUCCESS && p91_conn != 0) {
+                            p91_r2_opens_ok++;
+                            if      (p91_ty == 0) { p91_c0 = p91_conn; }
+                            else if (p91_ty == 1) { p91_c1 = p91_conn; }
+                            else if (p91_ty == 2) { p91_c2 = p91_conn; }
+                            else if (p91_ty == 3) { p91_c3 = p91_conn; }
+                            else if (p91_ty == 4) { p91_c4 = p91_conn; }
+                            else                  { p91_c5 = p91_conn; }
+                            [p91_conn_names addObject:[NSString stringWithFormat:@"0x%x", p91_conn]];
+                            p91_emit([NSString stringWithFormat:@"JB91-P: R2 open t%u OK conn=0x%x (HELD LIVE)", (unsigned int)p91_ty, p91_conn]);
+                        } else {
+                            p91_r2_opens_fail++;
+                            p91_always([NSString stringWithFormat:@"JB91-P: R2 open t%u FAILED 0x%08X (%@) -- this type contributes nothing to the diff",
+                                        (unsigned int)p91_ty, (unsigned int)p91_okr, p91_decode((unsigned int)p91_okr)]);
+                        }
+                        usleep(1000);
+                    }
+
+                    // held_live is counted from the six HANDLE SLOTS, not aliased from
+                    // p91_r2_opens_ok. BE CLEAR ABOUT WHAT THIS IS: in the code as written
+                    // nothing between the opens loop and this count can zero a slot, so the two
+                    // numbers are EQUAL BY CONSTRUCTION and their agreement is NOT corroboration
+                    // that six connections were simultaneously live. The evidence for
+                    // simultaneity is that no close runs until after the live walk, which is a
+                    // property of this block's control flow and is not measurable from any
+                    // counter published here. The count is kept as a FUTURE-EDIT GUARD: a later
+                    // edit that zeroes or reuses a slot shows up as a mismatch, which would be a
+                    // defect report about this probe and not a measurement of the device. An
+                    // earlier draft wrote `p91_r2_held_live = p91_r2_opens_ok;` and printed the
+                    // two side by side -- JB90's X4 shape, a number restating its own source.
+                    p91_r2_held_live = 0;
+                    if (p91_c0 != 0) { p91_r2_held_live++; }
+                    if (p91_c1 != 0) { p91_r2_held_live++; }
+                    if (p91_c2 != 0) { p91_r2_held_live++; }
+                    if (p91_c3 != 0) { p91_r2_held_live++; }
+                    if (p91_c4 != 0) { p91_r2_held_live++; }
+                    if (p91_c5 != 0) { p91_r2_held_live++; }
+                    if (p91_r2_held_live != p91_r2_opens_ok) {
+                        p91_always([NSString stringWithFormat:@"JB91-P: R2 HANDLE ACCOUNTING MISMATCH opens_ok=%d but %d slot(s) hold a non-zero handle at the live walk -- this is a defect in THIS PROBE, not a measurement of the device, and the Route-2 diff below is read with that in mind",
+                                    p91_r2_opens_ok, p91_r2_held_live]);
+                    }
+
+                    // --- PORT-NAME IDENTITY, a second and independent signal, and an
+                    //     ASYMMETRIC one. HYPOTHESIS (not an observation): one user-client
+                    //     object owns one ipc_port, so two simultaneously live send rights
+                    //     with the same port name name one object. Distinct names prove
+                    //     NOTHING either way. Reported beside the registry diff, never merged
+                    //     into it, and contradicted if the diff shows distinct children for
+                    //     identical names.
+                    NSMutableSet *p91_portset = [NSMutableSet setWithArray:p91_conn_names];
+                    p91_r2_distinct_ports = (int)[p91_portset count];
+                    p91_always([NSString stringWithFormat:@"JB91-P: R2 PORT NAMES live=%d distinct=%d [%@] -- HYPOTHESIS: identical names would mean one object (one user client, one port); distinct names prove NOTHING (one task may hold two names for one port). Cross-read this against the child diff, which can contradict it",
+                                p91_r2_held_live, p91_r2_distinct_ports,
+                                ([p91_conn_names count] > 0) ? [p91_conn_names componentsJoinedByString:@","] : @"none"]);
+
+                    // --- LIVE walk, twice. The second is a genuine falsifiable check: the two
+                    //     live walks can legitimately disagree if the registry changes under
+                    //     us, and a disagreement means the diff below is reading noise.
+                    //     (The set relation live == baseline + new - gone is NOT a check: it
+                    //     is true by construction of the sets and is never reported as one.)
+                    p91_nr_mark = p91_walk_noregid_total;
+                    p91_r2_live_kr = p91_walk(p91_prov, p91_r2_live, @"live");
+                    p91_r2_live_kids = (int)[p91_r2_live count];
+                    p91_r2_live_noregid = p91_walk_noregid_total - p91_nr_mark;
+                    (void)p91_walk(p91_prov, p91_r2_live2, @"live2");
+                    p91_r2_live2_kids = (int)[p91_r2_live2 count];
+                    p91_r2_walk_determ = [p91_r2_live isEqualToDictionary:p91_r2_live2] ? 1 : 0;
+                    p91_r2_determ_deltas = 0;
+                    if (p91_r2_walk_determ == 0) {
+                        // A DISAGREE voids the whole Route-2 diff, so WHICH entries moved is the
+                        // single most informative thing left -- and both maps are in hand at
+                        // this instant. An earlier draft printed the word DISAGREE and dropped
+                        // the delta: JB90's obtained-and-discarded defect landing on the line
+                        // that decides whether six simultaneous opens bought anything. Bounded
+                        // by the walk's own 512-child cap, so this cannot run away. Uncapped
+                        // emitter: a voided route is decisive, not routine.
+                        for (NSString *p91_dk in [[p91_r2_live allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+                            NSString *p91_d2 = p91_r2_live2[p91_dk];
+                            if (p91_d2 == nil) {
+                                p91_r2_determ_deltas++;
+                                p91_always([NSString stringWithFormat:@"JB91-P: R2 DETERM delta regid=%@ class=%@ present in walk1 ONLY",
+                                            p91_dk, p91_r2_live[p91_dk]]);
+                            } else if (![p91_d2 isEqualToString:p91_r2_live[p91_dk]]) {
+                                p91_r2_determ_deltas++;
+                                p91_always([NSString stringWithFormat:@"JB91-P: R2 DETERM delta regid=%@ class walk1=%@ walk2=%@ -- the SAME registry ID changed class between two back-to-back walks",
+                                            p91_dk, p91_r2_live[p91_dk], p91_d2]);
+                            }
+                        }
+                        for (NSString *p91_dk2 in [[p91_r2_live2 allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+                            if (p91_r2_live[p91_dk2] == nil) {
+                                p91_r2_determ_deltas++;
+                                p91_always([NSString stringWithFormat:@"JB91-P: R2 DETERM delta regid=%@ class=%@ present in walk2 ONLY",
+                                            p91_dk2, p91_r2_live2[p91_dk2]]);
+                            }
+                        }
+                    }
+                    p91_always([NSString stringWithFormat:@"JB91-P: R2 LIVE walk kr=0x%08X (%@) children=%d unidentified=%d | re-walk children=%d | determinism=%@ deltas=%d",
+                                (unsigned int)p91_r2_live_kr, p91_decode((unsigned int)p91_r2_live_kr),
+                                p91_r2_live_kids, p91_r2_live_noregid, p91_r2_live2_kids,
+                                (p91_r2_walk_determ == 1) ? @"AGREE" : @"DISAGREE", p91_r2_determ_deltas]);
+
+                    // --- DIFF.
+                    NSMutableSet *p91_newcls = [NSMutableSet set];
+                    int p91_newn = 0;
+                    for (NSString *p91_lk in [[p91_r2_live allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+                        if (p91_r2_baseline[p91_lk] == nil) {
+                            p91_newn++;
+                            NSString *p91_lcls = p91_r2_live[p91_lk];
+                            [p91_newcls addObject:p91_lcls];
+                            NSMutableDictionary *p91_nrec = [NSMutableDictionary dictionary];
+                            p91_nrec[@"regid"] = p91_lk;
+                            p91_nrec[@"class"] = p91_lcls;
+                            [p91_r2_new addObject:p91_nrec];
+                            p91_always([NSString stringWithFormat:@"JB91-P: R2 *** NEW CHILD regid=%@ class=%@ *** -- appeared only while the six connections were live (read against baseline_unidentified=%d: if that is non-zero an always-present child can read as new)",
+                                        p91_lk, p91_lcls, p91_r2_base_noregid]);
+                        }
+                    }
+                    int p91_gonen = 0;
+                    for (NSString *p91_bk2 in [p91_r2_baseline allKeys]) {
+                        if (p91_r2_live[p91_bk2] == nil) {
+                            p91_gonen++;
+                            p91_emit([NSString stringWithFormat:@"JB91-P: R2 child DISAPPEARED regid=%@ class=%@ -- the registry moved under the measurement",
+                                      p91_bk2, p91_r2_baseline[p91_bk2]]);
+                        }
+                    }
+                    p91_r2_new_kids    = p91_newn;
+                    p91_r2_gone_kids   = p91_gonen;
+                    p91_r2_new_classes = (int)[p91_newcls count];
+
+                    // --- CLOSE ALL SIX. Unconditionally, stop or no stop: a stop must not
+                    //     leak a user client. Each close's return code is read, and the count
+                    //     of SUCCESSFUL closes is what gets published — JB90's X4 counted the
+                    //     PRESENCE of a close_kr field that was written on the failure path
+                    //     too, so it would have printed AGREE after fourteen failed closes.
+                    if (p91_c0 != 0) { if (p91_f_close(p91_c0) == KERN_SUCCESS) { p91_r2_closes_ok++; } else { p91_r2_closes_fail++; } p91_c0 = 0; }
+                    if (p91_c1 != 0) { if (p91_f_close(p91_c1) == KERN_SUCCESS) { p91_r2_closes_ok++; } else { p91_r2_closes_fail++; } p91_c1 = 0; }
+                    if (p91_c2 != 0) { if (p91_f_close(p91_c2) == KERN_SUCCESS) { p91_r2_closes_ok++; } else { p91_r2_closes_fail++; } p91_c2 = 0; }
+                    if (p91_c3 != 0) { if (p91_f_close(p91_c3) == KERN_SUCCESS) { p91_r2_closes_ok++; } else { p91_r2_closes_fail++; } p91_c3 = 0; }
+                    if (p91_c4 != 0) { if (p91_f_close(p91_c4) == KERN_SUCCESS) { p91_r2_closes_ok++; } else { p91_r2_closes_fail++; } p91_c4 = 0; }
+                    if (p91_c5 != 0) { if (p91_f_close(p91_c5) == KERN_SUCCESS) { p91_r2_closes_ok++; } else { p91_r2_closes_fail++; } p91_c5 = 0; }
+                    p91_always([NSString stringWithFormat:@"JB91-P: R2 CLOSES opened=%d closed_ok=%d closed_fail=%d (closed_ok counts KERN_SUCCESS returns, not the presence of a field)",
+                                p91_r2_opens_ok, p91_r2_closes_ok, p91_r2_closes_fail]);
+
+                    p91_f_release(p91_prov);
+                    p91_prov = 0;
+
+                    // --- ROUTE 2 LADDER. REACHABILITY, branch by branch:
+                    //   R2_NOT_EVALUATED_WALK_UNCERTIFIED  CTL P2 failed, or a walk returned a
+                    //       non-success, or the two live walks disagreed, or a BASELINE child
+                    //       DISAPPEARED before the live walk, or ANY walk was cut short by the
+                    //       stop flag or the 512-child bound. All physically possible: a sandbox
+                    //       filtering the registry plane, a driver attaching/detaching nodes
+                    //       mid-measurement, or a watchdog stop landing inside an iterator.
+                    //       gone_kids is a GATE here and not a decoration: the live/live2 pair
+                    //       are BOTH taken after the opens, so determinism structurally CANNOT
+                    //       see motion in the baseline-to-live interval -- the exact interval
+                    //       the diff attributes to the six opens. If nodes left during it, nodes
+                    //       may also have ARRIVED for unrelated reasons and the appeared set
+                    //       stops being attributable. It is falsifiable both ways: zero on a
+                    //       quiet registry, non-zero on a moving one.
+                    //   R2_NOT_EVALUATED_NO_LIVE_CONNECTIONS  every open failed. JB90-E opened
+                    //       this exact set successfully, so this branch firing would itself be
+                    //       news -- it would mean the permission answer moved between runs.
+                    //   R2_NOT_EVALUATED_NO_CHILD_APPEARED_IDENTITY_INCOMPLETE  nothing appeared,
+                    //       but the LIVE walk saw a child whose registry ID would not read, so
+                    //       one of them may be the user client and the silence is not earned.
+                    //   R2_NOT_EVALUATED_NO_CHILD_APPEARED  walks certified, connections live,
+                    //       live child set equals the baseline, every live child identified.
+                    //       THE PRE-COMMITTED NEGATIVE. Reached whenever user clients are not
+                    //       attached in the IOService plane or are invisible to an unentitled
+                    //       task. (A baseline child whose ID would not read can only CREATE
+                    //       false appearances, never hide real ones, which is why base_noregid
+                    //       does not gate this branch and does gate the ones below.)
+                    //   R2_NOT_EVALUATED_BASELINE_INCOMPLETE_APPEARANCE_MAY_BE_ARTEFACT
+                    //       children appeared, but the BASELINE walk could not identify at least
+                    //       one child -- so a node that was there all along and only yielded an
+                    //       ID on the live walk is diffed as APPEARED. That is a positive
+                    //       MANUFACTURED BY THE INSTRUMENT, which is worse than a floor, so no
+                    //       appearance is claimed at all. An earlier draft measured
+                    //       base_noregid, published it, and gated nothing with it.
+                    //   R2_CHILD_APPEARED_COUNT_IS_A_FLOOR  baseline complete, children genuinely
+                    //       appeared, but the LIVE walk could not identify at least one child.
+                    //       The appearance is real and is reported as such; the COUNT is a floor,
+                    //       so no cardinality verdict is sayable. Every cardinality branch below
+                    //       is an EXACT equality, and an equality asserted over a floor is not a
+                    //       measurement -- the R2 RESULT line calls new= a floor under this
+                    //       condition and an earlier draft then built equalities on it anyway.
+                    //   R2_CHILD_APPEARED_TOO_FEW_LIVE_TYPES_FOR_CARDINALITY  fewer than two
+                    //       opens succeeded. A child appeared, which is itself a finding, but one
+                    //       live type cannot distinguish "one class, N instances" from "N classes
+                    //       sharing a dispatch table" -- and with opens_ok==1 and new_kids==1 the
+                    //       two equality branches below are BOTH satisfied at once (1==1, and
+                    //       new_classes==1 is also new_classes==opens_ok), so the first would win
+                    //       silently and print "the type argument is ignored", a claim about six
+                    //       types, from a sample of one. Reachable: the ladder itself provides a
+                    //       zero-opens branch, so one-of-six is an anticipated state.
+                    //   R2_SINGLE_CHILD_FOR_N_OPENS  exactly one child for two or more successful
+                    //       opens: one shared object, or only one of the six attached.
+                    //   R2_ONE_CLASS_N_INSTANCES_TYPE_ARG_IGNORED  one child per successful open,
+                    //       >= 2 opens, all carrying the SAME class name: N instances of one
+                    //       class, i.e. the type argument selects nothing -- what JB90-E's
+                    //       byte-identical selector maps suggested and could not show.
+                    //   R2_N_CLASSES_INHERITED_DISPATCH  one child per open, >= 2 opens, as many
+                    //       DISTINCT class names as opens: N classes sharing an inherited
+                    //       dispatch table, which explains E's identical maps WITHOUT identity.
+                    //       Disjoint from the previous branch because opens_ok >= 2 there makes
+                    //       new_classes==1 and new_classes==opens_ok mutually exclusive.
+                    //   R2_MIXED_PARTIAL  anything else, e.g. four children for six opens, or
+                    //       six children across three class names.
+                    if (p91_ctl_walk_pos != 1 || p91_r2_base_kr != KERN_SUCCESS ||
+                        p91_r2_live_kr != KERN_SUCCESS || p91_r2_walk_determ != 1 ||
+                        p91_r2_gone_kids != 0 ||
+                        p91_walk_stop_cut > 0 || p91_walk_cap_hits > 0) {
+                        p91_r2_verdict = @"R2_NOT_EVALUATED_WALK_UNCERTIFIED";
+                        if (p91_r2_gone_kids > 0) {
+                            p91_always([NSString stringWithFormat:@"JB91-P: R2 WALK UNCERTIFIED because %d baseline child(ren) DISAPPEARED before the live walk. The registry moved inside the attribution window, so appeared-children cannot be attributed to the six opens. This is neither 'no clients' nor 'clients found'",
+                                        p91_r2_gone_kids]);
+                        }
+                    } else if (p91_r2_opens_ok == 0) {
+                        p91_r2_verdict = @"R2_NOT_EVALUATED_NO_LIVE_CONNECTIONS";
+                    } else if (p91_r2_new_kids == 0 && p91_r2_live_noregid > 0) {
+                        p91_r2_verdict = @"R2_NOT_EVALUATED_NO_CHILD_APPEARED_IDENTITY_INCOMPLETE";
+                    } else if (p91_r2_new_kids == 0) {
+                        p91_r2_verdict = @"R2_NOT_EVALUATED_NO_CHILD_APPEARED";
+                    } else if (p91_r2_base_noregid > 0) {
+                        p91_r2_verdict = @"R2_NOT_EVALUATED_BASELINE_INCOMPLETE_APPEARANCE_MAY_BE_ARTEFACT";
+                        p91_always([NSString stringWithFormat:@"JB91-P: R2 %d child(ren) appeared BUT the baseline walk could not identify %d child(ren), so an always-present node could be diffed as new. The appearance is NOT claimed",
+                                    p91_r2_new_kids, p91_r2_base_noregid]);
+                    } else if (p91_r2_live_noregid > 0) {
+                        p91_r2_verdict = @"R2_CHILD_APPEARED_COUNT_IS_A_FLOOR";
+                        p91_always([NSString stringWithFormat:@"JB91-P: R2 %d child(ren) appeared, but %d live child(ren) had no readable registry ID, so new=%d is a FLOOR. The appearance stands; NO cardinality verdict is sayable",
+                                    p91_r2_new_kids, p91_r2_live_noregid, p91_r2_new_kids]);
+                    } else if (p91_r2_opens_ok < 2) {
+                        p91_r2_verdict = @"R2_CHILD_APPEARED_TOO_FEW_LIVE_TYPES_FOR_CARDINALITY";
+                        p91_always([NSString stringWithFormat:@"JB91-P: R2 only %d open(s) succeeded -- a type-discrimination verdict needs at least 2 live types. %d new child(ren) across %d class name(s) is a REAL appearance and is NOT reported as 'the type argument is ignored'",
+                                    p91_r2_opens_ok, p91_r2_new_kids, p91_r2_new_classes]);
+                    } else if (p91_r2_new_kids == 1) {
+                        p91_r2_verdict = @"R2_SINGLE_CHILD_FOR_N_OPENS";
+                    } else if (p91_r2_new_kids == p91_r2_opens_ok && p91_r2_new_classes == 1) {
+                        p91_r2_verdict = @"R2_ONE_CLASS_N_INSTANCES_TYPE_ARG_IGNORED";
+                    } else if (p91_r2_new_kids == p91_r2_opens_ok && p91_r2_new_classes == p91_r2_opens_ok) {
+                        p91_r2_verdict = @"R2_N_CLASSES_INHERITED_DISPATCH";
+                    } else {
+                        p91_r2_verdict = @"R2_MIXED_PARTIAL";
+                    }
+                }
+            }
+
+            p91_always([NSString stringWithFormat:@"JB91-P: R2 RESULT opens_ok=%d opens_fail=%d held_live=%d(==opens_ok BY CONSTRUCTION, a future-edit guard and NOT a check) base_kids=%d live_kids=%d new=%d gone=%d new_class_names=%d base_children_without_id=%d live_children_without_id=%d determ=%d determ_deltas=%d ports_distinct=%d walk_cap_hits=%d walk_stop_cuts=%d",
+                        p91_r2_opens_ok, p91_r2_opens_fail, p91_r2_held_live,
+                        p91_r2_base_kids, p91_r2_live_kids, p91_r2_new_kids, p91_r2_gone_kids,
+                        p91_r2_new_classes, p91_r2_base_noregid, p91_r2_live_noregid,
+                        p91_r2_walk_determ, p91_r2_determ_deltas,
+                        p91_r2_distinct_ports, p91_walk_cap_hits, p91_walk_stop_cut]);
+            if (p91_walk_stop_cut > 0) { p91_aborted = YES; }
+            p91_always([NSString stringWithFormat:@"JB91-P: R2 VERDICT %@", p91_r2_verdict]);
+            if ([p91_r2_verdict isEqualToString:@"R2_NOT_EVALUATED_NO_CHILD_APPEARED"]) {
+                p91_always(@"JB91-P: R2 NOTE the live walk equals the baseline. Either the user clients are not attached in the IOService plane or this task cannot see them. This is NOT 'no user clients exist' and must never be quoted as one");
+            }
+
+            // ═══ APPENDIX — THE THREE ANSWERS JB90 COMPUTED AND DISCARDED ═══════════════
+            // One live connection, bracketed by controls on an io_service_t handle. The point
+            // is not to retry Vector A; it is that JB90 resolved IORegistryEntryGetName and
+            // called it only on providers, and computed IOUserClient / IOUserClient2022
+            // conformance and threw the answers away. Three calls, no new exposure, and the
+            // one hypothesis this vector names is falsifiable right here: if ANY of these
+            // succeeds on a connect handle, the "io_object_t routines refuse connect handles"
+            // regularity has a counterexample from this very run.
+            //
+            // IOObjectConformsTo RETURNS A BOOLEAN AND THEREFORE CANNOT DISTINGUISH A REFUSAL
+            // FROM A GENUINE FALSE. Its answers on the connection are NOT_EVALUATED unless the
+            // connect-side positive control (OSObject) returns nonzero. The service-side
+            // control establishes only that the API works for SERVICE handles — which is a
+            // different claim and is labelled as one.
+            p91_always(@"JB91-P: --- APPENDIX: conformance + name + class + regid on ONE live connection, bracketed by controls ---");
+            if (p91_f_open == NULL || p91_f_close == NULL) {
+                p91_cf_verdict = @"CF_NOT_EVALUATED_SYMBOLS_MISSING";
+            } else if (isr_stopped()) {
+                p91_aborted = YES;
+                p91_cf_verdict = @"CF_NOT_EVALUATED_STOPPED";
+                p91_always(@"JB91-P: APPENDIX NOT_EVALUATED -- stop requested before it ran");
+            } else {
+                unsigned int p91_asvc = 0;
+                CFMutableDictionaryRef p91_adict = p91_f_match("AppleM2ScalerCSCDriver");
+                unsigned int p91_aiter = 0;
+                if (p91_adict != NULL) {
+                    kern_return_t p91_agkr = p91_f_getsvcs(p91_mainport, (CFDictionaryRef)p91_adict, &p91_aiter);
+                    p91_adict = NULL;   // consumed on every path
+                    if (p91_agkr != KERN_SUCCESS) {
+                        if (p91_aiter != 0) { p91_f_release(p91_aiter); }
+                        p91_aiter = 0;
+                    }
+                }
+                if (p91_aiter != 0) {
+                    unsigned int p91_aone = 0;
+                    int p91_an = 0;
+                    while ((p91_aone = p91_f_next(p91_aiter)) != 0) {
+                        p91_an++;
+                        if (p91_asvc == 0) { p91_asvc = p91_aone; } else { p91_f_release(p91_aone); }
+                        if (p91_an >= 64) { break; }
+                    }
+                    p91_f_release(p91_aiter);
+                    p91_aiter = 0;
+                }
+                if (p91_asvc == 0) {
+                    p91_cf_verdict = @"CF_NOT_EVALUATED_NO_SERVICE";
+                    p91_always(@"JB91-P: APPENDIX NOT_EVALUATED -- no AppleM2ScalerCSCDriver service to control against");
+                } else {
+                    int p91_svcpos = -1, p91_svcneg = -1;
+                    if (p91_f_conforms != NULL) {
+                        p91_svcpos = p91_f_conforms(p91_asvc, "IOService");
+                        p91_svcneg = p91_f_conforms(p91_asvc, "P91NoSuchIOKitClassJB91");
+                        p91_cf_svc_pos = [NSString stringWithFormat:@"%d", p91_svcpos];
+                        p91_cf_svc_neg = [NSString stringWithFormat:@"%d", p91_svcneg];
+                    }
+                    char p91_snbuf[128];
+                    memset(p91_snbuf, 0, sizeof(p91_snbuf));
+                    kern_return_t p91_snkr = (p91_f_regname != NULL) ? p91_f_regname(p91_asvc, p91_snbuf) : (kern_return_t)0xFFFFFFFFu;
+                    p91_always([NSString stringWithFormat:@"JB91-P: APPENDIX CONTROLS on io_service_t: conforms(IOService)=%d conforms(invented)=%d regname_kr=0x%08X (%@)",
+                                p91_svcpos, p91_svcneg, (unsigned int)p91_snkr, p91_decode((unsigned int)p91_snkr)]);
+
+                    BOOL p91_svc_ctl_ok = (p91_f_conforms != NULL && p91_svcpos != 0 && p91_svcneg == 0 && p91_snkr == KERN_SUCCESS);
+                    if (!p91_svc_ctl_ok) {
+                        p91_cf_verdict = @"CF_INSTRUMENT_NOT_EVALUATED_SERVICE_CONTROLS_FAILED";
+                        p91_always(@"JB91-P: APPENDIX service-side controls FAILED -- every connection-side answer below is NOT_EVALUATED, and none of them is a negative");
+                    }
+
+                    unsigned int p91_aconn = 0;
+                    kern_return_t p91_aokr = p91_f_open(p91_asvc, mach_task_self(), 0, &p91_aconn);
+                    if (p91_aokr != KERN_SUCCESS || p91_aconn == 0) {
+                        if ([p91_cf_verdict isEqualToString:@"NOT_RUN"]) { p91_cf_verdict = @"CF_NOT_EVALUATED_OPEN_FAILED"; }
+                        p91_always([NSString stringWithFormat:@"JB91-P: APPENDIX open t0 FAILED 0x%08X (%@) -- no live connection to interrogate",
+                                    (unsigned int)p91_aokr, p91_decode((unsigned int)p91_aokr)]);
+                    } else {
+                        int p91_connpos = -1, p91_connuc = -1, p91_connuc22 = -1;
+                        if (p91_f_conforms != NULL) {
+                            p91_connpos  = p91_f_conforms(p91_aconn, "OSObject");
+                            p91_connuc   = p91_f_conforms(p91_aconn, "IOUserClient");
+                            p91_connuc22 = p91_f_conforms(p91_aconn, "IOUserClient2022");
+                        }
+                        char p91_cnbuf[128];
+                        memset(p91_cnbuf, 0, sizeof(p91_cnbuf));
+                        kern_return_t p91_cnkr = (p91_f_regname != NULL) ? p91_f_regname(p91_aconn, p91_cnbuf) : (kern_return_t)0xFFFFFFFFu;
+                        char p91_ccbuf[128];
+                        memset(p91_ccbuf, 0, sizeof(p91_ccbuf));
+                        kern_return_t p91_cckr = p91_f_objclass(p91_aconn, p91_ccbuf);
+                        uint64_t p91_cregid = 0ULL;
+                        kern_return_t p91_crkr = (p91_f_regid != NULL) ? p91_f_regid(p91_aconn, &p91_cregid) : (kern_return_t)0xFFFFFFFFu;
+
+                        p91_always([NSString stringWithFormat:@"JB91-P: APPENDIX RAW on conn=0x%x: conforms(OSObject)=%d conforms(IOUserClient)=%d conforms(IOUserClient2022)=%d regname_kr=0x%08X (%@) objclass_kr=0x%08X (%@) regid_kr=0x%08X (%@)",
+                                    p91_aconn, p91_connpos, p91_connuc, p91_connuc22,
+                                    (unsigned int)p91_cnkr, p91_decode((unsigned int)p91_cnkr),
+                                    (unsigned int)p91_cckr, p91_decode((unsigned int)p91_cckr),
+                                    (unsigned int)p91_crkr, p91_decode((unsigned int)p91_crkr)]);
+
+                        if (p91_cnkr == KERN_SUCCESS) {
+                            p91_cnbuf[sizeof(p91_cnbuf) - 1] = '\0';
+                            NSString *p91_nm = [NSString stringWithUTF8String:p91_cnbuf];
+                            p91_cn_regname = (p91_nm != nil) ? p91_nm : @"<non-utf8>";
+                            p91_always([NSString stringWithFormat:@"JB91-P: APPENDIX *** IORegistryEntryGetName SUCCEEDED on a connect handle: '%@' *** -- this is a COUNTEREXAMPLE to the 'io_object_t routines refuse connect handles' regularity, and it kills the port-type hypothesis as stated",
+                                        p91_cn_regname]);
+                        } else {
+                            p91_cn_regname = [NSString stringWithFormat:@"NOT_EVALUATED_kr=0x%08X", (unsigned int)p91_cnkr];
+                        }
+                        if (p91_cckr == KERN_SUCCESS) {
+                            p91_ccbuf[sizeof(p91_ccbuf) - 1] = '\0';
+                            NSString *p91_cc = [NSString stringWithUTF8String:p91_ccbuf];
+                            p91_cn_objclass = (p91_cc != nil) ? p91_cc : @"<non-utf8>";
+                            p91_always([NSString stringWithFormat:@"JB91-P: APPENDIX *** IOObjectGetClass SUCCEEDED on a connect handle: '%@' *** -- JB90-A measured 14/14 FAILURES here; a reversal is the single most consequential line in this vector",
+                                        p91_cn_objclass]);
+                        } else {
+                            p91_cn_objclass = [NSString stringWithFormat:@"NOT_EVALUATED_kr=0x%08X", (unsigned int)p91_cckr];
+                        }
+                        p91_cn_regid = (p91_crkr == KERN_SUCCESS)
+                            ? [NSString stringWithFormat:@"0x%llx", (unsigned long long)p91_cregid]
+                            : [NSString stringWithFormat:@"NOT_EVALUATED_kr=0x%08X", (unsigned int)p91_crkr];
+
+                        // The conformance ladder. REACHABILITY: the first branch is reached
+                        // when the service-side controls fail (API broken for every handle);
+                        // the second when they pass but OSObject returns 0 on the connection,
+                        // which is EXACTLY what JB90-A measured 14/14 and is the expected
+                        // outcome here; the third when OSObject returns nonzero on a connect
+                        // handle, which iOS 27 may well do and which would make the
+                        // IOUserClient / IOUserClient2022 answers the first MEASURED ones in
+                        // the project's history.
+                        if (!p91_svc_ctl_ok) {
+                            p91_cf_conn_pos  = @"NOT_EVALUATED";
+                            p91_cf_conn_uc   = @"NOT_EVALUATED";
+                            p91_cf_conn_uc22 = @"NOT_EVALUATED";
+                        } else if (p91_connpos == 0) {
+                            p91_cf_conn_pos  = @"0_CONTROL_FAILED_ON_CONNECT_HANDLE";
+                            p91_cf_conn_uc   = @"NOT_EVALUATED";
+                            p91_cf_conn_uc22 = @"NOT_EVALUATED";
+                            p91_cf_verdict   = @"CF_CONNECT_SIDE_NOT_EVALUATED_BOOLEAN_CANNOT_SEPARATE_REFUSAL_FROM_FALSE";
+                            p91_always(@"JB91-P: APPENDIX conforms(conn,OSObject)=0 while the service-side control passed. A boolean cannot tell a refusal from a genuine false, so IOUserClient and IOUserClient2022 are NOT_EVALUATED, NOT 'no'");
+                        } else {
+                            p91_cf_conn_pos  = @"PASS";
+                            p91_cf_conn_uc   = (p91_connuc   != 0) ? @"YES" : @"NO";
+                            p91_cf_conn_uc22 = (p91_connuc22 != 0) ? @"YES" : @"NO";
+                            p91_cf_verdict   = [NSString stringWithFormat:@"CF_MEASURED_IOUserClient=%@_IOUserClient2022=%@", p91_cf_conn_uc, p91_cf_conn_uc22];
+                            p91_always([NSString stringWithFormat:@"JB91-P: APPENDIX *** conformance MEASURED on a connect handle: IOUserClient=%@ IOUserClient2022=%@ *** -- JB90-A could not get this and the answer bears directly on whether E's IOSurfaceRoot 'mute oracle' has a stock explanation",
+                                        p91_cf_conn_uc, p91_cf_conn_uc22]);
+                        }
+
+                        if (p91_f_close(p91_aconn) == KERN_SUCCESS) {
+                            p91_cf_close_ok++;
+                        } else {
+                            p91_cf_close_fail++;
+                            p91_always(@"JB91-P: APPENDIX close FAILED on the appendix connection -- recorded, not hidden");
+                        }
+                        p91_aconn = 0;
+                        // NO "if still NOT_RUN" GUARD HERE. It would be UNREACHABLE BY
+                        // CONSTRUCTION: on this path the open succeeded and the three-arm ladder
+                        // above is exhaustive -- the !p91_svc_ctl_ok arm's value was assigned
+                        // BEFORE the open, and the other two arms each assign (exhaustive
+                        // because p91_svc_ctl_ok implies p91_f_conforms != NULL, so p91_connpos
+                        // is a genuine boolean_t and is either zero or not). A guard that cannot
+                        // fire reads to a reviewer as a passed check, which is the JB89 defect
+                        // in miniature.
+                    }
+                    p91_f_release(p91_asvc);
+                    p91_asvc = 0;
+                }
+            }
+            if ([p91_cf_verdict isEqualToString:@"NOT_RUN"]) {
+                // FUTURE-EDIT GUARD, NOT A CHECK, AND NOT TO BE SCORED AS ONE. Every appendix
+                // path in the code as written assigns p91_cf_verdict, so this CANNOT FIRE on
+                // this build. It exists so that a later edit adding an unassigned path is caught
+                // as NOT_EVALUATED instead of inheriting @"NOT_RUN" into the roll-up, where
+                // NOT_RUN reads as "the appendix was skipped" rather than "a branch forgot to
+                // answer".
+                p91_cf_verdict = @"CF_NOT_EVALUATED_UNCLASSIFIED";
+                p91_always(@"JB91-P: APPENDIX reached its end with no verdict assigned -- this path is supposed to be unreachable, so treat the appendix as NOT_EVALUATED and treat THIS LINE as a defect report about the probe, not a result about the device");
+            }
+            p91_always([NSString stringWithFormat:@"JB91-P: APPENDIX VERDICT %@ | svc_pos=%@ svc_neg=%@ conn_pos=%@ UC=%@ UC2022=%@ connname=%@ connclass=%@ connregid=%@",
+                        p91_cf_verdict, p91_cf_svc_pos, p91_cf_svc_neg, p91_cf_conn_pos,
+                        p91_cf_conn_uc, p91_cf_conn_uc22, p91_cn_regname, p91_cn_objclass, p91_cn_regid]);
+            p91_always([NSString stringWithFormat:@"JB91-P: APPENDIX close_ok=%d close_fail=%d (counted apart from Route 2's six; close_ok counts KERN_SUCCESS returns)",
+                        p91_cf_close_ok, p91_cf_close_fail]);
+        }
+
+        if (p91_ready && [p91_verdict isEqualToString:@"NOT_RUN"] && [p91_r1_verdict isEqualToString:@"NOT_RUN"]) {
+            // The guard is "work remaining", not isr_stopped() alone (house rule 10): reaching
+            // here means the dlsym gate passed and yet not one target was attempted, which can
+            // only happen if the stop flag was already set when this vector was entered.
+            p91_aborted = YES;
+            p91_always(@"JB91-P: NOTHING RAN -- a stop was already pending when this vector was reached. Every figure below is NOT_EVALUATED and not one of them is a negative result");
+        }
+
+        // ═══ ROLL-UP, BAND REPORT, SCOPE SENTENCE ═══════════════════════════════════════
+
+        // Band report. Under Vector Z's own admissibility rule a silence counts as a negative
+        // ONLY from a vector that put a non-zero number of bytes through Z's scanner, and the
+        // ledger is the authority on that number because only z91_scan increments it. Two
+        // figures are published, under their true names and labelled as NOT a cross-check:
+        // p91_bytes_offered is what this vector passed as z91_scan's length argument, and the
+        // LEDGER DELTA is what Z actually credited. They differ by exactly the bytes in refused
+        // calls (Z leaves the ledger untouched on a refusal) — that is arithmetic, not a check,
+        // and it is published so a reader can see what refusals cost.
+        const long p91_ledger_delta = z91_bytes_examined - p91_ledger_before;
+        // REACHABILITY of each band state, with the data that reaches it:
+        //   NOT_EVALUATED_SCANNER_UNCERTIFIED  any Vector Z gate failed.
+        //   BAND_HITS_PRESENT                  z91_scan returned > 0 on some value. A positive
+        //       survives truncation: a hit that was seen was seen, so this outranks the floor.
+        //   NOT_EVALUATED_SCAN_INCOMPLETE_FLOOR  no hits, but the hang guard truncated or
+        //       skipped a value, or z91_scan refused a call (a stop landing mid-walk). A zero
+        //       over an unfinished read is a FLOOR, never a measured negative.
+        //   MEASURED_NEGATIVE_NO_BAND_HITS     every offered value was walked to the end, the
+        //       ledger moved, and nothing banded. THE FIRST ADMISSIBLE BYTE-SCAN NEGATIVE IN
+        //       THIS PROJECT, and the only state here that is a finding.
+        //   NOT_EVALUATED_ZERO_BYTES_EXAMINED  the scanner was certified and nothing reached it:
+        //       no property dictionary read, or no NSData/64-bit NSNumber in any of them. JB90
+        //       ran an entire round in this state while calling its silences measurements.
+        NSString *p91_band_state = @"NOT_EVALUATED";
+        if (p91_scan_licensed != 1) {
+            p91_band_state = @"NOT_EVALUATED_SCANNER_UNCERTIFIED";
+        } else if (p91_scan_hits > 0) {
+            p91_band_state = @"BAND_HITS_PRESENT";
+        } else if (p91_scan_capped > 0 || p91_scan_refusals > 0) {
+            p91_band_state = @"NOT_EVALUATED_SCAN_INCOMPLETE_FLOOR";
+        } else if (p91_ledger_delta > 0) {
+            p91_band_state = @"MEASURED_NEGATIVE_NO_BAND_HITS";
+        } else {
+            p91_band_state = @"NOT_EVALUATED_ZERO_BYTES_EXAMINED";
+        }
+        p91_always([NSString stringWithFormat:@"JB91-P: BAND %@ values_seen=%ld values_scanned=%ld bytes_offered=%ld ledger_delta=%ld scan_ok=%ld scan_refused=%ld guard_capped=%ld hits=%ld first_hit_at=%@",
+                    p91_band_state, p91_values_seen, p91_values_scanned, p91_bytes_offered,
+                    p91_ledger_delta, p91_scan_ok, p91_scan_refusals, p91_scan_capped,
+                    p91_scan_hits, p91_first_band_where]);
+        p91_always(@"JB91-P: BAND NOTE bytes_offered minus ledger_delta is exactly the bytes in z91_scan calls that REFUSED. That is arithmetic over two published numbers, NOT a cross-check, and it is never reported as one");
+        if (p91_scan_capped > 0) {
+            p91_always([NSString stringWithFormat:@"JB91-P: BAND GUARD fired on %ld value(s) (per-value cap %ld bytes, run cap %ld bytes). The guard is a HANG GUARD, not a check; it is not expected to fire, and because it did, the band figures are a FLOOR and the state is forced to NOT_EVALUATED",
+                        p91_scan_capped, p91_scan_value_cap, p91_scan_total_cap]);
+        }
+        if ([p91_band_state isEqualToString:@"BAND_HITS_PRESENT"]) {
+            p91_always(@"JB91-P: BAND NOTE a band hit is NOT a slide. Vector Z's pre-committed rule needs TWO text-band values from TWO INDEPENDENT sources implying the SAME 0x4000-aligned delta against the SAME candidate base. One value from one dictionary is a candidate and nothing more");
+        }
+
+        // Final verdict. REACHABILITY: the first branch needs the dlsym gate to fail; the
+        // second and third fire when a route decided; the fourth when only the appendix
+        // measured; the fifth is the pre-committed negative with ALL FOUR of its header
+        // conditions tested; the last is everything else, and it explicitly refuses to swallow
+        // a decided entitlement reading.
+        BOOL p91_r1_decided = [p91_r1_verdict isEqualToString:@"R1_USER_CLIENT_CLASS_NAMED"];
+        BOOL p91_r2_decided = ([p91_r2_verdict isEqualToString:@"R2_SINGLE_CHILD_FOR_N_OPENS"] ||
+                               [p91_r2_verdict isEqualToString:@"R2_ONE_CLASS_N_INSTANCES_TYPE_ARG_IGNORED"] ||
+                               [p91_r2_verdict isEqualToString:@"R2_N_CLASSES_INHERITED_DISPATCH"] ||
+                               [p91_r2_verdict isEqualToString:@"R2_MIXED_PARTIAL"] ||
+                               [p91_r2_verdict isEqualToString:@"R2_CHILD_APPEARED_COUNT_IS_A_FLOOR"] ||
+                               [p91_r2_verdict isEqualToString:@"R2_CHILD_APPEARED_TOO_FEW_LIVE_TYPES_FOR_CARDINALITY"]);
+        BOOL p91_cf_decided = [p91_cf_verdict hasPrefix:@"CF_MEASURED_"];
+        if ([p91_verdict isEqualToString:@"P_DLSYM_FAIL"]) {
+            // already set; nothing ran, and that is NOT a negative about the registry
+        } else if (p91_r1_decided && p91_r2_decided) {
+            p91_verdict = @"P_NAMED_AND_COUNTED";
+        } else if (p91_r1_decided) {
+            p91_verdict = @"P_USER_CLIENT_CLASS_NAMED_BY_REGISTRY_PROPERTY";
+        } else if (p91_r2_decided) {
+            p91_verdict = @"P_USER_CLIENTS_COUNTED_BY_REGISTRY_CHILD_DIFF";
+        } else if (p91_cf_decided) {
+            p91_verdict = @"P_CONFORMANCE_MEASURED_ONLY";
+        } else if ([p91_r1_verdict isEqualToString:@"R1_NO_IOUSERCLIENTCLASS_PROPERTY_ANYWHERE"] &&
+                   [p91_ent_verdict isEqualToString:@"ENT_ABSENT_EVERYWHERE_READING_DEAD"] &&
+                   [p91_r2_verdict isEqualToString:@"R2_NOT_EVALUATED_NO_CHILD_APPEARED"] &&
+                   [p91_cf_verdict isEqualToString:@"CF_CONNECT_SIDE_NOT_EVALUATED_BOOLEAN_CANNOT_SEPARATE_REFUSAL_FROM_FALSE"]) {
+            // THE PRE-COMMITTED NEGATIVE, testing ALL FOUR header conditions and nothing less:
+            //   (1) dictionaries were read and none named a user-client class;
+            //   (2) the entitlement key is on no denier and not on AppleKeyStore -- the reading
+            //       is DEAD. WITHOUT this clause the verdict could fire in the same run as
+            //       ENT_SPLIT_LOCALISES_TO_IOKIT_ENTITLEMENT_CHECK, i.e. alongside the single
+            //       most consequential POSITIVE this vector can produce;
+            //   (3) the walks passed their controls and the live set equals the baseline;
+            //   (4) the appendix INSTRUMENT WORKED -- the service-side controls PASSED -- and
+            //       the connect-side control still returned 0. The weaker !p91_cf_decided is
+            //       ALSO true for SYMBOLS_MISSING, NO_SERVICE, OPEN_FAILED and
+            //       SERVICE_CONTROLS_FAILED, so it would let the project's headline negative be
+            //       printed off an appendix that measured nothing -- JB90-A's exact defect.
+            p91_verdict = @"P_NO_USERSPACE_ROUTE_TO_A_USER_CLIENT_NAME";
+            p91_always(@"JB91-P: PRE-COMMITTED NEGATIVE REACHED with all four conditions met: no IOUserClientClass readable anywhere, no IOUserClientEntitlements on any denier or on AppleKeyStore, no child appeared under certified walks, and the connect-side conformance control measured 0 with the service-side control PASSING. This is a RESULT, not a bug, and it is the first of its kind in this project");
+        } else {
+            p91_verdict = @"P_NOT_EVALUATED";
+            // P_NOT_EVALUATED must not swallow a substantive entitlement reading. The vector
+            // verdict is about the user-client NAME; the entitlement localisation is a separate,
+            // independently decided observable, and it gets its own decisive (uncapped) line.
+            BOOL p91_ent_decided = (![p91_ent_verdict isEqualToString:@"ENT_NOT_EVALUATED"] &&
+                                    ![p91_ent_verdict isEqualToString:@"ENT_ABSENT_EVERYWHERE_READING_DEAD"] &&
+                                    ![p91_ent_verdict isEqualToString:@"NOT_RUN"] &&
+                                    ![p91_ent_verdict isEqualToString:@"NOT_EVALUATED_DLSYM"]);
+            if (p91_ent_decided) {
+                p91_always([NSString stringWithFormat:@"JB91-P: NOTE the vector verdict is P_NOT_EVALUATED for the user-client NAME, but the ENTITLEMENT half DID measure: %@. That reading stands on its own and is NOT covered by the vector verdict; do not quote P_NOT_EVALUATED as if it covered it",
+                            p91_ent_verdict]);
+            }
+        }
+        if (p91_aborted) {
+            // A stop that left work undone DOWNGRADES the verdict. A stop after the work
+            // finished does not reach here, because p91_aborted is only set where units of
+            // work provably remain.
+            p91_verdict = [NSString stringWithFormat:@"%@_TRUNCATED_BY_STOP", p91_verdict];
+        }
+
+        p91_always([NSString stringWithFormat:@"JB91-P: CONTROLS P1_props=%d P2_walk=%d N1_nullentry=%d N2_inventedclass=%d (root_children=%d invented_matched=%d) -- -1 means the control did not run and the readings it governs are NOT_EVALUATED",
+                    p91_ctl_props_pos, p91_ctl_walk_pos, p91_ctl_props_neg, p91_ctl_match_neg,
+                    p91_ctl_root_kids, p91_ctl_bogus_svcs]);
+        p91_always([NSString stringWithFormat:@"JB91-P: SUMMARY r1=%@ | ent=%@ | r2=%@ | cf=%@ | band=%@ | aborted=%@ | ui_suppressed=%d (ALL of them are in JB91-recover.log; none was lost)",
+                    p91_r1_verdict, p91_ent_verdict, p91_r2_verdict, p91_cf_verdict,
+                    p91_band_state, p91_aborted ? @"YES" : @"NO", p91_suppressed]);
+        p91_always([NSString stringWithFormat:@"JB91-P: VERDICT %@", p91_verdict]);
+
+        // SCOPE SENTENCE (house rule G). What this vector did NOT measure.
+        NSString *p91_notmeasured =
+            @"JB91-P: NO MIDE: (1) ninguna llamada a IOConnectCallMethod, asi que no dice nada sobre tablas de "
+            @"dispatch, selectores ni aridades; (2) no abre AGXAcceleratorG14P ni AppleCLCD2 -- solo LEE las "
+            @"propiedades de sus nodos proveedor, y una propiedad legible no implica que abrirlos este permitido; "
+            @"(3) la ausencia de una propiedad en el IORegistry no prueba que el driver no haga la comprobacion "
+            @"equivalente en codigo, asi que ENT_ABSENT_EVERYWHERE no absuelve al sandbox ni acusa a IOKit; "
+            @"(4) un hijo que aparece en el plano IOService no esta probado como user client, solo como nodo que "
+            @"no estaba antes; (5) solo el PRIMER nodo de cada clase fue leido, nunca la clase entera; (6) solo "
+            @"AppleM2ScalerCSCDriver fue abierto, asi que el conteo de la Ruta 2 no se extiende a IOSurfaceRoot, "
+            @"IOGPU ni IOMobileFramebuffer; (7) nombres de puerto distintos NO prueban objetos distintos; "
+            @"(8) no mide por que 0xE00002C2 aparece en rutas connect-typed y object-typed por igual -- el "
+            @"mecanismo sigue SIN IDENTIFICAR; (9) no lee entitlements del proceso ni toca csops; (10) los bytes "
+            @"escaneados vienen de diccionarios del IORegistry, no de memoria de driver mapeada, y solo de valores "
+            @"NSData o NSNumber de 64 bits: una cadena, un booleano o un flotante no pasa por el escaner; (11) el "
+            @"recorrido de propiedades no desciende a sub-diccionarios con claves que no sean cadenas, y lo declara "
+            @"cuando ocurre; (12) el escaner es z91_scan de Z: si Z no esta certificado, aqui no hay ninguna "
+            @"lectura de banda, ni positiva ni negativa.";
+        p91_always(p91_notmeasured);
+
+        NSString *p91_es = [NSString stringWithFormat:
+            @"JB91: P recuperar  ruta1=%@ ucclass=%lu  ruta2=%@ nuevos_hijos=%d  conformidad=%@  banda=%@  (%@)",
+            p91_r1_verdict, (unsigned long)[p91_ucclass_names count], p91_r2_verdict,
+            p91_r2_new_kids, p91_cf_verdict, p91_band_state, p91_verdict];
+        p91_always(p91_es);
+
+        // ---- results. JSON types only: NSString, NSNumber, NSArray/NSDictionary of those.
+        results[@"vecP_verdict"]                 = p91_verdict;
+        results[@"vecP_route1_verdict"]          = p91_r1_verdict;
+        results[@"vecP_route2_verdict"]          = p91_r2_verdict;
+        results[@"vecP_entitlement_verdict"]     = p91_ent_verdict;
+        results[@"vecP_conformance_verdict"]     = p91_cf_verdict;
+        results[@"vecP_band_state"]              = p91_band_state;
+        results[@"vecP_aborted"]                 = p91_aborted ? @"YES" : @"NO";
+        results[@"vecP_ui_suppressed"]           = @(p91_suppressed);
+        results[@"vecP_ctl_props_positive"]      = @(p91_ctl_props_pos);
+        results[@"vecP_ctl_walk_positive"]       = @(p91_ctl_walk_pos);
+        results[@"vecP_ctl_props_negative"]      = @(p91_ctl_props_neg);
+        results[@"vecP_ctl_match_negative"]      = @(p91_ctl_match_neg);
+        results[@"vecP_ctl_root_children"]       = @(p91_ctl_root_kids);
+        results[@"vecP_ctl_invented_matched"]    = @(p91_ctl_bogus_svcs);
+        results[@"vecP_r1_report"]               = p91_r1_report;
+        results[@"vecP_r1_tried"]                = @(p91_r1_tried);
+        results[@"vecP_r1_present"]              = @(p91_r1_present);
+        results[@"vecP_r1_absent"]               = @(p91_r1_absent);
+        results[@"vecP_r1_lookup_failures"]      = @(p91_r1_lookupfail);
+        results[@"vecP_r1_props_ok"]             = @(p91_r1_props_ok);
+        results[@"vecP_r1_props_fail"]           = @(p91_r1_props_fail);
+        results[@"vecP_r1_svcclass_ok"]          = @(p91_r1_svcclass_ok);
+        results[@"vecP_r1_svcclass_fail"]        = @(p91_r1_svcclass_fail);
+        results[@"vecP_r1_keys_total"]           = @(p91_r1_keys_total);
+        results[@"vecP_r1_property_tree_cuts"]   = @(p91_r1_tree_cuts);
+        results[@"vecP_r1_ucclass_named"]        = @(p91_r1_ucclass_found);
+        results[@"vecP_r1_ucclass_present_but_not_a_string"] = @(p91_r1_ucclass_nonstring);
+        results[@"vecP_r1_ucclass_names"]        = p91_ucclass_names;
+        results[@"vecP_ent_deniers_measured"]    = @(p91_ent_deniers_measured);
+        results[@"vecP_ent_deniers_present"]     = @(p91_ent_deniers_present);
+        results[@"vecP_ent_deniers_absent"]      = @(p91_ent_deniers_absent);
+        results[@"vecP_ent_opener_state"]        = p91_ent_opener_state;
+        results[@"vecP_r2_opens_ok"]             = @(p91_r2_opens_ok);
+        results[@"vecP_r2_opens_fail"]           = @(p91_r2_opens_fail);
+        results[@"vecP_r2_closes_ok"]            = @(p91_r2_closes_ok);
+        results[@"vecP_r2_closes_fail"]          = @(p91_r2_closes_fail);
+        results[@"vecP_r2_handle_slots_live"]    = @(p91_r2_held_live);
+        results[@"vecP_r2_baseline_children"]    = @(p91_r2_base_kids);
+        results[@"vecP_r2_live_children"]        = @(p91_r2_live_kids);
+        results[@"vecP_r2_rewalk_children"]      = @(p91_r2_live2_kids);
+        results[@"vecP_r2_new_children"]         = @(p91_r2_new_kids);
+        results[@"vecP_r2_gone_children"]        = @(p91_r2_gone_kids);
+        results[@"vecP_r2_new_class_names"]      = @(p91_r2_new_classes);
+        results[@"vecP_r2_baseline_children_without_id"] = @(p91_r2_base_noregid);
+        results[@"vecP_r2_live_children_without_id"]     = @(p91_r2_live_noregid);
+        results[@"vecP_walk_children_without_id_total"]  = @(p91_walk_noregid_total);
+        results[@"vecP_walk_cap_hits"]           = @(p91_walk_cap_hits);
+        results[@"vecP_walk_stop_cuts"]          = @(p91_walk_stop_cut);
+        results[@"vecP_r2_walk_determinism"]     = @(p91_r2_walk_determ);
+        results[@"vecP_r2_walk_determinism_deltas"] = @(p91_r2_determ_deltas);
+        results[@"vecP_r2_distinct_port_names"]  = @(p91_r2_distinct_ports);
+        results[@"vecP_r2_port_names"]           = p91_conn_names;
+        results[@"vecP_r2_new_child_records"]    = p91_r2_new;
+        results[@"vecP_cf_service_positive"]     = p91_cf_svc_pos;
+        results[@"vecP_cf_service_negative"]     = p91_cf_svc_neg;
+        results[@"vecP_cf_connect_positive"]     = p91_cf_conn_pos;
+        results[@"vecP_cf_IOUserClient"]         = p91_cf_conn_uc;
+        results[@"vecP_cf_IOUserClient2022"]     = p91_cf_conn_uc22;
+        results[@"vecP_conn_regname"]            = p91_cn_regname;
+        results[@"vecP_conn_objclass"]           = p91_cn_objclass;
+        results[@"vecP_conn_regid"]              = p91_cn_regid;
+        results[@"vecP_cf_close_ok"]             = @(p91_cf_close_ok);
+        results[@"vecP_cf_close_fail"]           = @(p91_cf_close_fail);
+        // Band keys, each named for exactly what it holds. bytes_offered is what THIS vector
+        // passed as z91_scan's length argument; ledger_delta is what Vector Z's ledger actually
+        // credited, and it is the figure Z's admissibility rule turns on. An earlier draft
+        // published a counter whose own comment read "bytes HANDED to the walk" under the key
+        // vecP_bytes_examined, which is a different quantity under a load-bearing name.
+        results[@"vecP_scanner_licensed"]        = @(p91_scan_licensed);
+        results[@"vecP_band_values_seen"]        = @(p91_values_seen);
+        results[@"vecP_band_values_scanned"]     = @(p91_values_scanned);
+        results[@"vecP_band_bytes_offered_to_z91_scan"] = @(p91_bytes_offered);
+        results[@"vecP_band_z91_ledger_delta"]   = @(p91_ledger_delta);
+        results[@"vecP_band_scan_completed"]     = @(p91_scan_ok);
+        results[@"vecP_band_scan_refused"]       = @(p91_scan_refusals);
+        results[@"vecP_band_guard_capped_values"] = @(p91_scan_capped);
+        results[@"vecP_band_hits"]               = (p91_scan_licensed == 1) ? (id)@(p91_scan_hits) : (id)@"NOT_EVALUATED";
+        results[@"vecP_band_first_hit_label"]    = p91_first_band_where;
+        results[@"vecP_not_measured"]            = p91_notmeasured;
+
+        isr_checkpoint(@"JB91-P-checkpoint.json", results);
+        isr_append_log(@"JB91-recover.log", [NSString stringWithFormat:@"===== JB91 VECTOR P end: %@ =====", p91_verdict]);
+        // ══════════════════════════════════════════════════════════════════════════════
+        // JB91 VECTOR S — sandbox_check: the two controls that turn UNDERDETERMINED into
+        //                 a decision, plus the filter range C3 never reached.
+        //                 (merged revision: both audits carried, 16 defects)
+        //
+        // Every identifier below carries the s91_ prefix — loop counters, block parameters,
+        // enum members and STRUCT MEMBERS included — because this block is pasted into the
+        // SHARED body of iosurface_kaslr_recover() alongside four sibling vectors. No
+        // #include, no early return from the enclosing function, no goto. (`return` inside a
+        // block literal returns from that block and is used below.)
+        //
+        // ── WHY THIS VECTOR EXISTS ────────────────────────────────────────────────────
+        // JB90's Vector B proved that filter 13 is MUTE: an invented operation name returns
+        // rc=0 ALLOW there, and in the SAME run filter 13 answered ALLOW for
+        // sysctl-read/kern.bootargs while JB90's Vector C measured that exact leaf as EPERM.
+        // So rc=0 at filter 13 carries no information, and JB89-A's filter-13 column is
+        // retracted. That left two questions open and one unexplored range:
+        //
+        //   GAP 1. Filter 1 DENIED the invented operation. Two explanations fit and JB90
+        //          could not separate them, because filter 1 is SANDBOX_FILTER_PATH and
+        //          BOTH of JB90's C1 arguments ("IOSurfaceRoot" and
+        //          "ZZZZNotARealIOKitClassName") are NOT PATHS. The experiment varied the
+        //          operation NAME while holding the ARGUMENT invalid for the filter type.
+        //            (a) NAME-DRIVEN: filter 1 resolves the operation name and refuses one
+        //                it does not know. If so, JB88/JB89's filter-1 evidence survives.
+        //            (b) PATH-DRIVEN: filter 1 refuses anything whose argument is not a
+        //                path, whatever the operation is called. If so, JB90's filter-1
+        //                DENY was an argument-type rejection and says nothing about names.
+        //          S1 runs the 2x2 that separates them: {real op, invented op} x
+        //          {argument this run MEASURES as a readable path, argument this run
+        //          MEASURES as absent}. A third argument column — a path this run measures
+        //          as REFUSED — supplies filter 1's deny anchor.
+        //
+        //   GAP 2. Are filters 0 and 1 argument-sensitive AT ALL, and do their answers
+        //          track what this device actually does? S2 drives both columns against
+        //          four operation+argument pairs whose outcome is MEASURED IN THIS RUN by a
+        //          non-sandbox_check route (access(R_OK) and a sysctlbyname read), two
+        //          permitted and two refused. A column that says DENY for a name this run
+        //          proves readable is MUTE IN THE OTHER DIRECTION and is exactly as
+        //          worthless as filter 13. A column whose four answers all track ground
+        //          truth would be the project's FIRST VALIDATED sandbox oracle.
+        //
+        //   GAP 3. JB90's C3 swept filters 0..15 plus {99,255,1000}. C4 then found the
+        //          accepted set is NOT a prefix — 80 of 84 cells in 16..99 were negative
+        //          with ONE non-monotone transition, which forces exactly four accepted
+        //          values at 16, 17 and a contiguous pair at or above 19. Nobody has ever
+        //          named them. S3 sweeps 16..31 against the three iokit-open operations
+        //          with a real and an invented class argument, reports rc AND errno per
+        //          cell, names every ACCEPTED filter (rc in {0,1}), and runs a
+        //          bogus-operation control on each accepted filter immediately, so no
+        //          column is ever called informative without proof that it can tell a name
+        //          that exists from one that cannot.
+        //
+        // ── PRE-COMMITTED NEGATIVE OUTCOME (written before the code, per rule C) ──────
+        // If filter 1 DENIES all four S1 cells; AND neither filter 0 nor filter 1 tracks
+        // the four measured ground truths; AND no accepted filter in 16..31 passes its
+        // bogus-operation control — then sandbox_check is retired as an oracle ENTIRELY,
+        // this vector says so in its verdict (S_SANDBOX_CHECK_RETIRED_AS_ORACLE), and
+        // JB88/JB89's filter-1 evidence is retracted alongside JB89-A's filter-13 evidence.
+        // That outcome is a RESULT, not a failure of this code.
+        //
+        // ── THREE STATES, NEVER TWO (rule A) ─────────────────────────────────────────
+        // Every raw cell starts at s91_UNSET and every derived field at s91_NOTEVAL. A call
+        // that was never made, a control that did not run, and a branch that did not fire
+        // are reported with those sentinels and as the literal string "NOT_EVALUATED" —
+        // never as 0, never as a negative finding. An ERR return (rc neither 0 nor 1) is
+        // NOT read as "not allowed": it measured nothing. The sentinels are NOT the brief's
+        // -1, because -1 is a REAL sandbox_check return; a legend key travels with the
+        // export so no reader can mistake a sentinel for a measurement.
+        //
+        // ── CONTROLS (rule D) ─────────────────────────────────────────────────────────
+        //  POSITIVE CONTROL 1 (S1): filter 1 must return DENY on at least one row. The
+        //    anchor row is (file-read-data, filter 1, a path this run measures as REFUSED).
+        //    JB90 measured that exact row as DENY. If it does NOT deny here, filter 1's
+        //    deny capability is unestablished in THIS process and S1's whole attribution
+        //    is NOT_EVALUATED — not negative.
+        //  NEGATIVE CONTROL 1 (S1): (file-read-data, filter 1, a path this run measures as
+        //    PERMITTED) must NOT deny. If it denies, filter 1 is mute in the deny
+        //    direction and no attribution can be drawn from any of its denies.
+        //  POSITIVE CONTROL 2 (S2): the four ground-truth probes must come back DIVERSE —
+        //    at least one PERMITTED and at least one REFUSED. A column cannot be certified
+        //    against four identical ground truths, because a constant column would agree
+        //    4/4 for free. If the probes are not diverse, both columns are NOT_EVALUATED.
+        //  CONTROL 3 (S3): for every ACCEPTED filter, the bogus-operation row is compared
+        //    against the real-operation row with the SAME argument, at the SAME (operation,
+        //    argument) ANCHOR that this filter actually answered on. Equal answers mean the
+        //    column is NAME-BLIND; different answers mean it distinguishes names. A filter
+        //    whose control did not run is NOT_EVALUATED and is never called informative.
+        //  CONTROL 4 (S3): a POINTER-SENSITIVITY control. Each accepted filter is called
+        //    twice with two DIFFERENT addresses holding IDENTICAL bytes, and both addresses
+        //    are logged so the control's premise is auditable rather than assumed. Equal
+        //    answers are WEAK evidence of string typing: a mute column also returns equal
+        //    answers, and two addresses can collide into one equivalence class. Different
+        //    answers are recorded as an OBSERVATION; the mechanism is logged separately as
+        //    HYPOTHESIS H3 (rule F) and never as a finding.
+        //
+        // ── HYPOTHESES, NOT FINDINGS (rule F) ─────────────────────────────────────────
+        // HYPOTHESIS H1: libsandbox resolves the operation string to an index in the
+        //   profile's operation table and, for a name with no entry, evaluates the
+        //   profile's default. OBSERVATION THAT KILLS IT: an invented operation that
+        //   returns DENY in a column where a real operation with the same argument returns
+        //   ALLOW — that requires a per-name decision, not a default.
+        // HYPOTHESIS H2: the filter argument is type-checked against the filter value
+        //   before any rule is consulted, so a non-path argument at a PATH filter is
+        //   rejected regardless of operation. OBSERVATION THAT KILLS IT: the invented
+        //   operation ALLOWED with a non-path argument at filter 1, or a real operation
+        //   DENIED with a valid path that this run measures as readable.
+        // HYPOTHESIS H3: an accepted filter that answers differently for identical bytes at
+        //   two addresses reads the variadic slot as an INTEGER rather than as a string.
+        //   OBSERVATION THAT KILLS IT: those two addresses reproducing the SAME answer, or
+        //   a third buffer at a third address agreeing by CONTENT rather than by address.
+        // NONE of the three is asserted anywhere below as a result — not in a comment that
+        // a digest could lift, and not on a log line. JB90 pre-wrote a MIG port-type
+        // explanation as a source comment and the adjudicator caught it being adopted as a
+        // result; H3 in particular is logged with its killer observation attached.
+        //
+        // ── ABI, AND WHY IT IS SPELLED THIS WAY ───────────────────────────────────────
+        // "int sandbox_check(pid_t, const char *operation, enum sandbox_filter_type, ...);"
+        // is VARIADIC. On Apple arm64 the three NAMED arguments go in x0/x1/w2 and the
+        // variadic tail goes on the STACK. A fixed-arity typedef would place the filter
+        // argument in x3 and libsandbox would read stack garbage as the filter string.
+        // That mistake has crashed three probes in this repo. The typedef below is
+        // variadic for exactly that reason.
+        //
+        // ── SAFETY / RISK: NONE ───────────────────────────────────────────────────────
+        // sandbox_check only EVALUATES the profile. It opens no device, sends no Mach
+        // message, maps nothing and writes nothing. This vector calls NO IOConnectCallMethod
+        // at any arity on any driver, opens NO user client, writes NO sysctl, maps no driver
+        // memory, and creates no file other than the Documents log and checkpoint the
+        // existing helpers write. Its only other syscalls are access(R_OK) and read-only
+        // sysctlbyname (newp=NULL, newlen=0) for ground truth. EVERY filter argument passed
+        // is a valid NUL-terminated string and NEVER NULL, because for an unrecognised
+        // filter value libsandbox may still interpret the variadic slot as a char * and
+        // dereference it. A PLAIN deny emits a sandbox violation report to sandboxd; that is
+        // the cost of measuring the real semantics and is why the single call site yields to
+        // the watchdog periodically.
+        // ══════════════════════════════════════════════════════════════════════════════
+
+        enum {
+            s91_UNSET    = -999,   // "no sandbox_check call was made for this cell"
+            s91_NOTEVAL  = -998,   // "this derived value was never computed"
+            s91_COLLIDED = -997,   // a real return collided with a sentinel value
+            s91_CLS_REAL  = 0,     // operation name that exists (or plausibly might)
+            s91_CLS_BOGUS = 1,     // operation name invented for the name-resolution control
+            s91_CLS_S2GT  = 2,     // an S2 GROUND-TRUTH-COMPARISON row. NOT one of the two
+                                   // declared controls: the S1 anchor (real op, MEASURED-
+                                   // REFUSED path) and the S1 negative control (real op,
+                                   // MEASURED-PERMITTED path) are real-operation rows, carry
+                                   // s91_CLS_REAL, and are exported individually as
+                                   // vecS_s1_anchor_rc / vecS_s1_negcontrol_rc. This member
+                                   // was called s91_CLS_CTRL in the draft; both audits caught
+                                   // that the name promised the declared controls and the feed
+                                   // delivered the S2 grid, which is the shape of JB90's X4.
+            s91_GT_NOTEVAL   = -1, // ground truth could not be established
+            s91_GT_PERMITTED = 1,  // the non-sandbox_check probe SUCCEEDED
+            s91_GT_REFUSED   = 2,  // the probe failed with EPERM or EACCES
+            s91_GT_ABSENT    = 3,  // the probe failed with ENOENT/ENOTDIR: not a path at all
+            s91_S1_OPS  = 3,
+            s91_S1_ARGS = 4,
+            s91_S2_PAIRS = 4,
+            s91_S2_FILTERS = 2,
+            s91_S3_OPS = 3,
+            s91_S3_NF = 16,        // filters 16..31
+            s91_S3_ARGS = 2,
+            s91_MODES = 2
+        };
+
+        typedef int (*s91_fn_sbcheck)(pid_t, const char *, int, ...);
+
+        log(@"JB91-S: === Vector S: sandbox_check controls S1 name-vs-path, S2 ground truth, S3 filters 16..31 ===");
+        log(@"JB91-S: solo-lectura -- sandbox_check evalua el perfil; no abre nada, no escribe nada");
+        isr_append_log(@"JB91-recover.log", @"JB91-S: === Vector S: sandbox_check S1/S2/S3 ===");
+
+        // ---- logging: two sinks with DIFFERENT budgets -------------------------------
+        // log() appends to a SwiftUI @State array and scrollTo's on the MAIN thread, so it
+        // is the sink that must be capped. isr_append_log does open/write/fsync/close and is
+        // the only sink that survives a watchdog or jetsam kill, so capping it would destroy
+        // exactly the evidence the cap exists to protect. JB90's Vector C lost four MEASURED
+        // sysctl rows to an uncounted cap. Here: routine rows ALWAYS reach disk, only ever
+        // stop reaching the UI, the suppression count is reported, and every decisive line
+        // goes through s91_always which is never capped.
+        __block int s91_ui_lines = 0;
+        __block int s91_ui_suppressed = 0;          // dropped from the UI ONLY, never disk
+        const int s91_ui_cap = 56;
+        void (^s91_always)(NSString *) = ^(NSString *s91_l) {
+            if (s91_l == nil) { return; }
+            log(s91_l);
+            isr_append_log(@"JB91-recover.log", s91_l);
+        };
+        void (^s91_emit)(NSString *) = ^(NSString *s91_l) {
+            if (s91_l == nil) { return; }
+            isr_append_log(@"JB91-recover.log", s91_l);      // never capped
+            if (s91_ui_lines < s91_ui_cap) { s91_ui_lines++; log(s91_l); }
+            else { s91_ui_suppressed++; }
+        };
+        // THREE SENTINELS, THREE DISTINCT STRINGS (rule A). s91_NOTEVAL was missing from the
+        // draft's ladder: s91_s1_cell[][], s91_s1_anchor and s91_s1_negctl all START at
+        // s91_NOTEVAL and are all printed through this block, so a derived cell that was
+        // never computed — the anchor row when no argument measured REFUSED, a 2x2 cell whose
+        // only contributors ERRed — fell through and printed "ERR". That publishes an ABSENCE
+        // as a measured error, on the vector's two most load-bearing lines.
+        NSString *(^s91_rcname)(int) = ^NSString *(int s91_rc) {
+            if (s91_rc == s91_UNSET)    { return @"NOT_EVALUATED"; }   // no call was made
+            if (s91_rc == s91_NOTEVAL)  { return @"NOT_EVALUATED"; }   // never computed
+            if (s91_rc == s91_COLLIDED) { return @"SENTINEL-COLLISION"; }
+            if (s91_rc == 0) { return @"ALLOW"; }
+            if (s91_rc == 1) { return @"DENY"; }
+            return @"ERR";                                             // a REAL return, not 0/1
+        };
+        NSString *(^s91_gtname)(int) = ^NSString *(int s91_g) {
+            if (s91_g == s91_GT_PERMITTED) { return @"PERMITTED"; }
+            if (s91_g == s91_GT_REFUSED)   { return @"REFUSED"; }
+            if (s91_g == s91_GT_ABSENT)    { return @"ABSENT_NOT_A_PATH"; }
+            return @"NOT_EVALUATED";
+        };
+
+        // ---- accounting --------------------------------------------------------------
+        __block int s91_calls = 0;            // sandbox_check invocations actually made
+        __block int s91_allow = 0;
+        __block int s91_deny  = 0;
+        __block int s91_err   = 0;
+        __block int s91_calls_plain = 0;
+        // Filter-1 PLAIN counters, split by whether the operation name was invented.
+        // Named for exactly what they count (rule E): a counter called "deny" that is fed
+        // by rows written on both the success and failure path is what let JB90's X4 print
+        // AGREE after 14 failed closes. These are fed structurally, from the BASE filter
+        // argument and the explicit class argument of the single call site.
+        __block int s91_f1_calls_plain = 0;
+        __block int s91_f1_deny_plain  = 0;
+        __block int s91_f1_allow_plain = 0;
+        __block int s91_f0_calls_plain = 0;
+        __block int s91_f0_deny_plain  = 0;
+        __block int s91_f0_allow_plain = 0;
+        // Fed structurally by the explicit class argument of the single call site, so a
+        // later edit cannot silently reclassify a row. "bogus" here means EXACTLY "the
+        // operation string was invented by this vector and cannot exist in any profile" —
+        // nothing else is counted here, and these counters vote in no verdict.
+        __block int s91_bogus_calls_plain = 0;
+        __block int s91_bogus_deny_plain  = 0;
+        // s91_CLS_S2GT is passed by ONE call site — the S2 ground-truth grid — so these
+        // tally the eight S2 plain cells and nothing else. They are NOT the vector's
+        // controls, and they vote in no verdict; they exist so a reader can reconcile the S2
+        // grid independently of the per-column aggregation.
+        __block int s91_s2gt_calls_plain  = 0;
+        __block int s91_s2gt_deny_plain   = 0;
+        __block int s91_sentinel_hits = 0;
+        __block int s91_last_errno = 0;
+        __block int s91_no_report = 0;        // live operand; zero if the flag was dropped
+
+        int s91_available = 0;
+        int s91_aborted = 0;                  // isr_stopped() observed with work remaining
+        int s91_nmodes = 1;                   // 1 = plain only, 2 = plain + NO_REPORT
+        int s91_no_report_value = 0;
+        int s91_no_report_resolved = 0;
+        int s91_no_report_is_fallback = 0;
+        int s91_no_report_validated = 0;      // 1 only if checked against a real DENY row
+        pid_t s91_pid = getpid();
+
+        NSString *s91_verdict    = @"NOT_EVALUATED_SANDBOX_CHECK_ABSENT";
+        NSString *s91_why        = @"vector did not run";
+        NSString *s91_s1_verdict = @"S1_NOT_EVALUATED";
+        NSString *s91_f0_verdict = @"FILTER0_NOT_EVALUATED";
+        NSString *s91_f1_verdict = @"FILTER1_NOT_EVALUATED";
+        NSString *s91_s3_verdict = @"S3_NOT_EVALUATED";
+
+        s91_fn_sbcheck s91_sb = (s91_fn_sbcheck)dlsym(RTLD_DEFAULT, "sandbox_check");
+
+        // ---- Z-scanner contract ------------------------------------------------------
+        // JB90 defect #3: Vector Z certified a byte-scanner that NOTHING in the run ever
+        // pointed at a single byte, while the source simultaneously asserted that byte-scan
+        // silences in that run were measurements. Vector S does not repeat either half of
+        // that. S obtains ZERO kernel-derived bytes — sandbox_check returns an int and this
+        // vector reads no kernel buffer — so S publishes NO band count at all, and its
+        // bytes-examined contribution is zero BY CONSTRUCTION, not by a failed scan.
+        //
+        // The gate is read through `results`, which rule 11 sanctions, and NOT through
+        // Vector Z's C identifier z91_scanner_trustworthy. Z does declare that symbol at the
+        // enclosing scope and siblings that USE the scanner (B, L, P) bind to it directly —
+        // correctly, because a compile error is the right failure for a vector whose
+        // measurements depend on it. S is different: S never calls the scanner, so the only
+        // thing a hard binding would buy S is the ability to take all five vectors down if
+        // the paste order ever changed. The results channel gives S the same fact with no
+        // coupling, and gives the gate's ABSENCE a THIRD state (rule A).
+        // THIS BRANCH VOTES IN NOTHING. S's band count is NOT_EVALUATED for all three gate
+        // states, because S has no bytes either way; the gate only selects which sentence
+        // explains the absence. It is recorded so a reader is never left to infer a silence.
+        // CONTRACT NOTE FOR THE MERGE AGENT: Vector Z publishes
+        //   results[@"vecZ_scanner_trustworthy"] = @(z91_scanner_trustworthy);
+        // and Z runs first. If that key is ever missing when S runs, S says so and nothing
+        // else in S changes.
+        int s91_z_trust = s91_NOTEVAL;
+        id s91_zgate = results[@"vecZ_scanner_trustworthy"];
+        if ([s91_zgate isKindOfClass:[NSNumber class]]) { s91_z_trust = [(NSNumber *)s91_zgate intValue]; }
+        NSString *s91_band_counts = @"NOT_EVALUATED";
+        NSString *s91_band_reason =
+            (s91_z_trust == s91_NOTEVAL)
+              ? @"NOT_EVALUATED_BY_CONSTRUCTION: Vector S obtained zero kernel-derived bytes; the Z gate was not published in results when S ran, which changes nothing for S because S cites no kernel byte"
+              : ((s91_z_trust == 1)
+                 ? @"NOT_EVALUATED_BY_CONSTRUCTION: Vector S obtained zero kernel-derived bytes; the certified scanner was correctly never invoked"
+                 : @"NOT_EVALUATED: Vector S obtained zero kernel-derived bytes AND the published Z gate is not 1");
+
+        // ---- the single call site ----------------------------------------------------
+        // Every sandbox_check invocation in this vector goes through this block, so the
+        // counters cannot drift from the calls. It returns s91_UNSET and counts NOTHING if
+        // it cannot call, which keeps "not evaluated" distinct from every substantive
+        // return value. s91_mode is 0 (plain) or 1 (flagged); the NO_REPORT OR happens HERE,
+        // once, so every tally keys off the BASE filter — the thing the experiment is about.
+        // s91_cls is passed EXPLICITLY at each call site rather than read from an ambient
+        // flag, because an argument cannot be left set by an early break or by a later edit.
+        // This block captures only scalars and a function pointer; it captures NO C array,
+        // so every raw store happens at the call site.
+        int (^s91_do)(const char *, int, const char *, int, int) =
+            ^int(const char *s91_op, int s91_filter, const char *s91_arg, int s91_mode, int s91_cls) {
+            if (s91_sb == NULL || s91_op == NULL || s91_arg == NULL) { return s91_UNSET; }
+            if (s91_mode != 0 && s91_no_report == 0) { return s91_UNSET; }
+            int s91_eff = (s91_mode == 0) ? s91_filter : (s91_filter | s91_no_report);
+            errno = 0;
+            int s91_rc = s91_sb(s91_pid, s91_op, s91_eff, s91_arg);
+            s91_last_errno = errno;             // captured BEFORE the yield below
+            // A real return equal to a sentinel would be indistinguishable downstream from
+            // "no call was made". sandbox_check is documented to return 0, 1 or -1, so this
+            // should never fire; if it does the cell is marked COLLIDED and counted, never
+            // silently kept.
+            if (s91_rc == s91_UNSET || s91_rc == s91_NOTEVAL || s91_rc == s91_COLLIDED) {
+                s91_sentinel_hits++;
+                s91_rc = s91_COLLIDED;
+            }
+            s91_calls++;
+            if (s91_rc == 0) { s91_allow++; }
+            else if (s91_rc == 1) { s91_deny++; }
+            else { s91_err++; }
+            if (s91_mode == 0) {
+                s91_calls_plain++;
+                if (s91_filter == 1) {
+                    s91_f1_calls_plain++;
+                    if (s91_rc == 1) { s91_f1_deny_plain++; }
+                    if (s91_rc == 0) { s91_f1_allow_plain++; }
+                } else if (s91_filter == 0) {
+                    s91_f0_calls_plain++;
+                    if (s91_rc == 1) { s91_f0_deny_plain++; }
+                    if (s91_rc == 0) { s91_f0_allow_plain++; }
+                }
+                if (s91_cls == s91_CLS_BOGUS) {
+                    s91_bogus_calls_plain++;
+                    if (s91_rc == 1) { s91_bogus_deny_plain++; }
+                } else if (s91_cls == s91_CLS_S2GT) {
+                    s91_s2gt_calls_plain++;
+                    if (s91_rc == 1) { s91_s2gt_deny_plain++; }
+                }
+            }
+            // Watchdog yield. Every plain DENY also emits a violation report to sandboxd.
+            // One yield every 24 calls costs a few ms over the whole vector, and the single
+            // call site means no loop can forget it.
+            if ((s91_calls % 24) == 0) { usleep(200); }
+            return s91_rc;
+        };
+
+        // ---- raw storage: every cell starts at the sentinel ---------------------------
+        int s91_s1_rc[s91_S1_OPS][s91_S1_ARGS][s91_MODES];
+        int s91_s2_rc[s91_S2_PAIRS][s91_S2_FILTERS][s91_MODES];
+        int s91_s3_rc[s91_S3_OPS][s91_S3_NF][s91_S3_ARGS][s91_MODES];
+        int s91_s3_err[s91_S3_OPS][s91_S3_NF][s91_S3_ARGS][s91_MODES];
+        int s91_s3_bogus_rc[s91_S3_NF];      // bogus-operation control, plain, per filter
+        int s91_s3_ptr_lit_rc[s91_S3_NF];    // pointer control: the grid's OWN argument pointer
+        int s91_s3_ptr_cpy_rc[s91_S3_NF];    // pointer control: stack copy, identical bytes
+        int s91_s3_anchor_oi[s91_S3_NF];     // which operation the control anchored on
+        int s91_s3_anchor_ai[s91_S3_NF];     // which argument the control anchored on
+        int s91_restab_rc[2];                // end-of-vector stability re-measurement
+        for (int s91_i = 0; s91_i < s91_S1_OPS; s91_i++) {
+            for (int s91_j = 0; s91_j < s91_S1_ARGS; s91_j++) {
+                for (int s91_m = 0; s91_m < s91_MODES; s91_m++) { s91_s1_rc[s91_i][s91_j][s91_m] = s91_UNSET; }
+            }
+        }
+        for (int s91_i = 0; s91_i < s91_S2_PAIRS; s91_i++) {
+            for (int s91_j = 0; s91_j < s91_S2_FILTERS; s91_j++) {
+                for (int s91_m = 0; s91_m < s91_MODES; s91_m++) { s91_s2_rc[s91_i][s91_j][s91_m] = s91_UNSET; }
+            }
+        }
+        for (int s91_i = 0; s91_i < s91_S3_OPS; s91_i++) {
+            for (int s91_j = 0; s91_j < s91_S3_NF; s91_j++) {
+                for (int s91_k = 0; s91_k < s91_S3_ARGS; s91_k++) {
+                    for (int s91_m = 0; s91_m < s91_MODES; s91_m++) {
+                        s91_s3_rc[s91_i][s91_j][s91_k][s91_m] = s91_UNSET;
+                        s91_s3_err[s91_i][s91_j][s91_k][s91_m] = 0;
+                    }
+                }
+            }
+        }
+        for (int s91_i = 0; s91_i < s91_S3_NF; s91_i++) {
+            s91_s3_bogus_rc[s91_i]   = s91_UNSET;
+            s91_s3_ptr_lit_rc[s91_i] = s91_UNSET;
+            s91_s3_ptr_cpy_rc[s91_i] = s91_UNSET;
+            s91_s3_anchor_oi[s91_i]  = -1;
+            s91_s3_anchor_ai[s91_i]  = -1;
+        }
+        s91_restab_rc[0] = s91_UNSET;
+        s91_restab_rc[1] = s91_UNSET;
+
+        // ---- work accounting, so a stop downgrades ONLY when work is left undone ------
+        // Rule 10: guard with "work remaining", not with isr_stopped() alone. A stop that
+        // fires AFTER the last planned cell ran must NOT downgrade the verdict.
+        int s91_s1_planned = 0, s91_s1_done = 0;
+        int s91_s2_planned = 0, s91_s2_done = 0;
+        int s91_s3_planned = 0, s91_s3_done = 0;
+        int s91_ctl_skipped = 0;          // accepted filters whose S3 controls never ran
+        int s91_stability_skipped = 0;    // 1 if the end-of-vector re-measurement never ran
+        int s91_work_remaining = s91_NOTEVAL;
+
+        // ---- derived fields, all starting at "not evaluated" --------------------------
+        int s91_s1_cell[2][2];        // [0=real op,1=bogus op][0=PERMITTED arg,1=ABSENT arg]
+        int s91_s1_cell_n[2][2];      // plain cells that contributed
+        int s91_s1_cell_dis[2][2];    // 1 if contributing cells disagreed with each other
+        for (int s91_i = 0; s91_i < 2; s91_i++) {
+            for (int s91_j = 0; s91_j < 2; s91_j++) {
+                s91_s1_cell[s91_i][s91_j] = s91_NOTEVAL;
+                s91_s1_cell_n[s91_i][s91_j] = 0;
+                s91_s1_cell_dis[s91_i][s91_j] = 0;
+            }
+        }
+        int s91_s1_anchor    = s91_NOTEVAL;   // POSITIVE CONTROL: real op, REFUSED path
+        int s91_s1_negctl    = s91_NOTEVAL;   // NEGATIVE CONTROL: real op, PERMITTED path
+        int s91_s1_controls_ok = s91_NOTEVAL;
+        int s91_gt[s91_S2_PAIRS];
+        int s91_gt_rc[s91_S2_PAIRS];
+        int s91_gt_errno[s91_S2_PAIRS];
+        int s91_gt_len[s91_S2_PAIRS];
+        for (int s91_i = 0; s91_i < s91_S2_PAIRS; s91_i++) {
+            s91_gt[s91_i] = s91_GT_NOTEVAL; s91_gt_rc[s91_i] = s91_NOTEVAL;
+            s91_gt_errno[s91_i] = 0; s91_gt_len[s91_i] = -1;
+        }
+        int s91_gt_diverse   = s91_NOTEVAL;
+        int s91_gt_perm_n    = 0;            // ground truths measured PERMITTED in this run
+        int s91_gt_ref_n     = 0;            // ground truths measured REFUSED in this run
+        // Filter 1 is SANDBOX_FILTER_PATH, so of the four S2 pairs only the two
+        // file-read-data rows carry a TYPE-APPROPRIATE argument; a sysctl leaf name is not a
+        // path, exactly the defect S1 exists to expose. The typed subset is counted
+        // separately, reported, and (per RULE S2-4, printed before any data) votes in
+        // nothing — it is there so a filter-1 tracking failure can be read through the
+        // argument-type question instead of being blamed on the column alone.
+        int s91_f1_typed_eval  = 0;
+        int s91_f1_typed_agree = 0;
+        int s91_mode_cmp = 0;                // plain/flagged cells where BOTH modes ran
+        int s91_mode_dis = 0;                // of those, cells whose two answers DIFFER
+        int s91_mode_cmp_on_deny = 0;        // of those, cells whose PLAIN answer was DENY
+        int s91_f_eval[2]    = { 0, 0 };     // [0]=filter 0, [1]=filter 1: pairs evaluated
+        int s91_f_agree[2]   = { 0, 0 };
+        int s91_f_disagree[2]= { 0, 0 };
+        int s91_f_allow[2]   = { 0, 0 };
+        int s91_f_deny[2]    = { 0, 0 };
+        int s91_f_denied_a_readable[2] = { s91_NOTEVAL, s91_NOTEVAL };
+        int s91_f_argsens[2] = { s91_NOTEVAL, s91_NOTEVAL };
+        int s91_s3_accepted_n   = 0;
+        int s91_s3_informative_n= 0;
+        int s91_s3_nameblind_n  = 0;
+        int s91_s3_ctl_noteval_n= 0;
+        int s91_s3_ptr_sensitive_n = 0;
+        int s91_s3_cells_run = 0;
+        int s91_s3_einval_cells = 0;
+        // CONTROL 4 repeats (anchor operation, filter f, anchor argument) at the SAME
+        // ADDRESS the main grid already used — it passes the grid's OWN array element, not a
+        // second spelling of the same literal, so "same address" is a fact of this code and
+        // not of the compiler's literal pooling. Its literal arm must therefore reproduce
+        // the main-grid cell. A difference is intra-run NON-DETERMINISM and it is counted
+        // here rather than being quietly averaged into the pointer verdict, because a column
+        // that does not reproduce itself within one run cannot support any of the
+        // comparisons above. This check costs nothing — the call was going to be made
+        // anyway — and it CAN fail.
+        int s91_nondet_cells = 0;
+        int s91_cells_filled = s91_NOTEVAL;
+        int s91_storage_ok   = s91_NOTEVAL;
+        int s91_restab_agree = s91_NOTEVAL;
+        NSMutableArray *s91_accepted_list = [NSMutableArray array];
+        NSMutableArray *s91_informative_list = [NSMutableArray array];
+
+        if (s91_sb == NULL) {
+            // The absence of the symbol is itself a reportable result, not a bug.
+            s91_always(@"JB91-S: sandbox_check NOT resolvable via dlsym(RTLD_DEFAULT) - vector cannot run; S1/S2/S3 are NOT_EVALUATED, not negative");
+            s91_verdict = @"NOT_EVALUATED_SANDBOX_CHECK_ABSENT";
+            s91_why = @"sandbox_check not resolvable via dlsym(RTLD_DEFAULT)";
+        } else {
+            s91_available = 1;
+            s91_always([NSString stringWithFormat:@"JB91-S: sandbox_check resolved @ %p (pid=%d)", (void *)s91_sb, (int)s91_pid]);
+            s91_always([NSString stringWithFormat:@"JB91-S: Z gate read from results[vecZ_scanner_trustworthy]=%d (%@) | band counts %@",
+                        s91_z_trust,
+                        (s91_z_trust == s91_NOTEVAL) ? @"key absent or not a number" : @"published",
+                        s91_band_reason]);
+
+            // ── THE DECISION RULES, PRINTED BEFORE ANY EVIDENCE IS COLLECTED ──────────
+            // A reader who sees the rules only after the numbers cannot tell whether the
+            // rules were chosen to fit them. That is what went wrong in JB89-A, whose
+            // decisive rule was UNREACHABLE BY CONSTRUCTION so the verdict merely restated
+            // its input. Every rule below is reachable with physically possible data, and
+            // the data that reaches it is named in the source comment beside it.
+            s91_always(@"JB91-S: RULE S1-0: the filter-1 anchor row (real op, path this run MEASURES as REFUSED) must DENY and the negative-control row (real op, path MEASURED as PERMITTED) must NOT deny; otherwise S1 = S1_NOT_EVALUATED_CONTROLS_FAILED and NOTHING is attributed.");
+            s91_always(@"JB91-S: RULE S1-1: bogus op DENIES on a MEASURED-PERMITTED path while the real op ALLOWS there -> S1_FILTER1_NAME_DRIVEN (JB88/JB89 filter-1 evidence survives).");
+            s91_always(@"JB91-S: RULE S1-2: all four 2x2 cells DENY -> S1_FILTER1_DENIES_EVERYTHING (second mute column; a second retraction is owed).");
+            s91_always(@"JB91-S: RULE S1-3: all four cells ALLOW -> S1_FILTER1_ALLOWS_EVERYTHING (mute the other way; JB90's filter-1 DENY would then be irreproducible).");
+            s91_always(@"JB91-S: RULE S1-4: bogus op ALLOWS on a MEASURED-PERMITTED path but DENIES on a MEASURED-ABSENT argument -> S1_FILTER1_PATH_DRIVEN (JB90's filter-1 DENY was an argument-type rejection; it said nothing about operation names).");
+            s91_always(@"JB91-S: RULE S1-5: any other combination, or any cell that is ERR/UNSET/internally inconsistent -> S1_MIXED_UNDETERMINED with all four cells printed.");
+            s91_always(@"JB91-S: RULE S2-0: the four ground truths are measured HERE by access(R_OK) and read-only sysctlbyname, not imported. If they are not DIVERSE (>=1 PERMITTED and >=1 REFUSED) both columns are NOT_EVALUATED, because a constant column would agree 4/4 for free.");
+            s91_always(@"JB91-S: RULE S2-1: a column that answers both ALLOW and DENY and agrees with all four measured ground truths -> FILTER<n>_TRACKS_GROUND_TRUTH (the project's first validated sandbox oracle).");
+            s91_always(@"JB91-S: RULE S2-2: CONSTANCY IS DECIDED FIRST. A column that returns ONE value for all four pairs -> FILTER<n>_CONSTANT_ALLOW_ARGUMENT_BLIND or FILTER<n>_CONSTANT_DENY_ARGUMENT_BLIND_AND_MUTE_IN_DENY_DIRECTION. Only a NON-constant column that still denies a pair this run proved readable -> FILTER<n>_MUTE_IN_DENY_DIRECTION. Testing mute first would make the constant-deny state UNREACHABLE BY CONSTRUCTION, because an all-deny column necessarily denies the permitted pair that diversity guarantees; that is the JB89-A defect and it is not repeated here.");
+            s91_always(@"JB91-S: RULE S2-3: a column with 1..3 agreements -> FILTER<n>_PARTIAL_TRACKING n/4. Argument sensitivity is computed WITHOUT ground truth and reported SEPARATELY from ground-truth tracking; and a DENY from any column flagged mute in the deny direction may never carry a negative conclusion, whatever label that column ended up with.");
+            s91_always(@"JB91-S: RULE S2-4: filter 1 is SANDBOX_FILTER_PATH, so only the two file-read-data pairs carry a TYPE-APPROPRIATE argument; a sysctl leaf name is not a path. The typed subset (2 pairs) is counted and reported SEPARATELY and votes in nothing, so a filter-1 tracking failure can be read against the argument-type question instead of being blamed on the column alone. Filter 0 is SANDBOX_FILTER_NONE and has no argument type at all; its four cells are reported as given.");
+            s91_always(@"JB91-S: RULE S3-0: a filter in 16..31 is ACCEPTED iff some PLAIN cell returned rc in {0,1}; otherwise REJECTED, with errno reported per cell.");
+            s91_always(@"JB91-S: RULE S3-1: an ACCEPTED filter is INFORMATIVE only if its bogus-operation row and its real-operation row AT THE SAME (operation,argument) ANCHOR -- the first cell this filter actually answered on, not a hard-wired one -- both answered and DIFFER. Equal answers -> NAME_BLIND. Control absent -> NOT_EVALUATED, never informative.");
+            s91_always(@"JB91-S: RULE S3-2: an ACCEPTED filter whose two identical-byte arguments at DIFFERENT addresses disagree is recorded as POINTER_SENSITIVE. That is an OBSERVATION about the column's behaviour, not a claim about libsandbox's implementation; the integer-typed-slot reading is logged separately as HYPOTHESIS H3 together with the observation that would kill it.");
+            s91_always(@"JB91-S: PRE-COMMITTED NEGATIVE: filter 1 denies all four S1 cells, neither filter 0 nor 1 tracks ground truth, and no accepted filter passes its bogus-op control -> S_SANDBOX_CHECK_RETIRED_AS_ORACLE. That is an ANSWER, not a bug in this code.");
+            s91_always(@"JB91-S: SCOPE sandbox_check only evaluates the PROFILE. Its answer is NOT the kernel's answer. A tracking failure means it is unusable as a PREDICTOR, not that the profile is wrong.");
+
+            // --- SANDBOX_CHECK_NO_REPORT ---------------------------------------------
+            // Declared in SandboxSPI.h as
+            //   extern const enum sandbox_filter_type SANDBOX_CHECK_NO_REPORT;
+            // a const DATA export of libsystem_sandbox.dylib, NOT a macro, so it is
+            // dereferenced as const int *. Its value appears in no public header. JB88 and
+            // JB90 both measured 0x40000000 on this device, which is NOT the 0x80000000 that
+            // informal notes repeat. Resolve it; the hardcoded value is a labelled fallback.
+            const int *s91_nrp = (const int *)dlsym(RTLD_DEFAULT, "SANDBOX_CHECK_NO_REPORT");
+            if (s91_nrp != NULL) {
+                s91_no_report = *s91_nrp;
+                s91_no_report_value = s91_no_report;
+                s91_no_report_resolved = 1;
+                s91_always([NSString stringWithFormat:@"JB91-S: SANDBOX_CHECK_NO_REPORT resolved by dlsym = 0x%08x", (unsigned)s91_no_report_value]);
+            } else {
+                s91_no_report = 0x40000000;
+                s91_no_report_value = s91_no_report;
+                s91_no_report_is_fallback = 1;
+                s91_always(@"JB91-S: SANDBOX_CHECK_NO_REPORT symbol ABSENT - using the 0x40000000 value JB88/JB90 MEASURED on this device, labelled as a fallback; flagged-column results are reported as unvalidated");
+            }
+            // A flag value that collides with a real filter bit would silently change the
+            // base filter rather than just suppressing the report, so refuse it outright.
+            if ((s91_no_report & 0xFFFF) != 0 || s91_no_report == 0) {
+                s91_always([NSString stringWithFormat:@"JB91-S: NO_REPORT candidate 0x%08x overlaps the low filter bits or is zero - the flagged column is DROPPED and every flagged cell stays NOT_EVALUATED", (unsigned)s91_no_report_value]);
+                s91_no_report = 0;
+                s91_nmodes = 1;
+            } else {
+                s91_nmodes = 2;
+            }
+
+            // ══ GROUND TRUTH, MEASURED IN THIS RUN ═══════════════════════════════════
+            // JB90's device log is the source of the four pairs below, but NOT the source
+            // of their outcomes: the adjudicator established that the analysed JB90 file is
+            // a hand-condensed digest whose headline strings do not occur in the source, so
+            // importing its outcomes would make this vector's certification rest on an
+            // unverified transcript. Each outcome is therefore RE-MEASURED here by a route
+            // that is not sandbox_check, and the JB90 value is printed beside it purely so a
+            // disagreement is visible. A disagreement does not stop the vector: the IN-RUN
+            // value is the one used, and the mismatch is reported as a finding of its own.
+            //
+            // Classification follows JB90 Vector C's declared rule: denial == EPERM or
+            // EACCES ONLY; permitted == rc==0 (or ENOMEM for a short sysctl buffer); any
+            // other errno means the kernel ANSWERED something else and the cell is
+            // NOT_EVALUATED rather than being forced into one of the two buckets.
+            const char *s91_gt_opname[s91_S2_PAIRS] = { "sysctl-read", "sysctl-read", "file-read-data", "file-read-data" };
+            const char *s91_gt_arg[s91_S2_PAIRS]    = { "kern.ostype", "kern.bootargs", "/", "/private/var/root" };
+            const char *s91_gt_jb90[s91_S2_PAIRS]   = { "JB90-C read 7 bytes (PERMITTED)", "JB90-C EPERM (REFUSED)",
+                                                        "JB90-A access_r=0 opendir OK (PERMITTED)", "JB90-A access_r=-1 EPERM (REFUSED)" };
+            char s91_sysbuf[512];
+            for (int s91_gi = 0; s91_gi < 2; s91_gi++) {
+                memset(s91_sysbuf, 0, sizeof(s91_sysbuf));
+                size_t s91_slen = sizeof(s91_sysbuf) - 1;
+                errno = 0;
+                int s91_grc = sysctlbyname(s91_gt_arg[s91_gi], s91_sysbuf, &s91_slen, NULL, 0);
+                s91_gt_rc[s91_gi] = s91_grc;
+                s91_gt_errno[s91_gi] = errno;
+                if (s91_grc == 0) {
+                    s91_gt[s91_gi] = s91_GT_PERMITTED;
+                    s91_gt_len[s91_gi] = (int)s91_slen;
+                } else if (errno == ENOMEM) {
+                    // The kernel answered and said our buffer was short: that is a READ the
+                    // policy allowed, not a refusal.
+                    s91_gt[s91_gi] = s91_GT_PERMITTED;
+                    s91_gt_len[s91_gi] = (int)s91_slen;
+                } else if (errno == EPERM || errno == EACCES) {
+                    s91_gt[s91_gi] = s91_GT_REFUSED;
+                } else {
+                    s91_gt[s91_gi] = s91_GT_NOTEVAL;
+                }
+                // Print the CONTENT only when the read actually RETURNED 0 and every byte is
+                // printable ASCII. GT_PERMITTED is also assigned on the ENOMEM path, where
+                // s91_slen is the size the kernel REQUIRES rather than the bytes it wrote and
+                // the buffer may hold nothing at all; because the printable loop skips NULs,
+                // an all-zero buffer would otherwise sail through and publish an empty
+                // content= beside a large len=, i.e. a buffer artifact dressed as a
+                // measurement. A predicate must gate on the thing it claims to establish, not
+                // on a class two different paths can set — JB90's X4 counted a field written
+                // on both the success and the failure path. JB90's Vector C read twenty
+                // kernel-filled buffers and logged only lengths, which the adjudicator called
+                // the one place where instrument and data were both present and never
+                // introduced; these two leaves are short ASCII strings, and anything else is
+                // reported by length alone, never by a %s on unchecked bytes.
+                int s91_printable = (s91_gt_rc[s91_gi] == 0 && s91_gt[s91_gi] == s91_GT_PERMITTED && s91_gt_len[s91_gi] > 0) ? 1 : 0;
+                for (int s91_bi = 0; s91_printable && s91_bi < s91_gt_len[s91_gi] && s91_bi < (int)sizeof(s91_sysbuf) - 1; s91_bi++) {
+                    unsigned char s91_ch = (unsigned char)s91_sysbuf[s91_bi];
+                    if (s91_ch == 0) { continue; }
+                    if (s91_ch < 0x20 || s91_ch > 0x7E) { s91_printable = 0; }
+                }
+                s91_sysbuf[sizeof(s91_sysbuf) - 1] = '\0';
+                s91_always([NSString stringWithFormat:@"JB91-S: GT[%d] %s/%s -> rc=%d errno=%d len=%d class=%@ content=%s | JB90 said: %s",
+                            s91_gi, s91_gt_opname[s91_gi], s91_gt_arg[s91_gi], s91_gt_rc[s91_gi], s91_gt_errno[s91_gi],
+                            s91_gt_len[s91_gi], s91_gtname(s91_gt[s91_gi]),
+                            s91_printable ? (const char *)s91_sysbuf : "(not printed: rc!=0 short-buffer ENOMEM, non-ASCII, or not read)",
+                            s91_gt_jb90[s91_gi]]);
+            }
+            for (int s91_gi = 2; s91_gi < s91_S2_PAIRS; s91_gi++) {
+                errno = 0;
+                int s91_arc = access(s91_gt_arg[s91_gi], R_OK);
+                s91_gt_rc[s91_gi] = s91_arc;
+                s91_gt_errno[s91_gi] = errno;
+                if (s91_arc == 0) { s91_gt[s91_gi] = s91_GT_PERMITTED; }
+                else if (errno == EPERM || errno == EACCES) { s91_gt[s91_gi] = s91_GT_REFUSED; }
+                else if (errno == ENOENT || errno == ENOTDIR) { s91_gt[s91_gi] = s91_GT_ABSENT; }
+                else { s91_gt[s91_gi] = s91_GT_NOTEVAL; }
+                s91_always([NSString stringWithFormat:@"JB91-S: GT[%d] %s/%s -> access(R_OK)=%d errno=%d class=%@ | JB90 said: %s",
+                            s91_gi, s91_gt_opname[s91_gi], s91_gt_arg[s91_gi], s91_gt_rc[s91_gi],
+                            s91_gt_errno[s91_gi], s91_gtname(s91_gt[s91_gi]), s91_gt_jb90[s91_gi]]);
+            }
+            // POSITIVE CONTROL 2. Diversity is what makes the S2 certification capable of
+            // failing. With four identical ground truths a constant column agrees 4/4 and
+            // the check becomes an identity — the exact defect rule E forbids.
+            for (int s91_gi = 0; s91_gi < s91_S2_PAIRS; s91_gi++) {
+                if (s91_gt[s91_gi] == s91_GT_PERMITTED) { s91_gt_perm_n++; }
+                if (s91_gt[s91_gi] == s91_GT_REFUSED)   { s91_gt_ref_n++; }
+            }
+            s91_gt_diverse = (s91_gt_perm_n > 0 && s91_gt_ref_n > 0) ? 1 : 0;
+            s91_always([NSString stringWithFormat:@"JB91-S: GT DIVERSITY permitted=%d refused=%d diverse=%d %@",
+                        s91_gt_perm_n, s91_gt_ref_n, s91_gt_diverse,
+                        s91_gt_diverse ? @"(S2 certification can fail, as required)"
+                                       : @"(POSITIVE CONTROL FAILED: both S2 columns are NOT_EVALUATED, not negative)"]);
+
+            // ══ S1 — the 2x2 that separates NAME-DRIVEN from PATH-DRIVEN at filter 1 ══
+            // Filter 1 is SANDBOX_FILTER_PATH. JB90's C1 held the argument invalid for the
+            // filter type in BOTH cells, so it varied only the operation name. Here the
+            // argument axis is real: two arguments this run MEASURES as readable paths, one
+            // it MEASURES as a path that exists but is refused, and one it MEASURES as
+            // absent. The argument classes are measured, not asserted — if "/" came back
+            // REFUSED on this device the 2x2 would simply not form and S1 would say so.
+            // -fileSystemRepresentation hands back a pointer owned by an autoreleased
+            // object, so its lifetime is the enclosing autorelease pool's, not this block's.
+            // Every argument passed to sandbox_check must stay valid for the whole vector,
+            // so the bytes are copied into a buffer this scope owns.
+            // -getFileSystemRepresentation:maxLength: returns NO if the path does not fit or
+            // cannot be represented, and that NO is recorded as UNAVAILABLE rather than
+            // becoming a NULL argument.
+            NSString *s91_docsNS = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
+            char s91_docs_buf[1024];
+            memset(s91_docs_buf, 0, sizeof(s91_docs_buf));
+            const char *s91_docs = NULL;
+            if (s91_docsNS != nil &&
+                [s91_docsNS getFileSystemRepresentation:s91_docs_buf maxLength:sizeof(s91_docs_buf)] &&
+                s91_docs_buf[0] != '\0') {
+                s91_docs = s91_docs_buf;
+            }
+            const char *s91_s1_ops[s91_S1_OPS] = { "file-read-data", "ZZZZnotanoperation-s91", "QQQQ-no-such-op-s91" };
+            const char *s91_s1_args[s91_S1_ARGS];
+            s91_s1_args[0] = "/";
+            s91_s1_args[1] = s91_docs;                 // this app's own container directory
+            s91_s1_args[2] = "/private/var/root";
+            s91_s1_args[3] = "ZZZZnotapath";
+            int s91_arg_gt[s91_S1_ARGS];
+            int s91_arg_avail[s91_S1_ARGS];
+            for (int s91_ai = 0; s91_ai < s91_S1_ARGS; s91_ai++) {
+                s91_arg_gt[s91_ai] = s91_GT_NOTEVAL;
+                s91_arg_avail[s91_ai] = (s91_s1_args[s91_ai] != NULL) ? 1 : 0;
+                if (!s91_arg_avail[s91_ai]) {
+                    s91_always([NSString stringWithFormat:@"JB91-S: S1 arg slot %d is UNAVAILABLE (fileSystemRepresentation returned NULL); its cells stay NOT_EVALUATED and are excluded from the plan", s91_ai]);
+                    continue;
+                }
+                errno = 0;
+                int s91_arc = access(s91_s1_args[s91_ai], R_OK);
+                if (s91_arc == 0) { s91_arg_gt[s91_ai] = s91_GT_PERMITTED; }
+                else if (errno == EPERM || errno == EACCES) { s91_arg_gt[s91_ai] = s91_GT_REFUSED; }
+                else if (errno == ENOENT || errno == ENOTDIR) { s91_arg_gt[s91_ai] = s91_GT_ABSENT; }
+                else { s91_arg_gt[s91_ai] = s91_GT_NOTEVAL; }
+                s91_always([NSString stringWithFormat:@"JB91-S: S1 arg[%d] \"%s\" measured class=%@ (access rc=%d errno=%d)",
+                            s91_ai, s91_s1_args[s91_ai], s91_gtname(s91_arg_gt[s91_ai]), s91_arc, errno]);
+                s91_s1_planned += s91_nmodes;
+            }
+            s91_s1_planned *= s91_S1_OPS;
+
+            int s91_stop_s1 = 0;
+            for (int s91_oi = 0; s91_oi < s91_S1_OPS && !s91_stop_s1; s91_oi++) {
+                for (int s91_ai = 0; s91_ai < s91_S1_ARGS && !s91_stop_s1; s91_ai++) {
+                    if (isr_stopped()) { s91_stop_s1 = 1; break; }
+                    if (!s91_arg_avail[s91_ai]) { continue; }
+                    for (int s91_mi = 0; s91_mi < s91_nmodes && !s91_stop_s1; s91_mi++) {
+                        // Rule 10: the stop is honoured in the mode loop too, but ONLY before
+                        // the plain call, so a plain/flagged pair is never split in half. A
+                        // split pair would cost the cell its mode comparison while saving one
+                        // call; this placement costs nothing and splits nothing.
+                        if (s91_mi == 0 && isr_stopped()) { s91_stop_s1 = 1; break; }
+                        int s91_rc = s91_do(s91_s1_ops[s91_oi], 1, s91_s1_args[s91_ai], s91_mi,
+                                            (s91_oi == 0) ? s91_CLS_REAL : s91_CLS_BOGUS);
+                        s91_s1_rc[s91_oi][s91_ai][s91_mi] = s91_rc;
+                        if (s91_rc != s91_UNSET) { s91_s1_done++; }
+                    }
+                    if (s91_stop_s1) { break; }
+                    s91_emit([NSString stringWithFormat:@"JB91-S: S1 op=%s f=1 arg=%s argclass=%@ plain=%@ flagged=%@",
+                              s91_s1_ops[s91_oi], s91_s1_args[s91_ai], s91_gtname(s91_arg_gt[s91_ai]),
+                              s91_rcname(s91_s1_rc[s91_oi][s91_ai][0]), s91_rcname(s91_s1_rc[s91_oi][s91_ai][1])]);
+                }
+            }
+            if (s91_stop_s1) {
+                s91_always([NSString stringWithFormat:@"JB91-S: S1 STOPPED EARLY by isr_stopped() with %d of %d planned cells run", s91_s1_done, s91_s1_planned]);
+            }
+
+            // --- S1 aggregation over PLAIN cells, by MEASURED argument class ----------
+            // A logical cell may be fed by more than one argument (two MEASURED-PERMITTED
+            // paths are expected). Contributing cells must AGREE; a disagreement is itself
+            // reportable and forces S1_MIXED_UNDETERMINED rather than being averaged away.
+            for (int s91_oi = 0; s91_oi < s91_S1_OPS; s91_oi++) {
+                int s91_oc = (s91_oi == 0) ? 0 : 1;
+                for (int s91_ai = 0; s91_ai < s91_S1_ARGS; s91_ai++) {
+                    int s91_ac;
+                    if (s91_arg_gt[s91_ai] == s91_GT_PERMITTED) { s91_ac = 0; }
+                    else if (s91_arg_gt[s91_ai] == s91_GT_ABSENT) { s91_ac = 1; }
+                    else { continue; }
+                    int s91_rc = s91_s1_rc[s91_oi][s91_ai][0];
+                    if (s91_rc != 0 && s91_rc != 1) { continue; }
+                    if (s91_s1_cell_n[s91_oc][s91_ac] == 0) { s91_s1_cell[s91_oc][s91_ac] = s91_rc; }
+                    else if (s91_s1_cell[s91_oc][s91_ac] != s91_rc) { s91_s1_cell_dis[s91_oc][s91_ac] = 1; }
+                    s91_s1_cell_n[s91_oc][s91_ac]++;
+                }
+            }
+            // Controls. The anchor is the real operation against a path MEASURED as REFUSED;
+            // the negative control is the real operation against a path MEASURED as
+            // PERMITTED. Both are read from the plain column only.
+            for (int s91_ai = 0; s91_ai < s91_S1_ARGS; s91_ai++) {
+                int s91_rc = s91_s1_rc[0][s91_ai][0];
+                if (s91_rc != 0 && s91_rc != 1) { continue; }
+                if (s91_arg_gt[s91_ai] == s91_GT_REFUSED && s91_s1_anchor == s91_NOTEVAL) { s91_s1_anchor = s91_rc; }
+                if (s91_arg_gt[s91_ai] == s91_GT_PERMITTED && s91_s1_negctl == s91_NOTEVAL) { s91_s1_negctl = s91_rc; }
+            }
+            if (s91_s1_anchor == s91_NOTEVAL || s91_s1_negctl == s91_NOTEVAL) {
+                s91_s1_controls_ok = s91_NOTEVAL;
+            } else {
+                s91_s1_controls_ok = (s91_s1_anchor == 1 && s91_s1_negctl == 0) ? 1 : 0;
+            }
+            s91_always([NSString stringWithFormat:@"JB91-S: S1 CONTROLS anchor(real op, MEASURED-REFUSED path)=%@ negctl(real op, MEASURED-PERMITTED path)=%@ -> controls_ok=%d",
+                        s91_rcname(s91_s1_anchor), s91_rcname(s91_s1_negctl), s91_s1_controls_ok]);
+            s91_always([NSString stringWithFormat:@"JB91-S: S1 2x2 PLAIN [realop,permitted-path]=%@(n=%d dis=%d) [realop,absent-arg]=%@(n=%d dis=%d) [bogusop,permitted-path]=%@(n=%d dis=%d) [bogusop,absent-arg]=%@(n=%d dis=%d)",
+                        s91_rcname(s91_s1_cell[0][0]), s91_s1_cell_n[0][0], s91_s1_cell_dis[0][0],
+                        s91_rcname(s91_s1_cell[0][1]), s91_s1_cell_n[0][1], s91_s1_cell_dis[0][1],
+                        s91_rcname(s91_s1_cell[1][0]), s91_s1_cell_n[1][0], s91_s1_cell_dis[1][0],
+                        s91_rcname(s91_s1_cell[1][1]), s91_s1_cell_n[1][1], s91_s1_cell_dis[1][1]]);
+
+            // --- S1 verdict ladder ----------------------------------------------------
+            // REACHABILITY, branch by branch, with the physically possible data that
+            // reaches each (rule B). None of these restates its input: the input is four
+            // independently measured return codes plus two independently measured controls,
+            // and no branch is selected by a quantity that the branch itself reports.
+            //
+            // ORDERING MATTERS AND WAS GOT WRONG ONCE WHILE WRITING THIS. The obvious order
+            // puts the control gate first — and that makes S1_FILTER1_DENIES_EVERYTHING
+            // UNREACHABLE BY CONSTRUCTION, because a column that denies everything also
+            // denies the negative control, so the control gate would always fire first and
+            // the all-deny case could never be reported. That is precisely the JB89-A defect
+            // this round exists to stop repeating. The all-deny and all-allow cases are
+            // therefore tested BEFORE the control gate: a failed negative control IS the
+            // all-deny finding rather than a reason to withhold it, and the control flags
+            // are exported either way so a reader can see which control failed.
+            //   S1_NOT_EVALUATED_CONTROLS_FAILED  <- filter 1 answers ALLOW on
+            //        /private/var/root (which access() just measured as EPERM), or DENY on
+            //        "/" (which access() just measured as readable). Physically possible:
+            //        the profile's file-read-data rule need not mirror the kernel's MAC
+            //        decision, and JB90 itself showed a column answering ALLOW for a leaf
+            //        the kernel refuses. Concrete reaching data: cells (0,1,0,1) with
+            //        anchor=ALLOW.
+            //   S1_FILTER1_DENIES_EVERYTHING      <- the column refuses every operation at
+            //        every argument, i.e. JB90's filter-1 DENY was unconditional. Reaching
+            //        data: cells (1,1,1,1), which is what JB90's filter-1 rows suggest.
+            //   S1_FILTER1_ALLOWS_EVERYTHING      <- the column permits everything; JB90's
+            //        filter-1 DENY would then be irreproducible in this process. Reaching
+            //        data: cells (0,0,0,0).
+            //   S1_FILTER1_NAME_DRIVEN            <- real op ALLOW and invented op DENY on
+            //        the SAME measured-readable path. Requires a per-name decision.
+            //        Reaching data: cells (0,1,1,1) with anchor=DENY, negctl=ALLOW.
+            //   S1_FILTER1_PATH_DRIVEN            <- invented op ALLOW on a readable path
+            //        but DENY on the absent argument: the refusal tracks the argument.
+            //        Reaching data: cells (0,1,0,1) with anchor=DENY, negctl=ALLOW.
+            //   S1_MIXED_UNDETERMINED             <- e.g. the two measured-permitted paths
+            //        disagree with each other, or a cell errored, or cells (0,1,0,0) with
+            //        clean controls: real op denied only at the absent argument while the
+            //        invented op was allowed everywhere.
+            int s91_c_rp = s91_s1_cell[0][0], s91_c_ra = s91_s1_cell[0][1];
+            int s91_c_bp = s91_s1_cell[1][0], s91_c_ba = s91_s1_cell[1][1];
+            int s91_cells_ok = (s91_c_rp >= 0 && s91_c_ra >= 0 && s91_c_bp >= 0 && s91_c_ba >= 0) ? 1 : 0;
+            int s91_any_dis = (s91_s1_cell_dis[0][0] || s91_s1_cell_dis[0][1] ||
+                               s91_s1_cell_dis[1][0] || s91_s1_cell_dis[1][1]) ? 1 : 0;
+            if (!s91_cells_ok || s91_any_dis) {
+                s91_s1_verdict = @"S1_MIXED_UNDETERMINED";
+            } else if (s91_c_rp == 1 && s91_c_ra == 1 && s91_c_bp == 1 && s91_c_ba == 1) {
+                s91_s1_verdict = @"S1_FILTER1_DENIES_EVERYTHING";
+            } else if (s91_c_rp == 0 && s91_c_ra == 0 && s91_c_bp == 0 && s91_c_ba == 0) {
+                s91_s1_verdict = @"S1_FILTER1_ALLOWS_EVERYTHING";
+            } else if (s91_s1_controls_ok != 1) {
+                s91_s1_verdict = @"S1_NOT_EVALUATED_CONTROLS_FAILED";
+            } else if (s91_c_bp == 1 && s91_c_rp == 0) {
+                s91_s1_verdict = @"S1_FILTER1_NAME_DRIVEN";
+            } else if (s91_c_bp == 0 && s91_c_ba == 1) {
+                s91_s1_verdict = @"S1_FILTER1_PATH_DRIVEN";
+            } else {
+                s91_s1_verdict = @"S1_MIXED_UNDETERMINED";
+            }
+            s91_always([NSString stringWithFormat:@"JB91-S: S1 VERDICT %@", s91_s1_verdict]);
+            if ([s91_s1_verdict isEqualToString:@"S1_FILTER1_PATH_DRIVEN"]) {
+                s91_always(@"JB91-S: S1 CONSEQUENCE JB90's filter-1 DENY on an invented operation is explained by its argument not being a path. JB88/JB89's filter-1 evidence is NOT supported by it and is retracted pending a rerun with valid paths.");
+            } else if ([s91_s1_verdict isEqualToString:@"S1_FILTER1_NAME_DRIVEN"]) {
+                s91_always(@"JB91-S: S1 CONSEQUENCE filter 1 reaches a per-name decision with the path held valid, so JB88/JB89's filter-1 evidence SURVIVES this control. It is still only evidence about the PROFILE.");
+            } else if ([s91_s1_verdict isEqualToString:@"S1_FILTER1_DENIES_EVERYTHING"]) {
+                s91_always(@"JB91-S: S1 CONSEQUENCE filter 1 is a SECOND MUTE COLUMN. A DENY there is uninformative exactly as rc=0 at filter 13 is, and a second retraction is owed for every filter-1 claim in JB88 and JB89. The negative control failed in this branch BY DEFINITION; that failure is the finding, not a reason to suppress it.");
+            } else if ([s91_s1_verdict isEqualToString:@"S1_FILTER1_ALLOWS_EVERYTHING"]) {
+                s91_always(@"JB91-S: S1 CONSEQUENCE filter 1 permitted every operation at every argument class, including one this run measured as EPERM and an operation name that cannot exist. JB90's filter-1 DENY did not reproduce in this process, so nothing in JB88/JB89 that rests on it is supported here. The positive control failed in this branch BY DEFINITION.");
+            } else if ([s91_s1_verdict isEqualToString:@"S1_NOT_EVALUATED_CONTROLS_FAILED"]) {
+                s91_always(@"JB91-S: S1 CONSEQUENCE the column is neither constant nor control-clean, so no attribution is made. This is NOT a negative result about filter 1: it is the absence of one.");
+            }
+
+            // ══ S2 — do filters 0 and 1 track what this device actually does? ═════════
+            // Both columns are driven against the four pairs whose outcome was just
+            // measured by a non-sandbox_check route. Filter 0 is SANDBOX_FILTER_NONE: if it
+            // ignores the argument entirely, both sysctl-read rows must answer identically
+            // and both file-read-data rows must answer identically, which the ARGUMENT
+            // SENSITIVITY check below detects WITHOUT reference to ground truth. That check
+            // and the tracking check are kept apart on purpose: they are different
+            // questions and JB90's Vector B lost a finding by letting two questions share
+            // one counter.
+            const int s91_s2_filters[s91_S2_FILTERS] = { 0, 1 };
+            s91_s2_planned = s91_S2_PAIRS * s91_S2_FILTERS * s91_nmodes;
+            int s91_stop_s2 = 0;
+            for (int s91_pi = 0; s91_pi < s91_S2_PAIRS && !s91_stop_s2; s91_pi++) {
+                for (int s91_fi = 0; s91_fi < s91_S2_FILTERS && !s91_stop_s2; s91_fi++) {
+                    if (isr_stopped()) { s91_stop_s2 = 1; break; }
+                    for (int s91_mi = 0; s91_mi < s91_nmodes && !s91_stop_s2; s91_mi++) {
+                        // Rule 10, same placement rationale as S1: checked only before the
+                        // plain call so a plain/flagged pair is never split.
+                        if (s91_mi == 0 && isr_stopped()) { s91_stop_s2 = 1; break; }
+                        int s91_rc = s91_do(s91_gt_opname[s91_pi], s91_s2_filters[s91_fi],
+                                            s91_gt_arg[s91_pi], s91_mi, s91_CLS_S2GT);
+                        s91_s2_rc[s91_pi][s91_fi][s91_mi] = s91_rc;
+                        if (s91_rc != s91_UNSET) { s91_s2_done++; }
+                    }
+                    if (s91_stop_s2) { break; }
+                    s91_emit([NSString stringWithFormat:@"JB91-S: S2 %s/%s f=%d GT=%@ plain=%@ flagged=%@",
+                              s91_gt_opname[s91_pi], s91_gt_arg[s91_pi], s91_s2_filters[s91_fi],
+                              s91_gtname(s91_gt[s91_pi]),
+                              s91_rcname(s91_s2_rc[s91_pi][s91_fi][0]), s91_rcname(s91_s2_rc[s91_pi][s91_fi][1])]);
+                }
+            }
+            if (s91_stop_s2) {
+                s91_always([NSString stringWithFormat:@"JB91-S: S2 STOPPED EARLY by isr_stopped() with %d of %d planned cells run", s91_s2_done, s91_s2_planned]);
+            }
+
+            for (int s91_fi = 0; s91_fi < s91_S2_FILTERS; s91_fi++) {
+                int s91_denied_readable = 0;
+                for (int s91_pi = 0; s91_pi < s91_S2_PAIRS; s91_pi++) {
+                    int s91_rc = s91_s2_rc[s91_pi][s91_fi][0];
+                    int s91_g  = s91_gt[s91_pi];
+                    if ((s91_rc != 0 && s91_rc != 1) ||
+                        (s91_g != s91_GT_PERMITTED && s91_g != s91_GT_REFUSED)) { continue; }
+                    s91_f_eval[s91_fi]++;
+                    if (s91_rc == 0) { s91_f_allow[s91_fi]++; } else { s91_f_deny[s91_fi]++; }
+                    if ((s91_rc == 0 && s91_g == s91_GT_PERMITTED) ||
+                        (s91_rc == 1 && s91_g == s91_GT_REFUSED)) { s91_f_agree[s91_fi]++; }
+                    else { s91_f_disagree[s91_fi]++; }
+                    if (s91_rc == 1 && s91_g == s91_GT_PERMITTED) { s91_denied_readable = 1; }
+                    // RULE S2-4: the typed subset for filter 1 is pairs 2 and 3, the two
+                    // file-read-data rows whose argument really is a path. Report-only.
+                    if (s91_fi == 1 && s91_pi >= 2) {
+                        s91_f1_typed_eval++;
+                        if ((s91_rc == 0 && s91_g == s91_GT_PERMITTED) ||
+                            (s91_rc == 1 && s91_g == s91_GT_REFUSED)) { s91_f1_typed_agree++; }
+                    }
+                }
+                s91_f_denied_a_readable[s91_fi] = (s91_f_eval[s91_fi] > 0) ? s91_denied_readable : s91_NOTEVAL;
+                // ARGUMENT SENSITIVITY, computed WITHOUT ground truth: within each
+                // operation, do the two different arguments get different answers? Pair A is
+                // sysctl-read {kern.ostype, kern.bootargs} = indices 0,1; pair B is
+                // file-read-data {"/", "/private/var/root"} = indices 2,3.
+                int s91_sensA = s91_NOTEVAL, s91_sensB = s91_NOTEVAL;
+                int s91_a0 = s91_s2_rc[0][s91_fi][0], s91_a1 = s91_s2_rc[1][s91_fi][0];
+                int s91_b0 = s91_s2_rc[2][s91_fi][0], s91_b1 = s91_s2_rc[3][s91_fi][0];
+                if ((s91_a0 == 0 || s91_a0 == 1) && (s91_a1 == 0 || s91_a1 == 1)) { s91_sensA = (s91_a0 != s91_a1) ? 1 : 0; }
+                if ((s91_b0 == 0 || s91_b0 == 1) && (s91_b1 == 0 || s91_b1 == 1)) { s91_sensB = (s91_b0 != s91_b1) ? 1 : 0; }
+                if (s91_sensA == 1 || s91_sensB == 1) { s91_f_argsens[s91_fi] = 1; }
+                else if (s91_sensA == 0 && s91_sensB == 0) { s91_f_argsens[s91_fi] = 0; }
+                else { s91_f_argsens[s91_fi] = s91_NOTEVAL; }
+
+                // --- per-column verdict ------------------------------------------------
+                // REACHABILITY, with the data that reaches each branch (rule B):
+                //   NOT_EVALUATED_GT_NOT_DIVERSE  <- the ground-truth probes all answer the
+                //       same way (a device where both sysctl leaves read and both paths read).
+                //   PARTIAL_ONLY_n_OF_4           <- a cell errored or its ground truth was
+                //       neither PERMITTED nor REFUSED (e.g. /private/var/root ENOENT).
+                //   CONSTANT_ALLOW_ARGUMENT_BLIND <- all four ALLOW, which is exactly what
+                //       SANDBOX_FILTER_NONE does if it ignores the variadic slot.
+                //   CONSTANT_DENY_..._AND_MUTE_IN_DENY_DIRECTION <- all four DENY, which is
+                //       what JB90 measured for every filter-1 row it ran.
+                //   MUTE_IN_DENY_DIRECTION        <- a NON-constant column that still denies a
+                //       pair this run read successfully, e.g. DENY on sysctl-read/kern.ostype
+                //       while ALLOWing file-read-data on "/".
+                //   TRACKS_GROUND_TRUTH           <- answers (ALLOW,DENY,ALLOW,DENY) against
+                //       ground truths (PERMITTED,REFUSED,PERMITTED,REFUSED).
+                //   PARTIAL_TRACKING_n_OF_4       <- e.g. (ALLOW,ALLOW,ALLOW,DENY) against the
+                //       same four ground truths: 3 of 4, non-constant, no readable denied.
+                //
+                // ORDER IS LOAD-BEARING. Testing MUTE_IN_DENY_DIRECTION before constancy made
+                // CONSTANT_DENY_ARGUMENT_BLIND UNREACHABLE BY CONSTRUCTION in the draft:
+                // arriving here already guarantees gt_diverse==1 (at least one PERMITTED
+                // ground truth) and f_eval==4 (every pair answered), so an all-DENY column has
+                // NECESSARILY denied a PERMITTED pair and the mute test fired first, every
+                // time, for every physically possible data set. That is the JB89-A defect —
+                // a declared state no data reaches — and it would have hidden the single most
+                // likely filter-1 outcome on this device behind a label about one pair.
+                // Constancy is decided first now and the mute FACT is not lost: it is carried
+                // in the constant-deny label itself, AND printed unconditionally from
+                // s91_f_denied_a_readable a few lines below, independent of this ladder.
+                NSString *s91_fv;
+                if (s91_gt_diverse != 1) {
+                    s91_fv = @"NOT_EVALUATED_GT_NOT_DIVERSE";
+                } else if (s91_f_eval[s91_fi] < s91_S2_PAIRS) {
+                    s91_fv = [NSString stringWithFormat:@"PARTIAL_ONLY_%d_OF_%d_CELLS_EVALUATED", s91_f_eval[s91_fi], s91_S2_PAIRS];
+                } else if (s91_f_allow[s91_fi] == 0 || s91_f_deny[s91_fi] == 0) {
+                    if (s91_f_deny[s91_fi] == 0) {
+                        s91_fv = @"CONSTANT_ALLOW_ARGUMENT_BLIND";
+                    } else {
+                        s91_fv = @"CONSTANT_DENY_ARGUMENT_BLIND_AND_MUTE_IN_DENY_DIRECTION";
+                    }
+                } else if (s91_f_denied_a_readable[s91_fi] == 1) {
+                    s91_fv = @"MUTE_IN_DENY_DIRECTION";
+                } else if (s91_f_agree[s91_fi] == s91_S2_PAIRS) {
+                    s91_fv = @"TRACKS_GROUND_TRUTH";
+                } else {
+                    s91_fv = [NSString stringWithFormat:@"PARTIAL_TRACKING_%d_OF_%d", s91_f_agree[s91_fi], s91_S2_PAIRS];
+                }
+                NSString *s91_fname = [NSString stringWithFormat:@"FILTER%d_%@", s91_s2_filters[s91_fi], s91_fv];
+                if (s91_fi == 0) { s91_f0_verdict = s91_fname; } else { s91_f1_verdict = s91_fname; }
+                s91_always([NSString stringWithFormat:@"JB91-S: S2 filter %d: evaluated=%d agree=%d disagree=%d allow=%d deny=%d denied_a_readable=%d argsens=%d -> %@",
+                            s91_s2_filters[s91_fi], s91_f_eval[s91_fi], s91_f_agree[s91_fi], s91_f_disagree[s91_fi],
+                            s91_f_allow[s91_fi], s91_f_deny[s91_fi], s91_f_denied_a_readable[s91_fi],
+                            s91_f_argsens[s91_fi], s91_fname]);
+                if (s91_f_denied_a_readable[s91_fi] == 1) {
+                    s91_always([NSString stringWithFormat:@"JB91-S: filter %d answered DENY for an operation+argument THIS RUN READ SUCCESSFULLY. That column is mute in the deny direction and is exactly as worthless as filter 13; no negative conclusion may rest on a DENY there. This line is printed from the raw cells and does NOT depend on which label the ladder above chose.",
+                                s91_s2_filters[s91_fi]]);
+                }
+                if (s91_f_argsens[s91_fi] == 0) {
+                    s91_always([NSString stringWithFormat:@"JB91-S: filter %d gave the SAME answer for both arguments of each operation. Within this sample the column is ARGUMENT-BLIND: it is answering about the operation name alone, so it cannot be used to ask a question about a particular path or sysctl leaf.",
+                                s91_s2_filters[s91_fi]]);
+                }
+                if (s91_fi == 1) {
+                    s91_always([NSString stringWithFormat:@"JB91-S: S2 filter 1 TYPE-APPROPRIATE SUBSET (the two file-read-data pairs only, per RULE S2-4, report-only): evaluated=%d agree=%d of 2. If the full-column verdict is worse than this subset, the gap is attributable to handing a sysctl leaf name to a PATH filter, which is the same argument-type confound S1 exists to expose.",
+                                s91_f1_typed_eval, s91_f1_typed_agree]);
+                }
+            }
+
+            // ══ S3 — filters 16..31, the range C3 never tested against iokit-open ═════
+            // JB90's C4 proved the accepted set is NOT a prefix: 80 negatives in 84 cells
+            // with ONE non-monotone transition forces exactly four accepted values at 16,
+            // 17 and a contiguous pair at or above 19. Those four have never been named.
+            // Every cell records rc AND errno; errno is zeroed whenever the rc is the
+            // sentinel, so a live errno from an earlier row can never be paired with a cell
+            // that never ran. Both arguments are valid NUL-terminated strings: an
+            // integer-typed filter will read the pointer as a number, which is harmless,
+            // whereas handing an integer to a string-typed filter would be a wild deref.
+            //
+            // NOTE ON THE POINTER/DETERMINISM CONTROL'S ARGUMENT. The literal arm passes the
+            // GRID'S OWN array element, not a second spelling of "IOSurfaceRoot". Two
+            // identical string literals are not guaranteed to be one object — that is a
+            // compiler/linker pooling decision — and a build that did not merge them would
+            // silently turn the determinism arm into a SECOND pointer-sensitivity probe. Then
+            // any genuinely pointer-sensitive filter (the exact case CONTROL 4 hunts for)
+            // would report spurious NON-DETERMINISM, and the final downgrade branch would
+            // rewrite the whole vector verdict to S_INCONCLUSIVE_INCOHERENT on a build
+            // setting while the log blamed the sandbox profile. Aliasing the array element
+            // makes "same address" a fact of this code; both addresses are logged so the
+            // control's premise — different addresses, identical bytes — is auditable.
+            const char *s91_s3_ops[s91_S3_OPS] = { "iokit-open", "iokit-open-service", "iokit-open-user-client" };
+            const char *s91_s3_args[s91_S3_ARGS] = { "IOSurfaceRoot", "ZZZZNotARealIOKitClassName" };
+            const char *s91_s3_bogus_op = "ZZZZnotanoperation-s91";
+            char s91_s3_real_copy[64];
+            s91_s3_planned = s91_S3_OPS * s91_S3_NF * s91_S3_ARGS * s91_nmodes;
+            int s91_stop_s3 = 0;
+            for (int s91_fj = 0; s91_fj < s91_S3_NF && !s91_stop_s3; s91_fj++) {
+                int s91_filter = 16 + s91_fj;
+                if (isr_stopped()) { s91_stop_s3 = 1; break; }
+                // Breadcrumb BEFORE the calls: filters 16..31 have barely been called on
+                // this device and a fault here must not be attributed to the previous
+                // header line. isr_append_log fsyncs, so this survives a kill.
+                isr_append_log(@"JB91-recover.log", [NSString stringWithFormat:@"JB91-S: S3 about to call filter %d", s91_filter]);
+                int s91_stop_inner = 0;
+                for (int s91_oi = 0; s91_oi < s91_S3_OPS && !s91_stop_inner; s91_oi++) {
+                    for (int s91_ai = 0; s91_ai < s91_S3_ARGS && !s91_stop_inner; s91_ai++) {
+                        // Rule 10: the stop is honoured INSIDE the per-filter nest too. Worst
+                        // case without this is a 12-call overrun after the stop request, each
+                        // plain DENY also emitting a sandboxd violation report. The cells left
+                        // unrun stay at s91_UNSET and are counted by s91_s3_done vs
+                        // s91_s3_planned, so the shortfall downgrades through work_remaining
+                        // rather than vanishing.
+                        if (isr_stopped()) { s91_stop_inner = 1; s91_stop_s3 = 1; break; }
+                        for (int s91_mi = 0; s91_mi < s91_nmodes; s91_mi++) {
+                            int s91_rc = s91_do(s91_s3_ops[s91_oi], s91_filter, s91_s3_args[s91_ai], s91_mi,
+                                                s91_CLS_REAL);
+                            s91_s3_rc[s91_oi][s91_fj][s91_ai][s91_mi] = s91_rc;
+                            s91_s3_err[s91_oi][s91_fj][s91_ai][s91_mi] = (s91_rc == s91_UNSET) ? 0 : s91_last_errno;
+                            if (s91_rc != s91_UNSET) {
+                                s91_s3_done++;
+                                s91_s3_cells_run++;
+                                if (s91_rc != 0 && s91_rc != 1 && s91_s3_err[s91_oi][s91_fj][s91_ai][s91_mi] == EINVAL) {
+                                    s91_s3_einval_cells++;
+                                }
+                            }
+                        }
+                    }
+                }
+                // ACCEPTANCE, decided from this filter's OWN plain cells only.
+                int s91_acc = 0;
+                for (int s91_oi = 0; s91_oi < s91_S3_OPS; s91_oi++) {
+                    for (int s91_ai = 0; s91_ai < s91_S3_ARGS; s91_ai++) {
+                        int s91_rc = s91_s3_rc[s91_oi][s91_fj][s91_ai][0];
+                        if (s91_rc == 0 || s91_rc == 1) { s91_acc = 1; }
+                    }
+                }
+                s91_emit([NSString stringWithFormat:@"JB91-S: S3 f=%d accepted=%d | iokit-open real=%@(e%d) bogus-arg=%@(e%d) | open-service real=%@(e%d) bogus-arg=%@(e%d) | open-uc real=%@(e%d) bogus-arg=%@(e%d)",
+                          s91_filter, s91_acc,
+                          s91_rcname(s91_s3_rc[0][s91_fj][0][0]), s91_s3_err[0][s91_fj][0][0],
+                          s91_rcname(s91_s3_rc[0][s91_fj][1][0]), s91_s3_err[0][s91_fj][1][0],
+                          s91_rcname(s91_s3_rc[1][s91_fj][0][0]), s91_s3_err[1][s91_fj][0][0],
+                          s91_rcname(s91_s3_rc[1][s91_fj][1][0]), s91_s3_err[1][s91_fj][1][0],
+                          s91_rcname(s91_s3_rc[2][s91_fj][0][0]), s91_s3_err[2][s91_fj][0][0],
+                          s91_rcname(s91_s3_rc[2][s91_fj][1][0]), s91_s3_err[2][s91_fj][1][0]]);
+                if (!s91_acc) { continue; }
+                s91_s3_accepted_n++;
+                [s91_accepted_list addObject:@(s91_filter)];
+                if (isr_stopped()) {
+                    // The filter was accepted but its controls never ran. That is work left
+                    // undone and it is COUNTED, not silently skipped: a column with no
+                    // control can never be reported as informative.
+                    s91_ctl_skipped++;
+                    s91_stop_s3 = 1;
+                    s91_always([NSString stringWithFormat:@"JB91-S: S3 filter %d was ACCEPTED but its bogus-operation and pointer controls were SKIPPED by isr_stopped(); it stays NOT_EVALUATED", s91_filter]);
+                    break;
+                }
+                // The control must be anchored on a cell that ACTUALLY ANSWERED. Acceptance
+                // is decided from ANY of this filter's six plain cells, so hard-wiring the
+                // control to op 0 / arg 0 would report a filter accepted only on
+                // iokit-open-service as CONTROLS_NOT_EVALUATED although a usable control cell
+                // was already measured — a NOT_EVALUATED manufactured by this code rather
+                // than by the device, which then blocks the pre-committed negative through
+                // s91_s3_decided_neg. JB90-C3 measured the three iokit-open names as
+                // distinguishable to libsandbox (44 of 60 substantive cells disagree), so
+                // per-operation acceptance is live data, not a hypothetical.
+                int s91_anch_oi = -1, s91_anch_ai = -1;
+                for (int s91_oi = 0; s91_oi < s91_S3_OPS && s91_anch_oi < 0; s91_oi++) {
+                    for (int s91_ai = 0; s91_ai < s91_S3_ARGS; s91_ai++) {
+                        int s91_c = s91_s3_rc[s91_oi][s91_fj][s91_ai][0];
+                        if (s91_c == 0 || s91_c == 1) { s91_anch_oi = s91_oi; s91_anch_ai = s91_ai; break; }
+                    }
+                }
+                if (s91_anch_oi < 0) {
+                    // Unreachable while s91_acc is derived from the same cells by the same
+                    // predicate; kept so the array indices below can never be -1 if that
+                    // derivation is ever changed. It is a GUARD, not a verdict branch, and it
+                    // is labelled in the log as an internal inconsistency rather than as a
+                    // measurement about the filter.
+                    s91_s3_ctl_noteval_n++;
+                    s91_always([NSString stringWithFormat:@"JB91-S: S3 filter %d was marked ACCEPTED but no plain cell holds rc in {0,1}; controls NOT_EVALUATED and the acceptance derivation is internally inconsistent", s91_filter]);
+                } else {
+                    s91_s3_anchor_oi[s91_fj] = s91_anch_oi;
+                    s91_s3_anchor_ai[s91_fj] = s91_anch_ai;
+                    memset(s91_s3_real_copy, 0, sizeof(s91_s3_real_copy));
+                    strlcpy(s91_s3_real_copy, s91_s3_args[s91_anch_ai], sizeof(s91_s3_real_copy));
+                    isr_append_log(@"JB91-recover.log",
+                        [NSString stringWithFormat:@"JB91-S: S3 f=%d control anchor op=%s arg=%s | pointer control lit=%p copy=%p identical_bytes=%d",
+                         s91_filter, s91_s3_ops[s91_anch_oi], s91_s3_args[s91_anch_ai],
+                         (const void *)s91_s3_args[s91_anch_ai], (const void *)s91_s3_real_copy,
+                         (strcmp(s91_s3_args[s91_anch_ai], s91_s3_real_copy) == 0) ? 1 : 0]);
+                    // CONTROL 3: bogus operation vs real operation, SAME argument, same filter.
+                    s91_s3_bogus_rc[s91_fj]   = s91_do(s91_s3_bogus_op,         s91_filter, s91_s3_args[s91_anch_ai], 0, s91_CLS_BOGUS);
+                    // CONTROL 4 + DETERMINISM: identical bytes at two addresses; the literal
+                    // arm is the grid's OWN pointer, so it re-asks the grid's exact question.
+                    s91_s3_ptr_lit_rc[s91_fj] = s91_do(s91_s3_ops[s91_anch_oi], s91_filter, s91_s3_args[s91_anch_ai], 0, s91_CLS_REAL);
+                    s91_s3_ptr_cpy_rc[s91_fj] = s91_do(s91_s3_ops[s91_anch_oi], s91_filter, s91_s3_real_copy,          0, s91_CLS_REAL);
+                }
+                int s91_realrc = (s91_anch_oi < 0) ? s91_UNSET : s91_s3_rc[s91_anch_oi][s91_fj][s91_anch_ai][0];
+                int s91_bogrc  = s91_s3_bogus_rc[s91_fj];
+                NSString *s91_ctlv;
+                if ((s91_realrc != 0 && s91_realrc != 1) || (s91_bogrc != 0 && s91_bogrc != 1)) {
+                    s91_ctlv = @"NOT_EVALUATED";
+                    if (s91_anch_oi >= 0) { s91_s3_ctl_noteval_n++; }
+                } else if (s91_realrc != s91_bogrc) {
+                    s91_ctlv = @"DISTINGUISHES_NAMES";
+                    s91_s3_informative_n++;
+                    [s91_informative_list addObject:@(s91_filter)];
+                } else {
+                    s91_ctlv = @"NAME_BLIND";
+                    s91_s3_nameblind_n++;
+                }
+                int s91_pl = s91_s3_ptr_lit_rc[s91_fj], s91_pc = s91_s3_ptr_cpy_rc[s91_fj];
+                // Determinism: the literal arm re-asks the EXACT question the main grid
+                // already asked, with the same operation, filter and argument ADDRESS.
+                if ((s91_pl == 0 || s91_pl == 1) && (s91_realrc == 0 || s91_realrc == 1) &&
+                    s91_pl != s91_realrc && s91_anch_oi >= 0) {
+                    s91_nondet_cells++;
+                    s91_always([NSString stringWithFormat:@"JB91-S: NON-DETERMINISM filter %d: (%s, %s) answered %@ in the sweep and %@ moments later at the SAME address. The column does not reproduce itself within one run; every S3 comparison that uses it is suspect.",
+                                s91_filter, s91_s3_ops[s91_anch_oi], s91_s3_args[s91_anch_ai],
+                                s91_rcname(s91_realrc), s91_rcname(s91_pl)]);
+                }
+                NSString *s91_ptrv;
+                if ((s91_pl != 0 && s91_pl != 1) || (s91_pc != 0 && s91_pc != 1)) { s91_ptrv = @"NOT_EVALUATED"; }
+                else if (s91_pl != s91_pc) { s91_ptrv = @"POINTER_SENSITIVE_STRONG"; s91_s3_ptr_sensitive_n++; }
+                else { s91_ptrv = @"POINTER_INSENSITIVE_OR_MUTE_WEAK"; }
+                s91_always([NSString stringWithFormat:@"JB91-S: S3 ACCEPTED filter %d (anchor op=%d arg=%d): real-op=%@ bogus-op=%@ -> %@ | ptr-literal=%@ ptr-copy=%@ -> %@",
+                            s91_filter, s91_anch_oi, s91_anch_ai,
+                            s91_rcname(s91_realrc), s91_rcname(s91_bogrc), s91_ctlv,
+                            s91_rcname(s91_pl), s91_rcname(s91_pc), s91_ptrv]);
+                if ([s91_ptrv isEqualToString:@"POINTER_SENSITIVE_STRONG"]) {
+                    // The OBSERVATION is published; the MECHANISM is labelled a hypothesis
+                    // with the observation that would kill it (rule F). JB90 pre-wrote a MIG
+                    // port-type explanation as a source comment and the adjudicator caught it
+                    // being adopted as a result; an integer-typed-slot story asserted on an
+                    // s91_always line would travel exactly the same way, into the UI, onto
+                    // disk and into the digest. The measured consequence does not need the
+                    // mechanism and is stated separately.
+                    s91_always([NSString stringWithFormat:@"JB91-S: OBSERVATION filter %d returned DIFFERENT answers for IDENTICAL BYTES at DIFFERENT ADDRESSES (grid pointer %@ vs stack copy %@).",
+                                s91_filter, s91_rcname(s91_pl), s91_rcname(s91_pc)]);
+                    s91_always([NSString stringWithFormat:@"JB91-S: HYPOTHESIS H3 (NOT a finding) filter %d reads the variadic slot as an INTEGER rather than as a string, so its answers follow the address and move with ASLR. OBSERVATION THAT WOULD KILL H3: those same two addresses reproducing the SAME answer, or a third buffer at a third address agreeing by CONTENT rather than by address. MEASURED CONSEQUENCE, independent of H3: this column's answer changed when only the address changed, so nothing in it may be cited as a per-name or per-path result.",
+                                s91_filter]);
+                }
+            }
+            if (s91_stop_s3) {
+                s91_always([NSString stringWithFormat:@"JB91-S: S3 STOPPED EARLY by isr_stopped() with %d of %d planned cells run", s91_s3_done, s91_s3_planned]);
+            }
+            s91_always([NSString stringWithFormat:@"JB91-S: S3 SUMMARY cells_run=%d of %d planned | accepted filters=%d %@ | informative=%d %@ | name_blind=%d | control_not_evaluated=%d | pointer_sensitive=%d | EINVAL negatives=%d",
+                        s91_s3_cells_run, s91_s3_planned, s91_s3_accepted_n,
+                        (s91_accepted_list.count > 0) ? [s91_accepted_list componentsJoinedByString:@","] : @"(none)",
+                        s91_s3_informative_n,
+                        (s91_informative_list.count > 0) ? [s91_informative_list componentsJoinedByString:@","] : @"(none)",
+                        s91_s3_nameblind_n, s91_s3_ctl_noteval_n, s91_s3_ptr_sensitive_n, s91_s3_einval_cells]);
+            // A NEGATIVE here must cover the whole window, or it is not a negative but an
+            // absence. "No accepted filter in 16..31" is only claimable when every planned
+            // cell ran; "all accepted filters are name-blind" is only claimable when every
+            // accepted filter actually got its control. An early stop makes both of those
+            // NOT_EVALUATED, which is why s91_ctl_skipped is consulted here and not only in
+            // the work-remaining tally.
+            if (s91_s3_accepted_n == 0 && s91_s3_done < s91_s3_planned) {
+                s91_s3_verdict = @"S3_NOT_EVALUATED_SWEEP_INCOMPLETE";
+                s91_always([NSString stringWithFormat:@"JB91-S: S3 RESULT no filter in 16..31 was accepted, but only %d of %d planned cells ran. That is an ABSENCE of acceptance, not a measured negative, and it is reported as NOT_EVALUATED.",
+                            s91_s3_done, s91_s3_planned]);
+            } else if (s91_s3_accepted_n == 0) {
+                s91_s3_verdict = @"S3_NO_ACCEPTED_FILTER_IN_16_31";
+                s91_always(@"JB91-S: S3 RESULT every filter in 16..31 was REJECTED in all of its plain cells, over a COMPLETE sweep. JB90-C4's four accepted values above 15 are therefore NOT all in this window, or acceptance depends on the operation in a way this sweep did not reach. This is a measured negative for 16..31 with these three operations and says nothing about 32..99.");
+            } else if (s91_s3_informative_n > 0) {
+                s91_s3_verdict = @"S3_ACCEPTED_AND_AT_LEAST_ONE_DISTINGUISHES_NAMES";
+            } else if (s91_s3_nameblind_n > 0 && s91_s3_ctl_noteval_n == 0 && s91_ctl_skipped == 0) {
+                s91_s3_verdict = @"S3_ACCEPTED_BUT_ALL_NAME_BLIND";
+            } else {
+                s91_s3_verdict = @"S3_ACCEPTED_CONTROLS_NOT_EVALUATED";
+            }
+            s91_always([NSString stringWithFormat:@"JB91-S: S3 VERDICT %@", s91_s3_verdict]);
+
+            // ══ stability re-measurement ══════════════════════════════════════════════
+            // Re-run two rows measured at the very start of S1. If the process's sandbox
+            // state is stable these must reproduce. This check can fail on its own terms: a
+            // changed answer would mean the profile mutated mid-run and every cell-by-cell
+            // comparison above would be suspect. A stop here is recorded, not hidden.
+            if (isr_stopped()) {
+                s91_restab_agree = s91_NOTEVAL;
+                // Counted in its OWN field, not in s91_ctl_skipped, which the S3 verdict
+                // above consults: one counter must not stand for two different skips.
+                s91_stability_skipped = 1;
+                s91_always(@"JB91-S: stability re-measurement SKIPPED - isr_stopped() was set; the cell comparisons above were never re-checked");
+            } else {
+                // No s91_arg_avail[0] guard: s91_s1_args[0] is the literal "/" and is never
+                // NULL, so a guard on it is a branch no data can reach, and the draft's else
+                // arm ("the S1 argument slot it reuses was unavailable") was dead code. The
+                // REACHABLE absence case is handled inside — the two original S1 cells never
+                // ran because S1 was stopped before them — and that shortfall is already
+                // carried by rem_s1, so it must NOT also be counted in s91_stability_skipped
+                // (one counter, one skip). If the anchor is ever moved to a slot that CAN be
+                // unavailable, restore an availability branch here AND set
+                // s91_stability_skipped = 1 in it, or a stop that cancelled this check will
+                // report aborted=0.
+                s91_restab_rc[0] = s91_do(s91_s1_ops[0], 1, s91_s1_args[0], 0, s91_CLS_REAL);
+                s91_restab_rc[1] = s91_do(s91_s1_ops[1], 1, s91_s1_args[0], 0, s91_CLS_BOGUS);
+                int s91_o0 = s91_s1_rc[0][0][0];
+                int s91_o1 = s91_s1_rc[1][0][0];
+                if (s91_o0 == s91_UNSET || s91_o1 == s91_UNSET ||
+                    s91_restab_rc[0] == s91_UNSET || s91_restab_rc[1] == s91_UNSET) {
+                    s91_restab_agree = s91_NOTEVAL;
+                    s91_always(@"JB91-S: stability re-measurement NOT EVALUATED - one of the two original cells never ran (already counted in the S1 shortfall, not counted again here)");
+                } else if (s91_o0 == s91_restab_rc[0] && s91_o1 == s91_restab_rc[1]) {
+                    s91_restab_agree = 1;
+                    s91_always([NSString stringWithFormat:@"JB91-S: stability OK real-op f1 %d->%d, bogus-op f1 %d->%d",
+                                s91_o0, s91_restab_rc[0], s91_o1, s91_restab_rc[1]]);
+                } else {
+                    s91_restab_agree = 0;
+                    s91_always([NSString stringWithFormat:@"JB91-S: STABILITY FAILED real-op f1 %d->%d, bogus-op f1 %d->%d - the profile changed under us; every comparison above is suspect",
+                                s91_o0, s91_restab_rc[0], s91_o1, s91_restab_rc[1]]);
+                }
+            }
+
+            // ══ NO_REPORT transparency ════════════════════════════════════════════════
+            // JB90 found 0 of 163 comparable cells disagree plain vs flagged, so a
+            // disagreement here is itself a finding. The flag is only VALIDATED if it was
+            // exercised on a row that actually DENIED in the plain column: a flag that
+            // "agrees" across a column of pure ALLOWs has not been tested at all. That
+            // distinction is why this is a separate field and not a boolean on the summary.
+            for (int s91_i = 0; s91_i < s91_S1_OPS; s91_i++) {
+                for (int s91_j = 0; s91_j < s91_S1_ARGS; s91_j++) {
+                    int s91_p = s91_s1_rc[s91_i][s91_j][0], s91_f = s91_s1_rc[s91_i][s91_j][1];
+                    if (s91_p == s91_UNSET || s91_f == s91_UNSET) { continue; }
+                    s91_mode_cmp++;
+                    if (s91_p == 1) { s91_mode_cmp_on_deny++; }
+                    if (s91_p != s91_f) {
+                        s91_mode_dis++;
+                        s91_always([NSString stringWithFormat:@"JB91-S: MODE DISAGREEMENT S1 op=%s f=1 arg=%s plain=%@ flagged=%@",
+                                    s91_s1_ops[s91_i], s91_s1_args[s91_j] ? s91_s1_args[s91_j] : "(unavailable)",
+                                    s91_rcname(s91_p), s91_rcname(s91_f)]);
+                    }
+                }
+            }
+            for (int s91_i = 0; s91_i < s91_S2_PAIRS; s91_i++) {
+                for (int s91_j = 0; s91_j < s91_S2_FILTERS; s91_j++) {
+                    int s91_p = s91_s2_rc[s91_i][s91_j][0], s91_f = s91_s2_rc[s91_i][s91_j][1];
+                    if (s91_p == s91_UNSET || s91_f == s91_UNSET) { continue; }
+                    s91_mode_cmp++;
+                    if (s91_p == 1) { s91_mode_cmp_on_deny++; }
+                    if (s91_p != s91_f) {
+                        s91_mode_dis++;
+                        s91_always([NSString stringWithFormat:@"JB91-S: MODE DISAGREEMENT S2 op=%s f=%d arg=%s plain=%@ flagged=%@",
+                                    s91_gt_opname[s91_i], s91_s2_filters[s91_j], s91_gt_arg[s91_i],
+                                    s91_rcname(s91_p), s91_rcname(s91_f)]);
+                    }
+                }
+            }
+            for (int s91_i = 0; s91_i < s91_S3_OPS; s91_i++) {
+                for (int s91_j = 0; s91_j < s91_S3_NF; s91_j++) {
+                    for (int s91_k = 0; s91_k < s91_S3_ARGS; s91_k++) {
+                        int s91_p = s91_s3_rc[s91_i][s91_j][s91_k][0], s91_f = s91_s3_rc[s91_i][s91_j][s91_k][1];
+                        if (s91_p == s91_UNSET || s91_f == s91_UNSET) { continue; }
+                        s91_mode_cmp++;
+                        if (s91_p == 1) { s91_mode_cmp_on_deny++; }
+                        if (s91_p != s91_f) {
+                            s91_mode_dis++;
+                            // JB90 read twenty kernel buffers, logged only their lengths, and
+                            // the adjudicator called that the one place where instrument and
+                            // data were both present and neither was introduced. The draft
+                            // measured 96 flagged S3 cells and left their only trace in a
+                            // scalar: a disagreement that this vector PRE-COMMITS as decisive
+                            // would have been reported as a count with no way to tell which
+                            // operation, filter or argument produced it — the one part that
+                            // could be followed up. The cell is NAMED here, through
+                            // s91_always so it is never capped and always fsynced, and the
+                            // flagged column is also carried per-cell into vecS_s3_rows.
+                            s91_always([NSString stringWithFormat:@"JB91-S: MODE DISAGREEMENT S3 op=%s f=%d arg=%s plain=%@(errno %d) flagged=%@(errno %d)",
+                                        s91_s3_ops[s91_i], 16 + s91_j, s91_s3_args[s91_k],
+                                        s91_rcname(s91_p), s91_s3_err[s91_i][s91_j][s91_k][0],
+                                        s91_rcname(s91_f), s91_s3_err[s91_i][s91_j][s91_k][1]]);
+                        }
+                    }
+                }
+            }
+            s91_no_report_validated = (s91_mode_cmp_on_deny > 0) ? 1 : 0;
+            s91_always([NSString stringWithFormat:@"JB91-S: NO_REPORT survey comparable cells=%d disagreements=%d (of those, cells whose PLAIN answer was DENY=%d) resolved=%d fallback=%d validated=%d",
+                        s91_mode_cmp, s91_mode_dis, s91_mode_cmp_on_deny,
+                        s91_no_report_resolved, s91_no_report_is_fallback, s91_no_report_validated]);
+            if (s91_mode_dis > 0) {
+                s91_always([NSString stringWithFormat:@"JB91-S: FINDING %d plain-vs-flagged DISAGREEMENT(S), each named above with its operation, filter and argument. JB90 measured 0 of 163; a nonzero count here means the NO_REPORT bit is changing the ANSWER and not only the reporting. Every flagged cell in this vector is therefore reported and NEVER votes in any verdict above.",
+                            s91_mode_dis]);
+            }
+            if (s91_mode_cmp_on_deny == 0) {
+                s91_always(@"JB91-S: NO_REPORT was never exercised on a row that DENIED in the plain column, so flag transparency is UNVALIDATED here regardless of the agreement count. An agreement across a column of pure ALLOWs tests nothing.");
+            }
+
+            // ══ storage reconciliation that CAN fail ══════════════════════════════════
+            // One side is s91_calls, incremented inside s91_do at the moment of each
+            // invocation. The other is an independent scan of every raw array for cells that
+            // no longer hold the sentinel. The two are produced by different mechanisms, so
+            // a misindexed store, a forgotten store, or two calls landing in one cell all
+            // make them differ. This is NOT the "sum of the same counters equals the total"
+            // identity that JB90's Vector C shipped and that could never answer NO.
+            s91_cells_filled = 0;
+            for (int s91_i = 0; s91_i < s91_S1_OPS; s91_i++) {
+                for (int s91_j = 0; s91_j < s91_S1_ARGS; s91_j++) {
+                    for (int s91_m = 0; s91_m < s91_MODES; s91_m++) { if (s91_s1_rc[s91_i][s91_j][s91_m] != s91_UNSET) { s91_cells_filled++; } }
+                }
+            }
+            for (int s91_i = 0; s91_i < s91_S2_PAIRS; s91_i++) {
+                for (int s91_j = 0; s91_j < s91_S2_FILTERS; s91_j++) {
+                    for (int s91_m = 0; s91_m < s91_MODES; s91_m++) { if (s91_s2_rc[s91_i][s91_j][s91_m] != s91_UNSET) { s91_cells_filled++; } }
+                }
+            }
+            for (int s91_i = 0; s91_i < s91_S3_OPS; s91_i++) {
+                for (int s91_j = 0; s91_j < s91_S3_NF; s91_j++) {
+                    for (int s91_k = 0; s91_k < s91_S3_ARGS; s91_k++) {
+                        for (int s91_m = 0; s91_m < s91_MODES; s91_m++) { if (s91_s3_rc[s91_i][s91_j][s91_k][s91_m] != s91_UNSET) { s91_cells_filled++; } }
+                    }
+                }
+            }
+            for (int s91_i = 0; s91_i < s91_S3_NF; s91_i++) {
+                if (s91_s3_bogus_rc[s91_i]   != s91_UNSET) { s91_cells_filled++; }
+                if (s91_s3_ptr_lit_rc[s91_i] != s91_UNSET) { s91_cells_filled++; }
+                if (s91_s3_ptr_cpy_rc[s91_i] != s91_UNSET) { s91_cells_filled++; }
+            }
+            for (int s91_i = 0; s91_i < 2; s91_i++) { if (s91_restab_rc[s91_i] != s91_UNSET) { s91_cells_filled++; } }
+            s91_storage_ok = (s91_cells_filled == s91_calls) ? 1 : 0;
+            s91_always([NSString stringWithFormat:@"JB91-S: storage reconciliation: calls made=%d, raw cells filled=%d, match=%@",
+                        s91_calls, s91_cells_filled,
+                        s91_storage_ok ? @"YES" : @"NO -- a return code was lost or overwritten; treat the raw arrays as untrustworthy"]);
+            if (s91_sentinel_hits > 0) {
+                s91_always([NSString stringWithFormat:@"JB91-S: SENTINEL COLLISION %d sandbox_check return(s) equalled a sentinel and were remapped to s91_COLLIDED - the raw arrays cannot be read literally",
+                            s91_sentinel_hits]);
+            }
+
+            // ══ work remaining — the thing a stop is allowed to downgrade on ══════════
+            int s91_rem_s1 = (s91_s1_planned > s91_s1_done) ? (s91_s1_planned - s91_s1_done) : 0;
+            int s91_rem_s2 = (s91_s2_planned > s91_s2_done) ? (s91_s2_planned - s91_s2_done) : 0;
+            int s91_rem_s3 = (s91_s3_planned > s91_s3_done) ? (s91_s3_planned - s91_s3_done) : 0;
+            s91_work_remaining = s91_rem_s1 + s91_rem_s2 + s91_rem_s3 + s91_ctl_skipped + s91_stability_skipped;
+            s91_aborted = (s91_work_remaining > 0) ? 1 : 0;
+            s91_always([NSString stringWithFormat:@"JB91-S: WORK S1 %d/%d S2 %d/%d S3 %d/%d s3_controls_skipped=%d stability_skipped=%d -> work_remaining=%d aborted=%d (a stop AFTER the last planned cell does NOT downgrade)",
+                        s91_s1_done, s91_s1_planned, s91_s2_done, s91_s2_planned,
+                        s91_s3_done, s91_s3_planned, s91_ctl_skipped, s91_stability_skipped,
+                        s91_work_remaining, s91_aborted]);
+
+            // ══ THE VECTOR VERDICT ════════════════════════════════════════════════════
+            // Applied in the order the rules were printed, before any data was collected.
+            // REACHABILITY of every branch, with the data that reaches it:
+            //   S_ORACLE_VALIDATED_FILTER<n>  <- a column answered both ALLOW and DENY and
+            //       matched all four independently measured ground truths. Physically
+            //       possible: the container profile's sysctl-read and file-read-data rules
+            //       could genuinely mirror the kernel's decisions for these four names.
+            //   S_FILTER1_NAME_DRIVEN_ONLY    <- S1 reached NAME_DRIVEN but neither column
+            //       tracked ground truth. Possible whenever the profile resolves names but
+            //       its decisions diverge from the kernel's for these leaves.
+            //   S_NEW_INFORMATIVE_FILTER      <- an accepted filter in 16..31 distinguished
+            //       an existing name from an impossible one while S1 and S2 came back
+            //       negative. Possible: a filter type keyed on the operation table.
+            //   S_SANDBOX_CHECK_RETIRED_AS_ORACLE <- the pre-committed negative: S1 says
+            //       DENIES_EVERYTHING or ALLOWS_EVERYTHING or PATH_DRIVEN, both columns fail
+            //       to track over four evaluated cells each, and S3 is a measured negative.
+            //   S_MIXED_UNDETERMINED          <- any component still NOT_EVALUATED, e.g. the
+            //       S1 controls failed, or an accepted filter's control never answered.
+            // No branch is selected by a quantity it then reports as its finding, and no
+            // branch restates its input: the inputs are three independently computed
+            // sub-verdicts over disjoint call sets.
+            int s91_f0_tracks = [s91_f0_verdict hasSuffix:@"TRACKS_GROUND_TRUTH"] ? 1 : 0;
+            int s91_f1_tracks = [s91_f1_verdict hasSuffix:@"TRACKS_GROUND_TRUTH"] ? 1 : 0;
+            int s91_s1_decided_neg = ([s91_s1_verdict isEqualToString:@"S1_FILTER1_DENIES_EVERYTHING"] ||
+                                      [s91_s1_verdict isEqualToString:@"S1_FILTER1_ALLOWS_EVERYTHING"] ||
+                                      [s91_s1_verdict isEqualToString:@"S1_FILTER1_PATH_DRIVEN"]) ? 1 : 0;
+            int s91_s2_decided_neg = (s91_gt_diverse == 1 &&
+                                      s91_f_eval[0] == s91_S2_PAIRS && s91_f_eval[1] == s91_S2_PAIRS &&
+                                      s91_f0_tracks == 0 && s91_f1_tracks == 0) ? 1 : 0;
+            int s91_s3_decided_neg = ([s91_s3_verdict isEqualToString:@"S3_NO_ACCEPTED_FILTER_IN_16_31"] ||
+                                      [s91_s3_verdict isEqualToString:@"S3_ACCEPTED_BUT_ALL_NAME_BLIND"]) ? 1 : 0;
+            if (s91_f0_tracks || s91_f1_tracks) {
+                s91_verdict = s91_f1_tracks ? @"S_ORACLE_VALIDATED_FILTER1" : @"S_ORACLE_VALIDATED_FILTER0";
+                s91_why = [NSString stringWithFormat:@"a sandbox_check column answered both ALLOW and DENY and agreed with all %d ground truths measured in this run by access(R_OK)/sysctlbyname (f0=%@ f1=%@); this is the project's first sandbox column validated against non-sandbox_check evidence, and it predicts only the PROFILE's answer",
+                           s91_S2_PAIRS, s91_f0_verdict, s91_f1_verdict];
+            } else if ([s91_s1_verdict isEqualToString:@"S1_FILTER1_NAME_DRIVEN"]) {
+                s91_verdict = @"S_FILTER1_NAME_DRIVEN_ONLY";
+                s91_why = [NSString stringWithFormat:@"with the path argument held VALID, filter 1 allowed the real operation and denied an invented one, so it resolves operation names and JB88/JB89's filter-1 evidence survives; but neither column tracked ground truth (f0=%@ f1=%@), so filter 1 is a profile probe and NOT a predictor of what the kernel will do",
+                           s91_f0_verdict, s91_f1_verdict];
+            } else if (s91_s3_informative_n > 0) {
+                s91_verdict = @"S_NEW_INFORMATIVE_FILTER_CANDIDATE";
+                s91_why = [NSString stringWithFormat:@"S1=%@ and no column tracked ground truth, but %d accepted filter(s) in 16..31 gave different answers for an existing operation name and an impossible one (%@); that is a candidate column, unvalidated against any ground truth",
+                           s91_s1_verdict, s91_s3_informative_n,
+                           (s91_informative_list.count > 0) ? [s91_informative_list componentsJoinedByString:@","] : @"(none)"];
+            } else if (s91_s1_decided_neg && s91_s2_decided_neg && s91_s3_decided_neg) {
+                s91_verdict = @"S_SANDBOX_CHECK_RETIRED_AS_ORACLE";
+                s91_why = [NSString stringWithFormat:@"the pre-committed negative held: S1=%@, filter 0=%@, filter 1=%@, S3=%@. Every column this project has ever used is mute, argument-blind or out of step with what this device actually permits, so sandbox_check is retired as an oracle entirely and JB88/JB89's filter-1 evidence is retracted alongside JB89-A's filter-13 evidence",
+                           s91_s1_verdict, s91_f0_verdict, s91_f1_verdict, s91_s3_verdict];
+            } else {
+                s91_verdict = @"S_MIXED_UNDETERMINED";
+                s91_why = [NSString stringWithFormat:@"no component reached a decided state in both directions: S1=%@ (controls_ok=%d), filter 0=%@, filter 1=%@, S3=%@ (controls not evaluated on %d accepted filters). The pre-committed negative is NOT claimed, because a NOT_EVALUATED component is not a negative one",
+                           s91_s1_verdict, s91_s1_controls_ok, s91_f0_verdict, s91_f1_verdict,
+                           s91_s3_verdict, s91_s3_ctl_noteval_n];
+            }
+            // A stop that left work undone, a failed storage reconciliation, a failed
+            // stability check or a sentinel collision all mean the cell-level comparisons
+            // the verdict rests on are no longer trustworthy. The tests are == 0 so the
+            // s91_NOTEVAL sentinel never reads as a failure.
+            if (s91_aborted) {
+                s91_why = [NSString stringWithFormat:@"%@ [RUN STOPPED WITH %d PLANNED CELLS UNRUN: check vecS_s1_cells_done, vecS_s2_cells_done, vecS_s3_cells_done and vecS_controls_skipped before reading any absence above as a negative result]", s91_why, s91_work_remaining];
+                // Every verdict is suffixed, the validated-oracle one included: a column
+                // certified on a partial grid is still a column certified on a partial grid.
+                s91_verdict = [NSString stringWithFormat:@"%@_PARTIAL", s91_verdict];
+            }
+            if (s91_storage_ok == 0 || s91_restab_agree == 0 || s91_sentinel_hits > 0 || s91_nondet_cells > 0) {
+                s91_why = [NSString stringWithFormat:@"downgraded: storage_ok=%d stability_agree=%d sentinel_hits=%d nondeterministic_s3_cells=%d; original reading was %@",
+                           s91_storage_ok, s91_restab_agree, s91_sentinel_hits, s91_nondet_cells, s91_why];
+                // This used to REPLACE the verdict outright, which dropped the _PARTIAL
+                // marker appended one statement earlier. Incoherence and incompleteness are
+                // separate facts and a digest that keeps only the verdict line must carry
+                // both — JB90's digest kept verdicts and dropped the lines that qualified
+                // them, which is how a SCOPE sentence went missing while its verdict stayed.
+                s91_verdict = s91_aborted ? @"S_INCONCLUSIVE_INCOHERENT_PARTIAL"
+                                          : @"S_INCONCLUSIVE_INCOHERENT";
+            }
+        }
+
+        // ---- export ------------------------------------------------------------------
+        // Built FROM the int arrays for the report. Nothing above reads them back, so a
+        // missing key cannot become evidence. JSON types only: NSString, NSNumber and
+        // arrays of those. No NSNull and no NSData anywhere.
+        NSMutableArray *s91_s1_dump = [NSMutableArray array];
+        for (int s91_i = 0; s91_i < s91_S1_OPS; s91_i++) {
+            for (int s91_j = 0; s91_j < s91_S1_ARGS; s91_j++) {
+                [s91_s1_dump addObject:[NSString stringWithFormat:@"op%d arg%d plain=%d flag=%d",
+                                        s91_i, s91_j, s91_s1_rc[s91_i][s91_j][0], s91_s1_rc[s91_i][s91_j][1]]];
+            }
+        }
+        NSMutableArray *s91_s2_dump = [NSMutableArray array];
+        for (int s91_i = 0; s91_i < s91_S2_PAIRS; s91_i++) {
+            [s91_s2_dump addObject:[NSString stringWithFormat:@"pair%d gt=%d f0plain=%d f0flag=%d f1plain=%d f1flag=%d",
+                                    s91_i, s91_gt[s91_i],
+                                    s91_s2_rc[s91_i][0][0], s91_s2_rc[s91_i][0][1],
+                                    s91_s2_rc[s91_i][1][0], s91_s2_rc[s91_i][1][1]]];
+        }
+        // BOTH modes, with errno, per S3 cell. The draft published only the plain column, so
+        // 96 MEASURED flagged cells existed nowhere but inside the scalar s91_mode_dis — data
+        // obtained, aggregated and thrown away, which is the defect the adjudicator named in
+        // JB90's Vector C. "F" marks the NO_REPORT-flagged arm.
+        NSMutableArray *s91_s3_dump = [NSMutableArray array];
+        for (int s91_j = 0; s91_j < s91_S3_NF; s91_j++) {
+            [s91_s3_dump addObject:[NSString stringWithFormat:@"f%d open{r=%d/e%d|F%d/e%d n=%d/e%d|F%d/e%d} svc{r=%d/e%d|F%d/e%d n=%d/e%d|F%d/e%d} uc{r=%d/e%d|F%d/e%d n=%d/e%d|F%d/e%d} bogus=%d ptrlit=%d ptrcpy=%d anchor_op=%d anchor_arg=%d",
+                                    16 + s91_j,
+                                    s91_s3_rc[0][s91_j][0][0], s91_s3_err[0][s91_j][0][0], s91_s3_rc[0][s91_j][0][1], s91_s3_err[0][s91_j][0][1],
+                                    s91_s3_rc[0][s91_j][1][0], s91_s3_err[0][s91_j][1][0], s91_s3_rc[0][s91_j][1][1], s91_s3_err[0][s91_j][1][1],
+                                    s91_s3_rc[1][s91_j][0][0], s91_s3_err[1][s91_j][0][0], s91_s3_rc[1][s91_j][0][1], s91_s3_err[1][s91_j][0][1],
+                                    s91_s3_rc[1][s91_j][1][0], s91_s3_err[1][s91_j][1][0], s91_s3_rc[1][s91_j][1][1], s91_s3_err[1][s91_j][1][1],
+                                    s91_s3_rc[2][s91_j][0][0], s91_s3_err[2][s91_j][0][0], s91_s3_rc[2][s91_j][0][1], s91_s3_err[2][s91_j][0][1],
+                                    s91_s3_rc[2][s91_j][1][0], s91_s3_err[2][s91_j][1][0], s91_s3_rc[2][s91_j][1][1], s91_s3_err[2][s91_j][1][1],
+                                    s91_s3_bogus_rc[s91_j], s91_s3_ptr_lit_rc[s91_j], s91_s3_ptr_cpy_rc[s91_j],
+                                    s91_s3_anchor_oi[s91_j], s91_s3_anchor_ai[s91_j]]];
+        }
+        NSMutableArray *s91_gt_dump = [NSMutableArray array];
+        for (int s91_i = 0; s91_i < s91_S2_PAIRS; s91_i++) {
+            [s91_gt_dump addObject:[NSString stringWithFormat:@"pair%d class=%@ rc=%d errno=%d len=%d",
+                                    s91_i, s91_gtname(s91_gt[s91_i]), s91_gt_rc[s91_i], s91_gt_errno[s91_i], s91_gt_len[s91_i]]];
+        }
+
+        results[@"vecS_verdict"]                 = s91_verdict;
+        results[@"vecS_why"]                     = s91_why;
+        results[@"vecS_available"]               = s91_available ? @YES : @NO;
+        results[@"vecS_aborted"]                 = s91_aborted ? @YES : @NO;
+        results[@"vecS_work_remaining"]          = @(s91_work_remaining);
+        results[@"vecS_calls"]                   = @(s91_calls);
+        results[@"vecS_calls_plain"]             = @(s91_calls_plain);
+        results[@"vecS_allow"]                   = @(s91_allow);
+        results[@"vecS_deny"]                    = @(s91_deny);
+        results[@"vecS_err"]                     = @(s91_err);
+        results[@"vecS_s1_verdict"]              = s91_s1_verdict;
+        results[@"vecS_s1_cells_planned"]        = @(s91_s1_planned);
+        results[@"vecS_s1_cells_done"]           = @(s91_s1_done);
+        results[@"vecS_s1_anchor_rc"]            = @(s91_s1_anchor);
+        results[@"vecS_s1_negcontrol_rc"]        = @(s91_s1_negctl);
+        results[@"vecS_s1_controls_ok"]          = @(s91_s1_controls_ok);
+        results[@"vecS_s1_cell_realop_permittedpath"] = @(s91_s1_cell[0][0]);
+        results[@"vecS_s1_cell_realop_absentarg"]     = @(s91_s1_cell[0][1]);
+        results[@"vecS_s1_cell_bogusop_permittedpath"]= @(s91_s1_cell[1][0]);
+        results[@"vecS_s1_cell_bogusop_absentarg"]    = @(s91_s1_cell[1][1]);
+        results[@"vecS_s1_rows"]                 = s91_s1_dump;
+        results[@"vecS_gt_rows"]                 = s91_gt_dump;
+        results[@"vecS_gt_diverse"]              = @(s91_gt_diverse);
+        results[@"vecS_gt_permitted_count"]      = @(s91_gt_perm_n);
+        results[@"vecS_gt_refused_count"]        = @(s91_gt_ref_n);
+        results[@"vecS_f1_typed_subset_evaluated"] = @(s91_f1_typed_eval);
+        results[@"vecS_f1_typed_subset_agree"]     = @(s91_f1_typed_agree);
+        results[@"vecS_f0_calls_plain"]          = @(s91_f0_calls_plain);
+        results[@"vecS_f0_deny_plain"]           = @(s91_f0_deny_plain);
+        results[@"vecS_f0_allow_plain"]          = @(s91_f0_allow_plain);
+        results[@"vecS_f1_calls_plain"]          = @(s91_f1_calls_plain);
+        results[@"vecS_f1_deny_plain"]           = @(s91_f1_deny_plain);
+        results[@"vecS_f1_allow_plain"]          = @(s91_f1_allow_plain);
+        results[@"vecS_bogusname_calls_plain"]   = @(s91_bogus_calls_plain);
+        results[@"vecS_bogusname_deny_plain"]    = @(s91_bogus_deny_plain);
+        // Renamed from vecS_ctrlrow_*: these count the S2 ground-truth-comparison rows, not
+        // the vector's declared controls, which are exported as vecS_s1_anchor_rc and
+        // vecS_s1_negcontrol_rc.
+        results[@"vecS_s2gtrow_calls_plain"]     = @(s91_s2gt_calls_plain);
+        results[@"vecS_s2gtrow_deny_plain"]      = @(s91_s2gt_deny_plain);
+        results[@"vecS_mode_cmp_cells"]          = @(s91_mode_cmp);
+        results[@"vecS_mode_disagreements"]      = @(s91_mode_dis);
+        results[@"vecS_mode_cmp_cells_plain_deny"] = @(s91_mode_cmp_on_deny);
+        results[@"vecS_f0_verdict"]              = s91_f0_verdict;
+        results[@"vecS_f1_verdict"]              = s91_f1_verdict;
+        results[@"vecS_f0_agree"]                = @(s91_f_agree[0]);
+        results[@"vecS_f1_agree"]                = @(s91_f_agree[1]);
+        results[@"vecS_f0_evaluated"]            = @(s91_f_eval[0]);
+        results[@"vecS_f1_evaluated"]            = @(s91_f_eval[1]);
+        results[@"vecS_f0_denied_a_readable"]    = @(s91_f_denied_a_readable[0]);
+        results[@"vecS_f1_denied_a_readable"]    = @(s91_f_denied_a_readable[1]);
+        results[@"vecS_f0_argument_sensitive"]   = @(s91_f_argsens[0]);
+        results[@"vecS_f1_argument_sensitive"]   = @(s91_f_argsens[1]);
+        results[@"vecS_s2_cells_planned"]        = @(s91_s2_planned);
+        results[@"vecS_s2_cells_done"]           = @(s91_s2_done);
+        results[@"vecS_s2_rows"]                 = s91_s2_dump;
+        results[@"vecS_s3_verdict"]              = s91_s3_verdict;
+        results[@"vecS_s3_cells_planned"]        = @(s91_s3_planned);
+        results[@"vecS_s3_cells_done"]           = @(s91_s3_done);
+        results[@"vecS_s3_accepted_filters"]     = s91_accepted_list;
+        results[@"vecS_s3_informative_filters"]  = s91_informative_list;
+        results[@"vecS_s3_name_blind_count"]     = @(s91_s3_nameblind_n);
+        results[@"vecS_s3_control_not_evaluated"]= @(s91_s3_ctl_noteval_n);
+        results[@"vecS_s3_pointer_sensitive"]    = @(s91_s3_ptr_sensitive_n);
+        results[@"vecS_s3_einval_cells"]         = @(s91_s3_einval_cells);
+        results[@"vecS_s3_nondeterministic_cells"]= @(s91_nondet_cells);
+        results[@"vecS_s3_rows"]                 = s91_s3_dump;
+        results[@"vecS_controls_skipped"]        = @(s91_ctl_skipped);
+        results[@"vecS_stability_skipped"]       = @(s91_stability_skipped);
+        results[@"vecS_no_report"]               = [NSString stringWithFormat:@"0x%08x", (unsigned)s91_no_report_value];
+        results[@"vecS_no_report_resolved"]      = s91_no_report_resolved ? @YES : @NO;
+        results[@"vecS_no_report_is_fallback"]   = s91_no_report_is_fallback ? @YES : @NO;
+        results[@"vecS_no_report_validated"]     = s91_no_report_validated ? @YES : @NO;
+        results[@"vecS_modes_run"]               = @(s91_nmodes);
+        results[@"vecS_stability_agree"]         = @(s91_restab_agree);
+        results[@"vecS_storage_ok"]              = @(s91_storage_ok);
+        results[@"vecS_storage_cells_filled"]    = @(s91_cells_filled);
+        results[@"vecS_sentinel_hits"]           = @(s91_sentinel_hits);
+        // Rule A asks for a DISTINCT value for NOT_EVALUATED, and every raw cell and derived
+        // int above carries one — but the dumps and the @(...) exports publish the raw
+        // integer with no legend, so a reader of "plain=-999" or "controls_ok=-998" cannot
+        // tell a sentinel from a measurement, and -998 reads as a measurement. This block
+        // deliberately does not use the brief's -1 sentinel for return codes, because -1 is a
+        // REAL sandbox_check return; that divergence is only safe while the legend ships with
+        // the data. JB90's digest lost meaning in exactly this way.
+        results[@"vecS_sentinel_legend"]         = @"-999=UNSET (no sandbox_check call was made for this cell); -998=NOT_EVALUATED (derived value never computed, and the value of vecS_z_scanner_trustworthy when Vector Z published no gate); -997=SENTINEL-COLLISION (a real return equalled a sentinel); ground-truth class -1=NOT_EVALUATED 1=PERMITTED 2=REFUSED 3=ABSENT_NOT_A_PATH; rc 0=ALLOW 1=DENY anything else=ERR; S3 anchor_op/anchor_arg -1=no control anchor was chosen";
+        results[@"vecS_bytes_examined_by_scanner"] = @0;
+        results[@"vecS_band_counts"]             = s91_band_counts;
+        results[@"vecS_band_counts_reason"]      = s91_band_reason;
+        results[@"vecS_z_scanner_trustworthy"]   = @(s91_z_trust);
+        results[@"vecS_ui_lines_suppressed"]     = @(s91_ui_suppressed);
+
+        isr_checkpoint(@"JB91-S", @{ @"verdict": s91_verdict,
+                                     @"s1": s91_s1_verdict,
+                                     @"f0": s91_f0_verdict,
+                                     @"f1": s91_f1_verdict,
+                                     @"s3": s91_s3_verdict,
+                                     @"gt_diverse": @(s91_gt_diverse),
+                                     @"calls": @(s91_calls),
+                                     @"work_remaining": @(s91_work_remaining),
+                                     @"storage_ok": @(s91_storage_ok) });
+
+        if (s91_ui_suppressed > 0) {
+            s91_always([NSString stringWithFormat:@"JB91-S: %d routine detail lines were suppressed from the in-app UI by the %d-line cap. EVERY one of them was still fsynced to JB91-recover.log and is present in vecS_s1_rows / vecS_s2_rows / vecS_s3_rows. No decisive line is ever capped.",
+                        s91_ui_suppressed, s91_ui_cap]);
+        }
+        s91_always([NSString stringWithFormat:@"JB91-S: SUMMARY calls=%d (plain=%d) allow=%d deny=%d err=%d | S1 %@ controls_ok=%d | f0 %@ | f1 %@ | S3 %@ accepted=%d informative=%d | gt_diverse=%d stability=%d storage_ok=%d work_remaining=%d",
+                    s91_calls, s91_calls_plain, s91_allow, s91_deny, s91_err,
+                    s91_s1_verdict, s91_s1_controls_ok, s91_f0_verdict, s91_f1_verdict,
+                    s91_s3_verdict, s91_s3_accepted_n, s91_s3_informative_n,
+                    s91_gt_diverse, s91_restab_agree, s91_storage_ok, s91_work_remaining]);
+        s91_always([NSString stringWithFormat:@"JB91-S: VERDICT %@ -- %@", s91_verdict, s91_why]);
+
+        // ---- SCOPE: what this vector did NOT measure (rule G) ------------------------
+        // Stated as a line of its own so it cannot be separated from the verdict it bounds,
+        // the way JB90 Vector A's SCOPE line was dropped from the digest while its verdict
+        // was kept.
+        s91_always(@"JB91-S: SCOPE sandbox_check EVALUATES THE PROFILE AND NOTHING ELSE. It opens no device, reads no file, sends no Mach message, and its answer is NOT the kernel's answer: a MAC policy, an entitlement check or a driver-side check can refuse what the profile permits, and a sysctl or IOKit gate can sit entirely outside the profile. This vector therefore did NOT measure: whether any IOKit class can be opened; whether any sysctl leaf can be read beyond the four it probed directly for ground truth; what any filter value MEANS (only how its column answers); whether filters 0, 1 or any accepted filter in 16..31 behave this way for operations or arguments outside the handful used here; anything at all about filters 2..15 or 32..255, which it never called; whether a filter's answers are reproducible across runs, except where the pointer control fired; and anything about kernel addresses, the slide, or any kernel-derived byte -- it obtained none, examined none, and publishes no band count.");
+        s91_always(@"JB91-S: SCOPE the four ground truths are THIS process, THIS container, THIS boot. access(R_OK) and a sysctlbyname read answer for this task's credentials and sandbox; they are not a statement about what any other process may do, and they do not distinguish a sandbox refusal from any other EPERM.");
+
+        // ---- user-facing summary (Spanish) ------------------------------------------
+        s91_always([NSString stringWithFormat:@"JB91: S sandbox    llamadas=%d permitir=%d denegar=%d error=%d | S1=%@ | f0=%@ | f1=%@ | S3=%@ aceptados=%d informativos=%d",
+                    s91_calls, s91_allow, s91_deny, s91_err, s91_s1_verdict, s91_f0_verdict, s91_f1_verdict,
+                    s91_s3_verdict, s91_s3_accepted_n, s91_s3_informative_n]);
+        s91_always([NSString stringWithFormat:@"JB91: S verdad-de-campo medida EN ESTA CORRIDA: permitidos=%d rechazados=%d diversa=%d (si diversa=0 las dos columnas quedan NO_EVALUADO, no negativas)",
+                    s91_gt_perm_n, s91_gt_ref_n, s91_gt_diverse]);
+        s91_always([NSString stringWithFormat:@"JB91: S VEREDICTO %@ | trabajo_pendiente=%d lineas_suprimidas_UI=%d (todas en disco)",
+                    s91_verdict, s91_work_remaining, s91_ui_suppressed]);
+
+        // ======================================================================================
+        // JB91 — CIERRE
+        // ======================================================================================
+        // La cifra de cabecera de esta sonda NO es un veredicto: es z91_bytes_examined, el
+        // numero de bytes que el clasificador de punteros examino de verdad. JB90 certifico ese
+        // mismo clasificador y despues no le entrego un solo byte, asi que su propio pie de
+        // pagina tuvo que registrarse como Z_CERTIFIED_BUT_UNUSED. Un instrumento certificado
+        // que no examino nada no autoriza ningun silencio. Por eso el contador viaja en el
+        // veredicto de JB91: si vuelve a salir 0, la corrida entera es NO-EVALUADO para
+        // cualquier afirmacion sobre ausencia de punteros, por mas que los demas vectores
+        // hayan medido bien lo suyo.
+        NSString *jb91_verdict = [NSString stringWithFormat:
+            @"RECOVER91_Z%d_BYTES%ld_R%d_B%d_L%d_P%d_S%d",
+            z91_scanner_trustworthy, z91_bytes_examined,
+            r91_recoverable, b91_fetched, l91_leaves_scanned,
+            p91_r1_ucclass_found, s91_f1_typed_agree];
+        results[@"verdict"] = jb91_verdict;
+
+        results[@"vec91_bytes_examined_total"] = @(z91_bytes_examined);
+        results[@"vec91_scanner_trustworthy"]  = @(z91_scanner_trustworthy);
+
+        // La regla de admisibilidad de JB91, con la misma precedencia que fijo JB90: el rango 0
+        // lo ocupa el escaner, y un silencio solo cuenta como ausencia medida si el escaner
+        // quedo certificado Y examino un numero de bytes distinto de cero.
+        if (z91_scanner_trustworthy == 1 && z91_bytes_examined > 0L) {
+            results[@"verdict_precedence"] = [NSString stringWithFormat:
+                @"Z_CERTIFIED_AND_USED: el clasificador paso todas sus compuertas y esta vez SI "
+                 "recibio bytes: %ld examinados en %d llamadas. Dentro de ESOS bytes, y solo "
+                 "dentro de ellos, 'no se hallo puntero de kernel' es una ausencia medida. Fuera "
+                 "de ellos sigue siendo un silencio sin interpretar.",
+                z91_bytes_examined, z91_scan_calls];
+        } else if (z91_scanner_trustworthy == 1) {
+            results[@"verdict_precedence"] =
+                @"Z_CERTIFIED_BUT_UNUSED: el instrumento es confiable y no examino nada (bytes=0). "
+                 "Igual que en JB90, no licencia ningun silencio.";
+        } else {
+            results[@"verdict_precedence"] =
+                @"Z_UNTRUSTWORTHY_SCANNER: el clasificador NO quedo certificado, asi que todo "
+                 "'no se hallo puntero' de esta corrida y de JB86/JB88/JB89-B es un silencio sin "
+                 "interpretar. Los veredictos por codigo de retorno (R, B, L, P, S) no se ven afectados.";
+        }
+
+        // ---- La contradiccion de banda, dicha en voz alta -------------------------------------
+        // Este proyecto no esta de acuerdo consigo mismo sobre donde vive el texto del kernel.
+        // Tres sondas fijan a mano kernel_base = 0xFFFFFE0007004000. JB79 escribe lo contrario en
+        // su comentario (0xfffffff007004000) y sus expresiones regulares buscan esa otra banda.
+        // El propio JB90-Z declara en su nota de punto ciego que en el T8110 el texto esta en
+        // 0xFFFFFFF0_xxxxxxxx, y su regla de corroboracion -- la de precedencia rango 0 --
+        // EXIGE banda de texto en los tres valores (base, v1, v2) y por tanto RECHAZA cualquier
+        // valor de la banda 0xFFFFFE00. Si el kernel de este aparato esta en esa banda, el
+        // instrumento de mayor rango del proyecto rechazaria todo puntero genuino que
+        // encontrase. Nada de lo medido aqui resuelve cual de las dos bandas es la correcta;
+        // esta sonda NO lo decide y NO toca la regla. Lo deja escrito para que la proxima
+        // decision sea una decision y no un descuido heredado.
+        results[@"vec91_band_contradiction"] =
+            @"UNRESOLVED: el corpus afirma a la vez 0xFFFFFE0007004000 (tres sondas, constante "
+             "escrita a mano) y 0xFFFFFFF007004000 (JB79 y la nota de punto ciego de JB90-Z). La "
+             "regla de corroboracion certificada solo acepta la segunda. NO-EVALUADO en este "
+             "aparato: ninguna medicion del corpus distingue las dos.";
+
+        log(@"JB91: ================= RESUMEN =================");
+        log([NSString stringWithFormat:@"JB91: Z escaner  confiable=%d  BYTES_EXAMINADOS=%ld  llamadas=%d  (%@)",
+             z91_scanner_trustworthy, z91_bytes_examined, z91_scan_calls, z91_verdict]);
+        log([NSString stringWithFormat:@"JB91: R relectura  recuperable=%d items_ok=%d filas_perdidas=%d  (%@)",
+             r91_recoverable, r91_items_ok, r91_rows_lost, r91_verdict]);
+        log([NSString stringWithFormat:@"JB91: B entitlements  blob_obtenido=%d rc=%d errno=%d tokens=%d bytes_al_escaner=%ld  (%@)",
+             b91_fetched, b91_probe_rc, b91_probe_errno, b91_tok_total, b91_ledger_delta, b91_verdict]);
+        log([NSString stringWithFormat:@"JB91: L hojas  intentadas=%d leidas=%d escaneadas=%d con_banda=%d denegadas=%d  (%@)",
+             l91_leaves_tried, l91_leaves_read, l91_leaves_scanned, l91_leaves_with_band,
+             l91_leaves_denied, l91_verdict]);
+        log([NSString stringWithFormat:@"JB91: P registro  clase_uc_leida=%d props_ok=%d hijos_nuevos=%d bytes_ofrecidos=%ld  (%@)",
+             p91_r1_ucclass_found, p91_r1_props_ok, p91_r2_new_kids, p91_bytes_offered, p91_verdict]);
+        log([NSString stringWithFormat:@"JB91: S sandbox  llamadas=%d allow=%d deny=%d f1_tipado_evaluado=%d concuerda=%d  (%@)",
+             s91_calls, s91_allow, s91_deny, s91_f1_typed_eval, s91_f1_typed_agree, s91_verdict]);
+        log([NSString stringWithFormat:@"JB91: VEREDICTO: %@", jb91_verdict]);
+
+        // ---- Avisos: lecturas que es facil equivocar ------------------------------------------
+        if (z91_bytes_examined <= 0L) {
+            log(@"JB91: AVISO: el escaner volvio a examinar CERO bytes.");
+            log(@"JB91: AVISO: entonces esta corrida no mide ninguna ausencia de punteros,");
+            log(@"JB91: AVISO: exactamente igual que JB90. Lo demas que midio sigue en pie.");
+        }
+        if (b91_fetched != 1) {
+            log(@"JB91: AVISO: el blob de entitlements NO se obtuvo en esta corrida.");
+            log([NSString stringWithFormat:@"JB91: AVISO: csops rc=%d errno=%d. Sin el blob, toda",
+                 b91_probe_rc, b91_probe_errno]);
+            log(@"JB91: AVISO: afirmacion sobre 'esta app no tiene entitlements privados' sigue");
+            log(@"JB91: AVISO: apoyada solo en la mirilla de 16 nombres de SecTask: NO-EVALUADO.");
+        }
+        if (s91_f1_typed_eval > 0 && s91_f1_typed_agree != s91_f1_typed_eval) {
+            log([NSString stringWithFormat:@"JB91: AVISO: el control 2x2 del filtro 1 discrepo en %d de %d celdas.",
+                 s91_f1_typed_eval - s91_f1_typed_agree, s91_f1_typed_eval]);
+            log(@"JB91: AVISO: sandbox_check no separa limpiamente 'resuelve el nombre de la");
+            log(@"JB91: AVISO: operacion' de 'rechaza el argumento'. Atribuir un DENY a una de");
+            log(@"JB91: AVISO: las dos causas queda NO-EVALUADO.");
+        }
+        if (z91_aborted || r91_aborted || b91_aborted || (int)l91_aborted || (int)p91_aborted || s91_aborted) {
+            log([NSString stringWithFormat:@"JB91: AVISO: corrida PARCIAL (Z=%d R=%d B=%d L=%d P=%d S=%d abortados).",
+                 z91_aborted, r91_aborted, b91_aborted, (int)l91_aborted, (int)p91_aborted, s91_aborted]);
+            log(@"JB91: AVISO: los contadores de un vector abortado son parciales, no finales.");
+        }
+
+        log(@"JB91: ALCANCE: ningun IOConnectCallMethod, ningun AGX/AppleCLCD2, ninguna escritura,");
+        log(@"JB91: ALCANCE: ningun mapeo de memoria y ningun fichero fuera de Documents.");
+        log(@"JB91: ALCANCE: JB91 no busca el slide. Recupera lo que la interfaz tapo, lee lo que");
+        log(@"JB91: ALCANCE: el kernel ya habia ofrecido, y le da bytes de verdad al escaner.");
+        log(@"JB91: ALCANCE: la contradiccion de banda queda ANOTADA, no resuelta. Ver el JSON.");
+
+        isr_append_log(@"JB91-recover.log",
+                       [NSString stringWithFormat:@"VEREDICTO: %@", jb91_verdict]);
+        isr_append_log(@"JB91-recover.log", @"===== JB91 recuperacion: fin =====");
+        isr_checkpoint(@"JB91-recover-checkpoint.json", results);
+        log(@"JB91: [OK] Completado.");
+        done(results);
+    });
+}

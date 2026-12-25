@@ -598,6 +598,8 @@ struct ResearchView: View {
          { log, done in iosurface_kaslr_followup({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("surface90", "Surf90", "ruler", "JB90: Superficie — calibrar escaner + identidad conexion + controles sandbox + meta-sysctl + control denegacion + mapa selectores",
          { log, done in iosurface_kaslr_surface({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("recover91", "Rec91", "tray.and.arrow.down", "JB91: Recuperacion — escaner publicado + releer lo ya medido + blob entitlements + hojas sysctl con contenido + identidad por registro + controles sandbox",
+         { log, done in iosurface_kaslr_recover({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {

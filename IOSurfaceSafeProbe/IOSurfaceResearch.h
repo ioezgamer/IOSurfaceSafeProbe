@@ -639,5 +639,13 @@ void iosurface_kaslr_followup(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull do
 /// + mapa de selectores por desajuste de aridad. Audita los instrumentos de JB88/JB89.
 void iosurface_kaslr_surface(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB91 — Recuperacion: escaner de punteros certificado y PUBLICADO (con conteo vivo de
+/// bytes examinados) + relectura sin tope de todo lo que JB90 midio y la interfaz tapo
+/// + blob de entitlements leido de verdad ante ERANGE + hojas sysctl con su contenido
+/// volcado y escaneado + nombre del user client por el IORegistry, sin la familia MIG
+/// io_object_t + los dos controles de sandbox_check que faltaban. Riesgo cero: ningun
+/// IOConnectCallMethod, ningun AGX/AppleCLCD2, ninguna escritura.
+void iosurface_kaslr_recover(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
