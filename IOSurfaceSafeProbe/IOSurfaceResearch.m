@@ -25155,6 +25155,12 @@ void iosurface_exc_port_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
         int kernTextPtrs = 0;
         int kernHeapPtrs = 0;
         int pacPtrs = 0;
+        // PATCH C1-SAFE: candidates from the OR-strip predicate, kept in their OWN counter.
+        // Per the rule at :72026 the stripped predicate is REPORTED, NEVER GATED and NEVER
+        // COUNTED AS A BAND HIT: forcing bits 63..48 to ones onto arbitrary data manufactures
+        // matches. A non-zero value here is a CANDIDATE needing corroboration, never a leak,
+        // and it must never reach kernTextPtrs or bestKernPtr.
+        int pacStripCand = 0;
         uint64_t bestKernPtr = 0;
         uint64_t kaslrSlide = 0;
         int totalThreads = 0;
@@ -25228,11 +25234,31 @@ void iosurface_exc_port_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
                                          t, r, (unsigned long long)v, (unsigned long long)topByte,
                                          (unsigned long long)stripped, (unsigned long long)stripped2]);
                                 }
-                                if ((stripped & 0xFFFFFF0000000000ULL) == 0xFFFFFFF000000000ULL) {
-                                    kernTextPtrs++;
-                                    log([NSString stringWithFormat:@"[JB13] PAC_STRIP_KERNEL thread[%u] reg[%d] raw=0x%llx -> kern=0x%llx",
+                                // PATCH C1-SAFE. The old test was
+                                //   (stripped & 0xFFFFFF0000000000ULL) == 0xFFFFFFF000000000ULL
+                                // whose mask clears bits 39..36 while the comparand sets them
+                                // (comparand & ~mask == 0x000000F000000000), so it was
+                                // UNSATISFIABLE and this branch was dead code. Every historical
+                                // zero from this site was zero BY CONSTRUCTION, never measured.
+                                // The pair below is matched, and is the same spelling as
+                                // z91_classify class 1 at :71999 / z91_pac_band at :72036.
+                                // IT FEEDS pacStripCand ONLY. It must not touch kernTextPtrs or
+                                // bestKernPtr: stripped is v with bits 63..48 FORCED to ones, so
+                                // the test reduces to "bits 47..36 of v are all ones", which about
+                                // 1 in 4096 arbitrary words satisfies. Worked example: the double
+                                // 0x400FFFF012345678 (~3.99998) would otherwise have stored
+                                // bestKernPtr = 0xFFFFFFF012345678, printed as bestPtr= and fed to
+                                // the kaslrSlide gate -- a kernel pointer fabricated from a float.
+                                // STILL NOT A MEASUREMENT, and out of scope here: bit 47 is left
+                                // as the PAC signature left it (E9 owns that defect, in Vector Z's
+                                // predicate, not this one), and JB13's five sibling sites and its
+                                // slide gate still carry the unsatisfiable spelling, so
+                                // kernTextPtrs, kernHeapPtrs, bestKernPtr and kaslrSlide all
+                                // remain structurally zero.
+                                if ((stripped & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL) {
+                                    pacStripCand++;
+                                    log([NSString stringWithFormat:@"[JB13] PAC_STRIP_CAND (NO corroborado, NO contado como banda) thread[%u] reg[%d] raw=0x%llx -> stripped=0x%llx",
                                          t, r, (unsigned long long)v, (unsigned long long)stripped]);
-                                    if (bestKernPtr == 0) bestKernPtr = stripped;
                                 }
                             }
                         }
@@ -25370,8 +25396,8 @@ void iosurface_exc_port_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
         }
 
         log(@"[JB13] ========================================");
-        log([NSString stringWithFormat:@"[JB13] RESULTADO: threads=%d kernText=%d kernHeap=%d pacPtrs=%d bestPtr=0x%llx slide=0x%llx",
-             totalThreads, kernTextPtrs, kernHeapPtrs, pacPtrs, (unsigned long long)bestKernPtr, (unsigned long long)kaslrSlide]);
+        log([NSString stringWithFormat:@"[JB13] RESULTADO: threads=%d kernText=%d kernHeap=%d pacPtrs=%d pacStripCand=%d bestPtr=0x%llx slide=0x%llx",
+             totalThreads, kernTextPtrs, kernHeapPtrs, pacPtrs, pacStripCand, (unsigned long long)bestKernPtr, (unsigned long long)kaslrSlide]);
         log(@"[JB13] ========================================");
 
         done(@{
@@ -25379,6 +25405,14 @@ void iosurface_exc_port_leak(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
             @"kernelTextPtrs": @(kernTextPtrs),
             @"kernelHeapPtrs": @(kernHeapPtrs),
             @"pacPointers": @(pacPtrs),
+            @"pacStripCandidates": @(pacStripCand),
+            @"pacStripCandidatesMeaning": @"CANDIDATO sin corroborar: predicado OR-strip, NO "
+                                           "contado como banda y NO admitido a bestKernelPtr "
+                                           "(doctrina :72026). Nunca es una fuga. Los contadores "
+                                           "kernelTextPtrs / kernelHeapPtrs / bestKernelPtr / "
+                                           "kaslrSlide de esta sonda siguen siendo CERO POR "
+                                           "CONSTRUCCION: sus seis sitios restantes conservan la "
+                                           "comparacion insatisfacible.",
             @"bestKernelPtr": [NSString stringWithFormat:@"0x%llx", (unsigned long long)bestKernPtr],
             @"kaslrSlide": [NSString stringWithFormat:@"0x%llx", (unsigned long long)kaslrSlide]
         });
@@ -72014,8 +72048,14 @@ void iosurface_kaslr_recover(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
 
         // THE SECOND BLIND SPOT, AND THE ONE THAT WOULD HAVE DEFEATED THIS VECTOR'S PURPOSE.
         // z91_classify tests the RAW 64-bit word. A kernel pointer that has passed through a
-        // pointer-authentication signing site carries its signature in bits 63..48, so a genuine
-        // 0xFFFFFFF0_xxxxxxxx arrives as 0xNNNN_FFF0_xxxxxxxx and classifies 0. The two most
+        // pointer-authentication signing site carries its signature in bits 63..56 AND 54..47.
+        // Bit 55 is NOT part of the PAC: it selects TTBR0/TTBR1 and stays 1 on a kernel pointer.
+        // (With TBI enabled 63..56 holds a tag rather than signature bits; either way those bits
+        // are not address, and forcing them to ones is what a kernel pointer needs.) The field's
+        // bottom bit is 64 - TCR_EL1.T1SZ = 47 for this kernel's 16K-granule L1 TTBR1 walk
+        // (T1SZ 17, a 47-bit VA), so BIT 47 IS PAC, NOT ADDRESS. A genuine 0xFFFFFFF0_xxxxxxxx
+        // therefore arrives as 0xNNNN_FFF0_xxxxxxxx or as 0xNNNN_7FF0_xxxxxxxx, with even odds,
+        // and classifies 0 either way. The two most
         // likely kernel-derived buffers a sibling can obtain on this device — thread-register
         // residue and an Objective-C / IOKit isa or struct field — are exactly the PAC-bearing
         // cases, and this project already knows it: the same strip idiom sits at
@@ -72024,16 +72064,39 @@ void iosurface_kaslr_recover(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
         // laundered by this vector's own ledger arithmetic into a MEASURED-NEGATIVE — the precise
         // JB90 failure the round exists to retire, one layer deeper.
         // THE STRIPPED PREDICATE IS REPORTED, NEVER GATED, AND NEVER COUNTED AS A BAND HIT,
-        // because forcing sixteen bits to ones onto arbitrary data manufactures matches exactly
-        // as the stride manufactures straddle artifacts. A non-zero count is a CANDIDATE needing
-        // corroboration, never a leak.
-        // DO NOT COPY THE SPELLING AT :25230. That site tests
-        // (stripped & 0xFFFFFF0000000000ULL) == 0xFFFFFFF000000000ULL, whose mask clears bits
-        // 39..36 while the comparand sets them, so the condition is unsatisfiable and
-        // PAC_STRIP_KERNEL there is dead code. Verified by reading the line. The predicate below
-        // uses matched mask/comparand pairs.
+        // because forcing seventeen bits to ones onto arbitrary data manufactures matches exactly
+        // as the stride manufactures straddle artifacts -- and seventeen manufactures them twice
+        // as readily as sixteen did. Per 8-byte window of arbitrary data the false-positive rate
+        // goes class 1: 2^-12 (1 in 4096) -> 2^-11 (1 in 2048); class 2: 2^-8 (1 in 256) -> 2^-7
+        // (1 in 128); combined 1 in 241 -> 1 in 120. THAT DOUBLING IS THE PRICE of recovering a
+        // genuine signed kernel pointer at 1.00 instead of 0.50: the old OR restored 63..48 only
+        // and left bit 47 PAC-random, while class 1 needs bits 63..36 all ones and class 2 needs
+        // 63..41, so exactly half of every real signed kernel pointer was missed. The new mask is
+        // a strict superset of the old one: it can only add matches, never drop one.
+        // A non-zero count is a CANDIDATE needing corroboration, never a leak.
+        // DO NOT "IMPROVE" THIS INTO __builtin_ptrauth_strip. This target is built arm64, NOT
+        // arm64e, so that intrinsic compiles to a no-op here, and a userland strip would size the
+        // field from the TTBR0 (T0SZ) configuration, not TTBR1's. A mask is the only strip that
+        // can work.
+        // THE SPELLING AT JB13's PAC_STRIP SITE IS NOW CORRECTED -- but read what it feeds.
+        // It used to test (stripped & 0xFFFFFF0000000000ULL) == 0xFFFFFFF000000000ULL, whose mask
+        // clears bits 39..36 while the comparand sets them, so the condition was unsatisfiable
+        // and PAC_STRIP_KERNEL there was dead code. It now uses a matched pair and -- exactly as
+        // the rule four lines above requires -- increments a SEPARATE candidate counter
+        // (pacStripCand) that is NOT admitted to kernTextPtrs and NOT admitted to bestKernPtr.
+        // Admitting it would have been strictly WORSE than leaving it dead: stripped there forces
+        // bits 63..48 to ones, so the test reduces to "bits 47..36 of v are all ones", about 1 in
+        // 4096 arbitrary words, and the value STORED would have been the forced one -- the
+        // ordinary double 0x400FFFF012345678 would have published bestPtr=0xFFFFFFF012345678, a
+        // fabricated kernel-text pointer indistinguishable in shape from a real one.
+        // WHAT STILL STANDS: every kernTextPtrs and bestKernPtr figure JB13 recorded before the
+        // correction was zero BY CONSTRUCTION, not by measurement; and JB13's five sibling sites
+        // (the raw register test at :25209, the NEON half-word test, the two task_info word scans
+        // and the OOL mach-message scan) plus the gate that computes kaslrSlide all still carry
+        // the unsatisfiable spelling, so kernTextPtrs, kernHeapPtrs, bestKernPtr and kaslrSlide
+        // remain structurally zero. The predicate below uses matched mask/comparand pairs.
         int (^z91_pac_band)(uint64_t) = ^int(uint64_t z91_raw) {
-            uint64_t z91_stripped = z91_raw | 0xFFFF000000000000ULL;
+            uint64_t z91_stripped = z91_raw | 0xFFFF800000000000ULL;  // bits 63..47, not 63..48
             if ((z91_stripped & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL) { return 1; }
             if ((z91_stripped & 0xFFFFFF0000000000ULL) == 0xFFFFFE0000000000ULL) { return 2; }
             return 0;
@@ -72145,7 +72208,7 @@ void iosurface_kaslr_recover(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
                                  "stripped=0x%016llX class_after_strip=%d -- raw classified 0; this is an "
                                  "UPPER BOUND full of noise and requires corroboration",
                                 z91_lbl, z91_off, (unsigned long long)z91_word,
-                                (unsigned long long)(z91_word | 0xFFFF000000000000ULL),
+                                (unsigned long long)(z91_word | 0xFFFF800000000000ULL),
                                 z91_pac_band(z91_word)]);
                         } else {
                             z91_pac_disk_held++;
@@ -72491,8 +72554,13 @@ void iosurface_kaslr_recover(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
         // stripped predicate recovers it.
         // THIS IS A DEMONSTRATION, NOT A CHECK, AND IT IS NOT GATED. Both outcomes are fixed by
         // arithmetic for any fake signature other than 0xFFFF (0x1234FFF0 is neither 0xFFFFFFFF
-        // nor 0xFFFFFFF_, so class 4 and class 1 both miss; OR-ing 0xFFFF back restores the top
-        // word exactly), so it cannot come back any other way and must not be counted as a passed
+        // nor 0xFFFFFFF_, so class 4 and class 1 both miss; OR-ing bits 63..47 back restores the
+        // top word exactly), so it cannot come back any other way and must not be counted as a
+        // passed control. AND NOTE WHAT IT CANNOT SHOW: the fake signature overwrites bits 63..48
+        // ONLY, so bit 47 survives, and all six positives have bit 47 = 1. recovered=6 therefore
+        // comes out identical under the OLD 16-bit strip and the NEW 17-bit one, so this demo
+        // CANNOT detect an under-restoring mask and 6/6 is NOT evidence that the strip width is
+        // right. A demo that could would have to clear bit 47 too. Still not a passed
         // control. What it buys is that the blind spot is now a measured row in the log rather
         // than a sentence in a comment, and the admissibility rule's clause (c) has evidence.
         // PRE-COMMITTED: 6 rows, 6 blind, 6 recovered.
@@ -73416,7 +73484,10 @@ void iosurface_kaslr_recover(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
         results[@"vecZ_pac_blind_spot_note"] =
             @"HYPOTHESIS with its killing observation named, and DEMONSTRATED in phase 1b: "
              "z91_classify tests the RAW 64-bit word, so a kernel pointer bearing a pointer-"
-             "authentication code in bits 63..48 classifies 0. Thread-register residue and "
+             "authentication code classifies 0. On this target the PAC field is bits 63..56 and "
+             "54..47: bit 55 selects TTBR0/TTBR1, and the field's bottom bit is 64 - TCR_EL1.T1SZ "
+             "= 47 because a 16K-granule TTBR1 walk starting at L1 spans a 47-bit VA (T1SZ 17), "
+             "so BIT 47 IS PAC AND NOT ADDRESS. Thread-register residue and "
              "isa / IOKit struct fields are exactly the PAC-bearing cases a sibling is most likely "
              "to hand in, and this project already strips them at IOSurfaceResearch.m:25224 and "
              ":29034. THEREFORE THE ADMISSIBILITY RULE IS AMENDED: a sibling's 'found nothing' is "
@@ -73424,10 +73495,17 @@ void iosurface_kaslr_recover(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
              "ledger exceeds vecZ_selftest_bytes, AND (c) the bytes it scanned are not register, "
              "isa or signed-pointer residue -- otherwise it is NOT_EVALUATED however large the "
              "ledger is. vecZ_pac_candidates_at_end_of_Z counts windows that band ONLY after bits "
-             "63..48 are forced to ones; that is an UPPER BOUND full of noise, is never counted as "
-             "a band hit and never gates anything. Do NOT copy the strip test at :25230: its mask "
-             "clears bits 39..36 while its comparand sets them, so it is unsatisfiable and that "
-             "site's PAC_STRIP_KERNEL is dead code. KILLED BY: any corroborated kernel pointer on "
+             "63..47 are forced to ones; that is an UPPER BOUND full of noise, is never counted as "
+             "a band hit and never gates anything, and widening the strip from 16 to 17 bits "
+             "DOUBLED its per-window false-positive rate on arbitrary data (1 in 241 -> 1 in 120), "
+             "which is the price of recovering a genuine signed kernel pointer at 1.00 rather than "
+             "0.50. JB13's PAC_STRIP site used to carry an unsatisfiable strip test (its mask "
+             "cleared bits 39..36 while its comparand set them) and was dead code; it now uses a "
+             "matched pair and feeds its OWN candidate counter, never kernTextPtrs and never "
+             "bestKernPtr. Every kernTextPtrs / bestKernPtr figure JB13 recorded before that "
+             "correction was zero BY CONSTRUCTION, and JB13's five sibling sites plus its slide "
+             "gate still carry the unsatisfiable spelling, so its band tallies remain structurally "
+             "zero. KILLED BY: any corroborated kernel pointer on "
              "this build whose raw form bands.";
 
         results[@"vecZ_pubscan_hits"]             = z91_num(z91_p2b_done, (long)z91_pub_hits);
@@ -82161,38 +82239,92 @@ void iosurface_kaslr_recover(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
         // ======================================================================================
         // JB91 — CIERRE
         // ======================================================================================
-        // La cifra de cabecera de esta sonda NO es un veredicto: es z91_bytes_examined, el
-        // numero de bytes que el clasificador de punteros examino de verdad. JB90 certifico ese
-        // mismo clasificador y despues no le entrego un solo byte, asi que su propio pie de
-        // pagina tuvo que registrarse como Z_CERTIFIED_BUT_UNUSED. Un instrumento certificado
-        // que no examino nada no autoriza ningun silencio. Por eso el contador viaja en el
-        // veredicto de JB91: si vuelve a salir 0, la corrida entera es NO-EVALUADO para
-        // cualquier afirmacion sobre ausencia de punteros, por mas que los demas vectores
-        // hayan medido bien lo suyo.
+        // La cifra de cabecera de esta sonda NO es un veredicto: es la cifra OPERATIVA, el
+        // numero de bytes DERIVADOS DEL KERNEL que el clasificador examino de verdad -- es decir
+        // el libro mayor crudo MENOS los bytes que el propio Vector Z planto en su autotest.
+        // JB90 certifico ese mismo clasificador y despues no le entrego un solo byte, asi que su
+        // propio pie de pagina tuvo que registrarse como Z_CERTIFIED_BUT_UNUSED. Un instrumento
+        // certificado que no examino nada no autoriza ningun silencio. Por eso el contador viaja
+        // en el veredicto de JB91: si vuelve a salir 0, la corrida entera es NO-EVALUADO para
+        // cualquier afirmacion sobre ausencia de punteros, por mas que los demas vectores hayan
+        // medido bien lo suyo.
+        //
+        // POR QUE LA RESTA. El total crudo NO sirve de compuerta: el autotest de Z le suma sus
+        // propios bytes plantados antes de que corra cualquier hermano, de modo que "total > 0"
+        // es verdadero en TODA corrida posible. Usarlo asi vuelve INALCANZABLE la rama
+        // Z_CERTIFIED_BUT_UNUSED y convierte el pie de pagina en una maquina de fabricar
+        // negativos falsos -- exactamente el defecto de JB90 que esta funcion existe para
+        // retirar. La regla correcta la pre-comprometio Z en :71936-71940 y la repitio a su
+        // salida en :73422-73426: el silencio de un hermano solo es negativo si el libro mayor
+        // final MENOS vecZ_selftest_bytes es distinto de cero.
+        //
+        // SE LEE LA CIFRA PUBLICADA (:73482), no la local z91_selftest_bytes (que si sigue en
+        // alcance aqui), para que la resta que publica este pie de pagina sea exactamente la que
+        // un lector posterior puede rehacer desde el checkpoint. Si la clave falta -- Z aborto
+        // antes de publicarla -- la cifra operativa es DESCONOCIDA. Ausente NO es cero: tratarla
+        // como cero re-admitiria el mismo defecto por la puerta de atras.
+        NSNumber *z91_selftest_pub = results[@"vecZ_selftest_bytes"];
+        BOOL z91_operative_known   = [z91_selftest_pub isKindOfClass:[NSNumber class]];
+        long z91_bytes_selftest    = z91_operative_known ? [z91_selftest_pub longValue] : -1L;
+        long z91_bytes_operative   = z91_operative_known
+                                   ? (z91_bytes_examined - z91_bytes_selftest)
+                                   : -1L;
+
+        // El campo P del veredicto lleva p91_r2_new_kids (Ruta 2, la cifra MEDIDA: hijos nuevos
+        // del plano IOService observados con seis user clients abiertos a la vez), NO
+        // p91_r1_ucclass_found (Ruta 1, un callejon sin salida que devolvio 0 porque no hallo
+        // ninguna propiedad IOUserClientClass en ninguna parte). El cero de una ruta muerta no
+        // es el resultado de Vector P. OJO: p91_r2_new_kids se inicializa en -1 = NO-EVALUADO,
+        // asi que un veredicto que diga _P-1_ significa que la Ruta 2 nunca corrio; eso es una
+        // negativa, no un conteo de menos uno.
         NSString *jb91_verdict = [NSString stringWithFormat:
             @"RECOVER91_Z%d_BYTES%ld_R%d_B%d_L%d_P%d_S%d",
-            z91_scanner_trustworthy, z91_bytes_examined,
+            z91_scanner_trustworthy, z91_bytes_operative,
             r91_recoverable, b91_fetched, l91_leaves_scanned,
-            p91_r1_ucclass_found, s91_f1_typed_agree];
+            p91_r2_new_kids, s91_f1_typed_agree];
         results[@"verdict"] = jb91_verdict;
 
+        results[@"verdict_P_field_means"] =
+            @"P = vecP_r2_new_children (Ruta 2: hijos nuevos del plano IOService observados "
+             "mientras los user clients seguian abiertos). NO es vecP_r1_ucclass_named. "
+             "P=-1 significa que la Ruta 2 quedo NO-EVALUADA, no que se contara cero.";
+        results[@"verdict_P_field_route1_not_dropped"] = @(p91_r1_ucclass_found);
+
         results[@"vec91_bytes_examined_total"] = @(z91_bytes_examined);
+        results[@"vec91_bytes_operative"]      = @(z91_bytes_operative);
+        results[@"vec91_bytes_selftest"]       = @(z91_bytes_selftest);
         results[@"vec91_scanner_trustworthy"]  = @(z91_scanner_trustworthy);
 
         // La regla de admisibilidad de JB91, con la misma precedencia que fijo JB90: el rango 0
         // lo ocupa el escaner, y un silencio solo cuenta como ausencia medida si el escaner
-        // quedo certificado Y examino un numero de bytes distinto de cero.
-        if (z91_scanner_trustworthy == 1 && z91_bytes_examined > 0L) {
+        // quedo certificado Y examino un numero de bytes OPERATIVOS (derivados del kernel: el
+        // total crudo menos el autotest de Z) distinto de cero. El orden de las ramas importa:
+        // DESCONOCIDO se decide primero, porque sin la resta no hay compuerta que valga.
+        if (z91_scanner_trustworthy == 1 && !z91_operative_known) {
+            results[@"verdict_precedence"] = [NSString stringWithFormat:
+                @"Z_CERTIFIED_OPERATIVE_UNKNOWN: el instrumento quedo certificado, pero Vector Z "
+                 "no publico vecZ_selftest_bytes, asi que la cifra OPERATIVA (total crudo menos "
+                 "autotest) NO SE PUEDE calcular. Total crudo=%ld en %d llamadas; autotest=NO "
+                 "PUBLICADO. Ausente no es cero: sin la resta no consta que ningun hermano haya "
+                 "entregado un solo byte derivado del kernel, asi que TODO silencio de esta "
+                 "corrida queda NO-EVALUADO, igual que si el escaner no hubiera examinado nada.",
+                z91_bytes_examined, z91_scan_calls];
+        } else if (z91_scanner_trustworthy == 1 && z91_bytes_operative > 0L) {
             results[@"verdict_precedence"] = [NSString stringWithFormat:
                 @"Z_CERTIFIED_AND_USED: el clasificador paso todas sus compuertas y esta vez SI "
-                 "recibio bytes: %ld examinados en %d llamadas. Dentro de ESOS bytes, y solo "
-                 "dentro de ellos, 'no se hallo puntero de kernel' es una ausencia medida. Fuera "
-                 "de ellos sigue siendo un silencio sin interpretar.",
-                z91_bytes_examined, z91_scan_calls];
+                 "recibio bytes OPERATIVOS: %ld = total crudo %ld - autotest de Z %ld, en %d "
+                 "llamadas. Dentro de ESOS bytes operativos, y solo dentro de ellos, 'no se hallo "
+                 "puntero de kernel' es una ausencia medida. Fuera de ellos sigue siendo un "
+                 "silencio sin interpretar. Los bytes de autotest NO cuentan: los planto el "
+                 "propio Vector Z y no son derivados del kernel.",
+                z91_bytes_operative, z91_bytes_examined, z91_bytes_selftest, z91_scan_calls];
         } else if (z91_scanner_trustworthy == 1) {
-            results[@"verdict_precedence"] =
-                @"Z_CERTIFIED_BUT_UNUSED: el instrumento es confiable y no examino nada (bytes=0). "
-                 "Igual que en JB90, no licencia ningun silencio.";
+            results[@"verdict_precedence"] = [NSString stringWithFormat:
+                @"Z_CERTIFIED_BUT_UNUSED: el instrumento es confiable y no examino NINGUN byte "
+                 "derivado del kernel: operativos=%ld = total crudo %ld - autotest de Z %ld. "
+                 "Todo lo que hay en el libro mayor lo planto el autotest de Z. Igual que en "
+                 "JB90, no licencia ningun silencio.",
+                z91_bytes_operative, z91_bytes_examined, z91_bytes_selftest];
         } else {
             results[@"verdict_precedence"] =
                 @"Z_UNTRUSTWORTHY_SCANNER: el clasificador NO quedo certificado, asi que todo "
@@ -82219,12 +82351,19 @@ void iosurface_kaslr_recover(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
              "aparato: ninguna medicion del corpus distingue las dos.";
 
         log(@"JB91: ================= RESUMEN =================");
-        log([NSString stringWithFormat:@"JB91: Z escaner  confiable=%d  BYTES_EXAMINADOS=%ld  llamadas=%d  (%@)",
-             z91_scanner_trustworthy, z91_bytes_examined, z91_scan_calls, z91_verdict]);
+        log([NSString stringWithFormat:@"JB91: Z escaner  confiable=%d  LIBRO_MAYOR_CRUDO=%ld  autotest_Z=%ld  OPERATIVOS=%ld  llamadas=%d  (%@)",
+             z91_scanner_trustworthy, z91_bytes_examined, z91_bytes_selftest, z91_bytes_operative,
+             z91_scan_calls, z91_verdict]);
         log([NSString stringWithFormat:@"JB91: R relectura  recuperable=%d items_ok=%d filas_perdidas=%d  (%@)",
              r91_recoverable, r91_items_ok, r91_rows_lost, r91_verdict]);
-        log([NSString stringWithFormat:@"JB91: B entitlements  blob_obtenido=%d rc=%d errno=%d tokens=%d bytes_al_escaner=%ld  (%@)",
-             b91_fetched, b91_probe_rc, b91_probe_errno, b91_tok_total, b91_ledger_delta, b91_verdict]);
+        // PATCH C2: esta linea imprimia b91_probe_rc / b91_probe_errno -- el rc de la sonda
+        // CORTA de 32 bytes, que es CORRECTAMENTE -1/ERANGE -- justo al lado de blob_obtenido=1,
+        // de modo que en el aparato se leia "blob_obtenido=1 rc=-1 errno=34" y parecia una
+        // contradiccion. No lo era: se confundian dos llamadas csops distintas bajo un unico
+        // "rc" sin etiqueta. Ahora se imprimen las dos, cada una con su nombre.
+        log([NSString stringWithFormat:@"JB91: B entitlements  blob_obtenido=%d sonda32_rc=%d sonda32_errno=%d fetch_rc=%d fetch_errno=%d tokens=%d bytes_al_escaner=%ld  (%@)",
+             b91_fetched, b91_probe_rc, b91_probe_errno, b91_fetch_rc, b91_fetch_errno,
+             b91_tok_total, b91_ledger_delta, b91_verdict]);
         log([NSString stringWithFormat:@"JB91: L hojas  intentadas=%d leidas=%d escaneadas=%d con_banda=%d denegadas=%d  (%@)",
              l91_leaves_tried, l91_leaves_read, l91_leaves_scanned, l91_leaves_with_band,
              l91_leaves_denied, l91_verdict]);
@@ -82235,8 +82374,11 @@ void iosurface_kaslr_recover(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
         log([NSString stringWithFormat:@"JB91: VEREDICTO: %@", jb91_verdict]);
 
         // ---- Avisos: lecturas que es facil equivocar ------------------------------------------
-        if (z91_bytes_examined <= 0L) {
-            log(@"JB91: AVISO: el escaner volvio a examinar CERO bytes.");
+        if (!z91_operative_known || z91_bytes_operative <= 0L) {
+            log(@"JB91: AVISO: el escaner no examino NINGUN byte derivado del kernel.");
+            log([NSString stringWithFormat:
+                 @"JB91: AVISO: operativos=%ld = total crudo %ld - autotest de Z %ld.",
+                 z91_bytes_operative, z91_bytes_examined, z91_bytes_selftest]);
             log(@"JB91: AVISO: entonces esta corrida no mide ninguna ausencia de punteros,");
             log(@"JB91: AVISO: exactamente igual que JB90. Lo demas que midio sigue en pie.");
         }
