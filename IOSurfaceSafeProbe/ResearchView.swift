@@ -604,6 +604,8 @@ struct ResearchView: View {
          { log, done in iosurface_kaslr_bytes({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("scaler94", "Scaler94", "ruler", "JB94: Scaler - doble veneno sobre el unico canal con bytes (AppleM2ScalerCSCDriver sel 11): W por union de 0xAA y 0x55, determinismo cruzado, sonda de existencia 0..31 sin el selector 1",
          { log, done in iosurface_scaler_bytes({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("aridad95", "Aridad95", "square.grid.3x3.topleft.filled", "JB95: Aridad - la union de cuatro mallas 2-D sobre la tabla de despacho del scaler (cada shim mira dos dimensiones e ignora dos). 226 celdas de linea base sin aridad nueva, luego busqueda real: acertar la aridad ejecuta el cuerpo. Cierra sobre una segunda conexion para ver si la tabla se movio",
+         { log, done in iosurface_scaler_arity({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {

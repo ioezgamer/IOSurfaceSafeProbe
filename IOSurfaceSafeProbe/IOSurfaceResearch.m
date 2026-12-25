@@ -88964,3 +88964,6482 @@ void iosurface_scaler_bytes(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done
         done(results);
     });
 }
+
+// -----------------------------------------------------------------------------------------
+// JB95 - ARIDAD95: la union de cuatro mallas 2-D sobre la tabla de despacho del scaler.
+//
+// POR QUE ESTE FICHERO CRECE EN VEZ DE CAMBIAR. JB93 ocupa 82420..86163 y JB94 ocupa
+// 86164..88966. Los dos produjeron resultados que tienen que seguir siendo reproducibles byte
+// a byte, asi que JB95 se apende DETRAS de la ultima linea del fichero y no edita ni una sola
+// linea de esas dos regiones. Los macros y los arrays de rejilla de las dos regiones anteriores
+// SIGUEN VIVOS en este punto del fichero: JB95 no redefine ninguno, porque una redefinicion con
+// otro valor es error duro del preprocesador y ademas moveria la huella publicada de una corrida
+// que ya esta cerrada. Todo lo que JB95 necesita de ellas lo vuelve a declarar con prefijo
+// propio, q95_ k95_ m95_ n95_ w95_ f95_ Q95_, verificados libres (cero usos) en los tres
+// ficheros del proyecto antes de teclear una linea.
+//
+// POR QUE LAS REJILLAS ESTAN AQUI Y NO DENTRO DE LA FUNCION. Un literal de bloque de ObjC NO
+// PUEDE capturar una variable de tipo array de C, y todas las etapas consultan estas listas
+// desde dentro de bloques anidados. El ambito de fichero las convierte ademas en lo que son: la
+// identidad publicada del experimento, que entra entera en la huella de rejilla. REGLA RECTORA,
+// heredada de la region anterior y no negociable: TODA REJILLA QUE SE EJECUTA VIENE DE ESTOS
+// ARRAYS Y ENTRA EN LA HUELLA. Ni un literal local. Las regiones las leen por ALIAS
+// (const uint32_t *const x = q95_fp_sel31;), nunca por copia.
+//
+// QUE MIDE JB95, DICHO SIN MAQUILLAJE. IOUserClient::externalMethod con dispatch == NULL busca
+// el metodo con getTargetAndMethodForIndex y, si lo encuentra, despacha por el tipo a uno de
+// CUATRO shims. CADA SHIM COMPRUEBA EXACTAMENTE DOS DIMENSIONES E IGNORA LAS OTRAS DOS:
+//   kIOUCScalarIScalarO  inS == count0 EXACTO ; outS == count1 EXACTO, SIN ESCAPE
+//   kIOUCScalarIStructO  inS == count0 EXACTO ; outB == count1 (con escape de tamano variable)
+//   kIOUCScalarIStructI  inS == count0 EXACTO ; inB  == count1 (con escape)
+//   kIOUCStructIStructO  inB == count0 (escape) ; outB == count1 (escape)
+// Luego el espacio de busqueda es la UNION DE CUATRO MALLAS 2-D y no un producto de cuatro
+// dimensiones. Eso es lo unico que hace tratable esta busqueda.
+//
+// NO EXISTE NINGUN MODO "SOLO ARIDAD", Y ESTA ES LA FRASE MAS IMPORTANTE DE TODO EL VECTOR.
+// En shim_io_connect_method_scalarI_structureO, tras los dos chequeos viene literalmente
+// func = method->func; switch (inputCount) { case 5: err = (object->*func)(...). ACERTAR LA
+// ARIDAD ES EJECUTAR EL CUERPO. No hay punto intermedio en el que el kernel confirme una firma
+// sin invocar el metodo. Toda la seguridad de JB95 vive en CUANTOS cuerpos se ejecutan y
+// CUALES, no en evitarlos. El usuario autorizo esto sabiendolo y la decision no se rediscute
+// aqui; lo que si sigue vigente es hacer la corrida lo mas segura que se pueda dentro de ese
+// alcance, y eso es lo que son los cuatro contadores por selector y los dieciocho rechazos.
+//
+// EL SOBRE DE EXPOSICION, CALCULADO Y NO SUPUESTO (seccion F.4 de la especificacion). La
+// pregunta de autorizacion decia "hasta 12 veces por selector". Eso es cierto para un
+// despachador OBSERVADO, que ademas se congela tras el primer despacho, y es FALSO para un
+// cuerpo mudo con firma permisiva: una firma StructIStructO(0|var, variable) hace que las 83
+// celdas verdes de ese selector acierten aridad. De esas, las de count0 == 0 son LINEA BASE,
+// porque son exactamente los cuerpos que la corrida JB90-E de este mismo aparato ya ejecuto
+// seis veces con la forma (0,0,0,0) sin incidente, y lo unico que esta corrida cambia en ellas
+// es la capacidad de salida declarada, que esas dos familias NO CONSULTAN. LA EXPOSICION NUEVA
+// MAXIMA A UN COMANDO ES DE 13 EJECUCIONES por selector (ScalarIStructI(1, 0|var)), y la
+// exposicion nueva maxima a un ScalarIScalarO(k,0) es de 8. Ese es el sobre declarado y se
+// publica en la cabecera del log, en el pie y en vec95_peor_caso_cuerpo_mudo.
+//
+// LA ZONA DE PANIC, NOMBRADA Y EVITADA. El switch de shim_io_connect_method_scalarI_scalarO
+// solo tiene casos 0..6 y un default que es "Bad method table". Una tabla bien formada cumple
+// count0 + count1 <= 6, y las celdas con inS + outS > 6 llamarian al cuerpo con menos punteros
+// de salida de los que espera. JB95 NO ENTRA AHI: es el rechazo R1 y es error de rejilla.
+//
+// EL SELECTOR 1 NO SE LLAMA NUNCA. No aparece en ningun array de este fichero. El rechazo R0
+// existe para que un error de edicion futuro no lo cuele por la puerta de atras.
+// -----------------------------------------------------------------------------------------
+
+/* ---- capacidades de reserva: UNA SOLA RESERVA DE CADA UNA, VIVA TODA LA CORRIDA ---- */
+#define Q95_OUT_STRUCT_CAP     8192u    /* lo exige la celda ool de 8192 de E1; ver nota C10 */
+#define Q95_OUT_SCALAR_CAP       16u    /* ranuras de io_scalar_inband64_t; techo real de count1 */
+#define Q95_CANARY              256u    /* bytes de 0xC3 DETRAS del bufer de struct */
+#define Q95_CANARY_SLOTS          4u    /* ranuras de 0xC3C3C3C3C3C3C3C3 detras de los escalares */
+#define Q95_IN_STRUCT_CAP      4096u    /* la corrida VERDE pide 0; declarado ya, siempre a cero */
+#define Q95_IN_SCALAR_CAP         8u    /* la rejilla pide como mucho 6 */
+#define Q95_MASK_BYTES  (Q95_OUT_STRUCT_CAP / 8u)   /* 1024 bytes de bitmap, AL MONTON */
+
+/* ---- topes de corrida ---- */
+#define Q95_MAX_CALLS          1536L    /* red contra una rejilla mal editada; previstas 847 */
+#define Q95_BUDGET_MS       180000.0    /* 3 min; nominal ~0,5 s de llamadas; factor 360x */
+#define Q95_CKPT_EVERY           32L    /* MARK + checkpoint cada N llamadas, no por celda */
+#define Q95_LOG_CAP             600     /* el emisor emite por fila y por etapa, no por celda */
+
+/* ---- topes POR SELECTOR: LA ENVOLVENTE DE SEGURIDAD DEL VECTOR ---- */
+#define Q95_EXEC_MAX             12     /* cuerpos OBSERVADOS ejecutados (post-llamada) */
+#define Q95_CMD_MAX              12     /* puntos NUEVOS de familia de comando (pre-llamada) */
+#define Q95_CELLS_PER_SEL_MAX    96     /* celdas totales: el unico tope que acota al cuerpo mudo */
+#define Q95_REPEAT_MAX            8     /* repeticiones de una MISMA forma */
+#define Q95_INVOKE_MAX           64     /* KERN_SUCCESS por (objetivo, selector). CVE-2024-27828 */
+
+/* ---- disparador de tiempo ---- */
+#define Q95_SLOW_US            2000L    /* 2 ms absolutos: atipico de MAGNITUD, no de media */
+#define Q95_SLOW_FACTOR           8L    /* y ademas 8x la mediana C2 medida en la propia corrida */
+
+/* ---- venenos ---- */
+#define Q95_POISON_A           0xAAu
+#define Q95_POISON_B           0x55u
+
+/* ---- el selector que no se llama ---- */
+#define Q95_SELECTOR_EXCLUIDO     1u    /* NO SE LLAMA NUNCA. Rechazo numero CERO. */
+
+/* ---- topes de E6, la etapa intercalada ---- */
+#define Q95_E6_LECTORA_MAX        3     /* selectores con rama lectora de 6 repeticiones */
+#define Q95_E6_DESAMB_MAX         3     /* selectores con las 2 celdas de desambiguacion */
+#define Q95_E6_MUDA_MAX           8     /* selectores con 1 celda de confirmacion */
+#define Q95_E6_MAX_CELLS         32     /* 3*2 + 3*6 + 8*1 = 32 */
+
+/* ---- persistencia y publicacion ---- */
+#define Q95_HEX_BYTES          1024     /* 2048 caracteres; hex_cov se publica POR CELDA */
+#define Q95_SIG_MAX_CELLS      1024     /* cubre las 847 con margen */
+#define Q95_BLOB_CELLS          128     /* E6, celdas con diffB > 0, y las 68 parejas de E1/E6C */
+#define Q95_CAND_MAX            256
+
+/* ---- tamanos de rejilla, para que el compilador case los arrays ---- */
+#define Q95_SEL31_N              31
+#define Q95_L_N                   8
+#define Q95_L7_N                  7
+#define Q95_S15_N                15
+#define Q95_S8_N                  8
+#define Q95_S5_N                  5
+#define Q95_OUTS6_N               6
+#define Q95_PAIRS_N              15
+#define Q95_E5A_K_N               5
+#define Q95_OOR_N                 2
+#define Q95_POISON_ORDER_N        6
+
+/* ---- flag de compilacion de la mitad roja ----
+   La mitad ROJA (entrada de struct) NO SE COMPILA en esta entrega. La proteccion real de esa
+   mitad es este flag, no ninguna compuerta de tiempo de ejecucion, y eso se dice asi. */
+#define Q95_ENTRADA_STRUCT        0
+
+/* ---- la fila base: 31 selectores. EL 1 NO ESTA, POR CONSTRUCCION. ----
+   Orden de ejecucion: el 0 PRIMERO, porque es la unica anomalia viva del proyecto (JB90-E lo
+   midio C7 con la forma (0,0,0,0) y JB94-E2 lo midio C2 con la forma (0,0,0,4096), y bajo el
+   modelo legado esa diferencia es imposible), y porque en E1 solo se mueve outB, de modo que
+   el invariante de prefijo clavado lo cubre. Luego 2..31 ascendente.
+   Si alguien teclea {0,1,2,3,...} en vez de {0,2,3,4,...} el array sigue teniendo 31 entradas
+   y NO ROMPE NINGUN CONTEO: por eso ademas hay guardia en los bucles de etapa, rechazo R0 en
+   el unico sitio de llamada, y una comprobacion de rejilla en E0 que recorre este array
+   buscando el valor excluido. Tres redes para un error tipografico de una sola tecla. */
+static const uint32_t q95_fp_sel31[Q95_SEL31_N] = {
+     0u,
+     2u,  3u,  4u,  5u,  6u,  7u,  8u,  9u, 10u, 11u,
+    12u, 13u, 14u, 15u, 16u, 17u, 18u, 19u, 20u, 21u,
+    22u, 23u, 24u, 25u, 26u, 27u, 28u, 29u, 30u, 31u
+};
+static const uint32_t q95_fp_excluido = Q95_SELECTOR_EXCLUIDO;   /* 1u */
+
+/* ---- los OCHO de L, EN ORDEN DE EJECUCION DE LAS ETAPAS DE ARIDAD ----
+   Descendente desde el 10, y el 0 EL ULTIMO. El motivo se publica y se etiqueta como PRIOR
+   DEBIL: las tablas de despacho crecen por el final, de modo que las entradas altas y vecinas
+   del 11 (el getter benigno ya determinado) son las anadidas tarde y perifericas, y las bajas
+   y vecinas del 1 son las originales de sumision de trabajo. Los huecos en 2 y 3 dentro de
+   0..11 son la firma clasica de cuatro entradas originales de las que dos se retiraron: 0 y 1
+   son las DOS MAS ANTIGUAS y lo mas probable es que sean hermanas de la misma familia, la que
+   construye el IODMACommand. Es un prior debil, se publica como tal, y es el unico que hay.
+   L SE DERIVA EN TIEMPO DE EJECUCION de la fila medida en E1: este array es el ORDEN, no la
+   pertenencia, y el codigo recorre la interseccion de los dos. */
+static const uint32_t q95_fp_L[Q95_L_N]   = { 10u, 9u, 8u, 7u, 6u, 5u, 4u, 0u };
+static const uint32_t q95_fp_L7[Q95_L7_N] = { 10u, 9u, 8u, 7u, 6u, 5u, 4u };   /* E3a: sin el 0 */
+
+/* ---- las tres rejillas de tamano de struct ----
+   El 664 no es decorativo: es la longitud exacta que el selector 11 devuelve en este aparato,
+   medida, y por eso esta en las tres. S8 va DESCENDENTE a proposito y el orden entra en la
+   huella, porque en JB95 el orden es una decision de seguridad y no de estilo. */
+static const size_t q95_fp_S15[Q95_S15_N] = {    4u,   8u,  12u,  16u,  22u,  24u,  32u,  48u,
+                                                64u, 128u, 256u, 512u, 664u,1024u,4096u };
+static const size_t q95_fp_S8[Q95_S8_N]   = {  664u, 256u, 128u,  64u,  32u,  24u,  16u,   8u };
+static const size_t q95_fp_S5[Q95_S5_N]   = {    8u,  16u,  32u,  64u, 664u };  /* solo huella */
+
+/* ---- E3b': escalares de salida ---- */
+static const uint32_t q95_fp_outS6[Q95_OUTS6_N] = { 1u, 2u, 3u, 4u, 5u, 6u };
+
+/* ---- E3c: la unica columna privativa, k = 6 ----
+   E3c se recorto de 48 celdas a 8 porque para k = 1..5 todos los puntos de aridad que tocaria
+   ya estan cubiertos por la union de E4 y E5a. Recortarla elimina 40 llamadas de riesgo maximo
+   y valor informativo cero. El numero del encargo era 887; 847 es el numero justificado. */
+static const uint32_t q95_fp_e3c_inS[1] = { 6u };
+
+/* ---- E4: el triangulo escalar, k ascendente y m DESCENDENTE dentro de cada k ----
+   m descendente para que las hipotesis CON salida escalar se prueben antes que las secas: una
+   firma (k, m>=1) devuelve algo observable y una (k, 0) es un comando. Los 15 pares son todos
+   los (k,m) con k>=1, m>=1 y k+m<=6: la familia escalar es FINITA y cerrable por agotamiento. */
+static const uint32_t q95_fp_pair_k[Q95_PAIRS_N] = { 1u,1u,1u,1u,1u, 2u,2u,2u,2u, 3u,3u,3u, 4u,4u, 5u };
+static const uint32_t q95_fp_pair_m[Q95_PAIRS_N] = { 5u,4u,3u,2u,1u, 4u,3u,2u,1u, 3u,2u,1u, 2u,1u, 1u };
+
+/* ---- E5a: escalares de entrada cruzados con S8 ---- */
+static const uint32_t q95_fp_e5a_inS[Q95_E5A_K_N] = { 1u, 2u, 3u, 4u, 5u };
+
+/* ---- controles fuera de rango y celda ool ----
+   Los dos valores estan MEDIDOS en este aparato: JB90-E los llamo sobre este mismo objetivo en
+   los seis tipos y devolvieron 0xE00002C7 sin incidente. Son el ORACULO: si un selector fuera
+   de rango devuelve Unsupported, entonces BadArgument significa "existe y rechaza la aridad"
+   (oraculo LIVE); si devolviera BadArgument, BadArgument no significaria nada (oraculo MUTE),
+   que es exactamente lo que pasa en IOSurfaceRoot. Ninguno de los dos puede ejecutar un cuerpo
+   en ninguno de los dos modelos de despacho. */
+static const uint32_t q95_fp_oor[Q95_OOR_N] = { 0xFFFFu, 0xFFFFFFu };
+static const size_t   q95_fp_ool_outB       = 8192u;   /* == Q95_OUT_STRUCT_CAP, respaldada */
+static const uint32_t q95_fp_s11            = 11u;     /* control positivo, firma ya determinada */
+
+/* ---- las dos formas: (inS, inB, outS, outB) ----
+   La forma A es la que midio JB90-E y la forma B es la que midio JB94-E2. La diferencia entre
+   las dos sobre el selector 0 es LA ANOMALIA VIVA, y E1 las entrelaza A/B por selector en el
+   mismo proceso, la misma conexion y el mismo arranque para reproducirla o matarla. */
+static const uint32_t q95_fp_formA[4] = { 0u, 0u, 0u,    0u };
+static const uint32_t q95_fp_formB[4] = { 0u, 0u, 0u, 4096u };
+
+/* ---- orden de venenos de E6: ABBAAB ----
+   Se lee SIEMPRE de este array y nunca de un if (r < 3). Suma de posiciones A = 0+3+4 = 7 y
+   B = 1+2+5 = 8; con seis posiciones el equilibrio perfecto seria 7,5, asi que es el mejor
+   balance de primer orden que existe y es estrictamente mejor que ABABAB (6 frente a 9).
+   Contiene ademas las cuatro transiciones A->B, B->B, B->A y A->A, de modo que el arrastre de
+   una repeticion sobre la siguiente es estimable en vez de confundido con el veneno. */
+static const unsigned char q95_fp_poison_order[Q95_POISON_ORDER_N] = {
+    Q95_POISON_A, Q95_POISON_B, Q95_POISON_B, Q95_POISON_A, Q95_POISON_A, Q95_POISON_B
+};
+
+/* ---- objetivo: UNO SOLO ----
+   El encargo prohibe cualquier otro barrido. La lista entra en la huella para que una corrida
+   con dos clientes no pueda unirse contra esta creyendo que midio lo mismo. */
+static const char *const q95_fp_targets[1] = { "AppleM2ScalerCSCDriver" };
+static const uint32_t    q95_fp_uc_type    = 0u;
+
+/* ---- LA FILA HISTORICA DE JB90-E. DATO CON PROCEDENCIA, NO COMPUERTA. ----
+   Procedencia: artefacto exportado del aparato, registro AppleM2ScalerCSCDriver:t0, 256
+   selectores por cada uno de los seis tipos, forma (0,0,0,0). Fuera de rango y los selectores
+   que no existen devolvieron 0xE00002C7 (camino legado: el virtual getTargetAndMethodForIndex
+   devolvio NULL), los que existen pero rechazan la aridad devolvieron 0xE00002C2, y el 11
+   despacho. SE PUBLICA EN EL PIE COMO DATO Y NO ALIMENTA NINGUNA COMPUERTA: L se deriva de la
+   fila medida en ESTA corrida, no de esta constante. Un codigo distinto de esta fila es un
+   RESULTADO que hay que publicar, no un fallo del arnes.
+   La fila real de JB90-E tiene OCHO BadArgument: {1,4,5,6,7,8,9,10}. Aqui hay SIETE porque el
+   selector 1 esta excluido por construccion. El octavo BadArgument era el selector 1. */
+static const uint32_t q95_fp_hist_base[Q95_SEL31_N] = {
+    /* sel 0  */ 0xE00002C7u,
+    /* 2, 3   */ 0xE00002C7u, 0xE00002C7u,
+    /* 4..10  */ 0xE00002C2u, 0xE00002C2u, 0xE00002C2u, 0xE00002C2u,
+                 0xE00002C2u, 0xE00002C2u, 0xE00002C2u,
+    /* 11     */ 0x00000000u,
+    /* 12..31 */ 0xE00002C7u, 0xE00002C7u, 0xE00002C7u, 0xE00002C7u, 0xE00002C7u,
+                 0xE00002C7u, 0xE00002C7u, 0xE00002C7u, 0xE00002C7u, 0xE00002C7u,
+                 0xE00002C7u, 0xE00002C7u, 0xE00002C7u, 0xE00002C7u, 0xE00002C7u,
+                 0xE00002C7u, 0xE00002C7u, 0xE00002C7u, 0xE00002C7u, 0xE00002C7u
+};
+
+/* ---- capacidad de salida de struct de las etapas de busqueda, EN LA HUELLA ----
+   E4, E5a y E3c tienen que declarar outB > 0: el rechazo R2 (invariante verde) solo admite
+   outB == 0 cuando la forma entera es (0,0,0,0), porque una celda con escalares de entrada y sin
+   ninguna salida observable seria un comando a ciegas. 4096 es el tamano que este aparato ya
+   contesto en la forma B de la fila base. Es una rejilla EJECUTADA, luego vive aqui y se firma. */
+static const size_t q95_fp_busq_outB = 4096u;
+
+/* ---- cuantos selectores toma cada etapa de busqueda del orden de riesgo, EN LA HUELLA ----
+   {E3b, E4, E5a, E3c}. 8x6=48, 8x15=120, 8x5x8=320, 8x1=8.
+   E3b VALIA 6 Y VALE 8: con 6 la etapa recorria seis selectores contra los ocho tamanos de S8
+   con outS clavado a 0, y cada una de esas 48 celdas era un DUPLICADO EXACTO de una celda que
+   E3a ya habia ejecutado (S8 esta contenido en S15 y los seis primeros de L_orden estan
+   contenidos en L7): 48 llamadas reales al aparato por cero informacion nueva. E3b' es la
+   etapa de A.8 -- 8 selectores x outS en 1..6 con outB = 4096 -- y con esa rejilla las 48
+   celdas vuelven a medir lo que su nombre dice. */
+static const uint32_t q95_fp_busq_sel[4] = { 8u, 8u, 8u, 8u };
+
+/* ---- PREFIJOS FIJOS DE LAS ETAPAS DE BUSQUEDA, A AMBITO DE FICHERO Y EN LA HUELLA ----
+   Cada etapa de busqueda MUEVE una o dos dimensiones y CLAVA las otras. Las que mueve salen de
+   las rejillas de arriba y entran en la huella; las que clava vivian como literales locales en
+   la region de busqueda y NO entraban, de modo que cambiar un 0u por un 1u en el outS de E5a
+   habria abierto cinco puntos de comando nuevos por selector dejando la huella BYTE A BYTE
+   IGUAL. Dos corridas con exposicion distinta no pueden compartir huella: por eso estan aqui.
+   El orden de cada array es el orden en que la celda los pasa al unico sitio de llamada. */
+static const uint32_t q95_fp_pref_e3b[2] = { 0u, 0u };   /* E3b': inS, inB  (mueve outS) */
+static const uint32_t q95_fp_pref_e4 [1] = { 0u };       /* E4:   inB       (mueve inS y outS) */
+static const uint32_t q95_fp_pref_e5a[2] = { 0u, 0u };   /* E5a:  inB, outS (mueve inS y outB) */
+static const uint32_t q95_fp_pref_e3c[2] = { 0u, 0u };   /* E3c:  inB, outS (clava inS = 6) */
+
+/* ---- rejilla de E6-C, A AMBITO DE FICHERO Y EN LA HUELLA ----
+   {pasadas del canal de control, celdas de control de entrega con exito}. Vivia como literales
+   locales en la etapa y por tanto fuera de la huella. */
+static const uint32_t q95_fp_e6c[2] = { 5u, 1u };
+
+/* ---- el plan, celda a celda, EN LA HUELLA ----
+   Diez cifras por etapa mas el total. Entra en la huella porque una corrida recortada en la
+   frontera y una corrida completa NO midieron lo mismo y no pueden compartir huella. */
+static const long q95_fp_plan[11] = { 98L, 6L, 17L, 105L, 48L, 120L, 320L, 8L, 32L, 93L, 847L };
+static const char *const q95_fp_plan_nombres[11] = {
+    "E1", "E6C", "E2", "E3a", "E3b", "E4", "E5a", "E3c", "E6", "E7", "TOTAL"
+};
+
+/// JB95 - Aridad: la union de cuatro mallas 2-D sobre la tabla de despacho de
+/// AppleM2ScalerCSCDriver tipo 0. Mide que firmas (count0, count1) acepta cada selector vivo.
+/// NO EXISTE MODO "SOLO ARIDAD": acertar la aridad ejecuta el cuerpo del metodo, y por eso el
+/// vector lleva cuatro contadores por selector, congelacion tras el primer despacho, cursor
+/// forense con fsync por celda y reanudacion con celdas envenenadas. Solo lectura en el sentido
+/// de IOKit: ninguna IOConnectSetCFProperty, ningun IOConnectMapMemory, ningun IOConnectCallAsync,
+/// ningun selector asincrono, ningun mapeo. UN SOLO HILO. Compilado arm64, no arm64e.
+void iosurface_scaler_arity(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        atomic_store(&g_isr_stop, false);              // DENTRO del bloque, como las dos regiones previas
+        NSMutableDictionary *results = [NSMutableDictionary dictionary];
+        // results[@"probe"] = @"JB95_aridad" LO ESCRIBE EL PIE (region 3), una sola vez. Aqui no
+        // se escribe para que una corrida que muera antes del pie no publique una sonda que no
+        // llego a publicar ni una cifra.
+
+        // =================================================================================
+        // ===== REGION 1 - EL MOTOR =====
+        // =================================================================================
+        //
+        // CONTROL DE FLUJO: en el cuerpo de este bloque NO HAY NINGUN return Y NINGUN goto. El
+        // precio exacto esta documentado en las dos regiones anteriores: un return aqui sale del
+        // dispatch_async, se come el done(results) y deja la interfaz con running == true y SIN
+        // boton Detener, porque ese boton solo se dibuja si running. Un fallo se expresa poniendo
+        // su bandera o su estado y dejando que el flujo caiga por los condicionales anidados
+        // hasta el pie. Los return que SI existen salen de helpers pequenos como q95_emit, y eso
+        // es legal y necesario: salen de ESE bloque, no de este.
+        //
+        // HILOS: uno, este. Ni dispatch_apply, ni dispatch_group, ni dispatch_queue_create, ni
+        // pthread_create. El aparato corre iOS 27.0 con CVE-2026-112477 (carrera en IOSurface)
+        // sin parchear: JB95 no la toca, y un segundo hilo sobre el mismo user client es lo unico
+        // que podria dispararla por accidente. Ademas, sin segundo hilo NO HAY WATCHDOG POSIBLE
+        // sobre una llamada que se bloquee, y eso hay que decirlo donde se decide: el presupuesto
+        // acota el NUMERO de llamadas siguientes, NO la duracion de una que no vuelva.
+        //
+        // QUE PONE HALT Y QUE NO. Ponen halt: canario pisado, compuerta de simbolos o de buferes
+        // caida, presupuesto o tope de llamadas agotado, y los cinco rechazos de REJILLA CORRUPTA
+        // (R0 a R4 salvo R4 que solo aborta su celda). Un codigo de retorno inesperado o una etapa
+        // que no cuadra ponen su propio estado a NO EVALUADO y caen al pie. Una parada del usuario
+        // pone q95_aborted_by_stop y NO pone halt, porque el pie tiene que poder distinguir "nos
+        // pararon" de "la maquinaria fallo": DOS BANDERAS, NUNCA UNA.
+
+        // ---- reloj y presupuesto -----------------------------------------------------------
+        // numer/denom NO es 1/1 garantizado en arm64 y suponerlo desactivaria el presupuesto en
+        // silencio, asi que se lee y se defiende contra numerador o denominador cero. Aritmetica
+        // en double llano: en Apple arm64 long double ES double, de modo que un sufijo L fingiria
+        // una defensa de precision que no existe. numer y denom se copian a const locales porque
+        // el literal de bloque no debe capturar la struct.
+        const double q95_budget_ms = Q95_BUDGET_MS;
+        mach_timebase_info_data_t q95_tb;
+        memset(&q95_tb, 0, sizeof(q95_tb));
+        if (mach_timebase_info(&q95_tb) != KERN_SUCCESS || q95_tb.denom == 0 || q95_tb.numer == 0) {
+            q95_tb.numer = 1; q95_tb.denom = 1;
+        }
+        const uint64_t q95_start_abs  = mach_absolute_time();
+        const uint32_t q95_tb_numer   = q95_tb.numer;
+        const uint32_t q95_tb_denom   = q95_tb.denom;
+        double (^q95_elapsed_ms)(void) = ^double(void) {
+            uint64_t q95_now   = mach_absolute_time();
+            uint64_t q95_delta = (q95_now > q95_start_abs) ? (q95_now - q95_start_abs) : 0ULL;
+            double   q95_ns    = (double)q95_delta * (double)q95_tb_numer / (double)q95_tb_denom;
+            return q95_ns / 1000000.0;
+        };
+        // Epoch de pared, para que el cursor pueda cruzarse con el informe de panico del sistema,
+        // que no lleva reloj monotono. Se lee UNA sola vez: no es un sysctl.
+        const long long q95_epoch_s = (long long)time(NULL);
+
+        // ---- banderas del arnes -------------------------------------------------------------
+        // Todo escalar que se escribe dentro de un bloque, y todo escalar que cruza frontera de
+        // region, es __block: un int capturado por valor congela el valor que tenia cuando se
+        // creo el literal del bloque, y ese error no da ningun sintoma hasta que el pie publica
+        // un numero viejo.
+        __block BOOL q95_halt                 = NO;
+        __block int  q95_aborted_by_stop      = 0;
+        __block int  q95_budget_exhausted     = 0;
+        __block int  q95_canary_broken        = 0;
+        __block int  w95_excluido_tocado      = 0;   // R0 disparo: la rejilla nombra al selector 1
+        __block int  w95_rejilla_corrupta     = 0;   // R0..R3 dispararon: ningun numero vale
+        __block int  q95_gate_engine          = 0;
+        __block int  q95_gate_e1              = 0;
+        __block int  q95_gate_busq            = 0;
+        __block int  q95_log_lines            = 0;
+        // Centinela de reentrada del unico sitio de llamada. No es paranoia abstracta: el
+        // gancho de testigos llama a q95_run_cell, y si alguna edicion futura llamase al
+        // gancho DESDE DENTRO de q95_run_cell, la celda anidada repintaria los buferes de la
+        // celda que la llamo y los numeros de las dos serian ficcion sin que nada fallase.
+        __block int  q95_in_cell              = 0;
+
+        // ---- contadores vivos ---------------------------------------------------------------
+        // Los VIVOS se escriben aqui; el pie derivara los suyos del libro mayor con OTROS nombres
+        // y OTRAS claves, y la escalera de admisibilidad leera SOLO los derivados. Escribir la
+        // misma clave desde dos sitios hace que gane el ultimo publicador y que cualquier
+        // reordenacion futura cambie en silencio el numero que lee una compuerta.
+        __block long q95_calls_made           = 0L;
+        __block long q95_skipped_cells        = 0L;
+        __block long q95_accepted_live_cells  = 0L;   // celdas cuyo kr no es C2 ni C7
+        __block long q95_accepted_live_capacity = 0L; // de esas, las que declararon capacidad > 0
+        __block long q95_ledger_diff_bytes    = 0L;
+        __block int  q95_cands_dropped        = 0;
+        __block long q95_bodies_observed      = 0L;   // W1: cuerpos cuya ejecucion esta demostrada
+        __block long q95_witness_total        = 0L;
+        // Un contador POR TESTIGO, y no uno solo: la linea MARK del cursor publica los siete
+        // por separado porque tres de ellos son CUALIFICADORES de W1 y no testigos
+        // independientes, y sumarlos en una sola cifra haria pasar por evidencia nueva lo que
+        // es la misma evidencia contada varias veces.
+        __block long w95_w1_count  = 0L;
+        __block long w95_wt_count  = 0L;
+        __block long w95_wx_count  = 0L;
+        __block long w95_w2_count  = 0L;
+        __block long w95_w3p_count = 0L;
+        __block long w95_w4_count  = 0L;
+        __block long w95_wb_count  = 0L;
+        __block long w95_saltadas_por_veneno      = 0L;
+        __block long w95_saltadas_por_congelacion = 0L;
+        __block long w95_saltadas_por_presupuesto = 0L;
+        __block long w95_saltadas_por_tope        = 0L;
+        __block long w95_notpermitted_cells   = 0L;   // 0xE00002E2: ambiguo, ver D19
+        __block long q95_fsync_lines          = 0L;
+        __block unsigned long long q95_fsync_ns = 0ULL;
+        __block long q95_e6_cells             = 0L;
+        __block int  m95_lectoras             = 0;
+        __block int  m95_mudas                = 0;
+        __block int  m95_desamb               = 0;
+        __block int  w95_e6_truncada          = 0;
+
+        // ---- estado de etapa y de generacion --------------------------------------------------
+        __block NSString *q95_stage = @"E0";
+        __block uint32_t  q95_gen   = 1u;
+
+        // ---- resultados de E1 y umbrales: SE DECLARAN AQUI, SE ESCRIBEN EN LA REGION 2 --------
+        // Arrancan en NO EVALUADO o en -1 y jamas en 0, porque una corrida cortada tiene que
+        // publicar ignorancia y no un cero que se lee como medida.
+        __block NSString *n95_oraculo          = @"NO_EVALUADO";
+        __block long long n95_ool_kr           = -1LL;
+        __block int       n95_L_count          = -1;
+        __block int       n95_difiere_AB_count = -1;
+        __block int       n95_difiere_hist_count = -1;
+        __block long long n95_sel0_umbral      = -1LL;
+        __block long long n95_mediana_c7_us    = -1LL;
+        __block long long n95_mediana_c2_us    = -1LL;
+        __block long long n95_umbral_us        = -1LL;
+        __block int       w95_frontera_alcanzada = 0;
+        __block NSString *n95_estado_tabla     = @"NO_EVALUADO";
+        __block int       n95_e7_difiere_a     = -1;
+        __block int       n95_e7_difiere_b     = -1;
+
+        // ---- resultados de E6: escritos por el gancho de esta region y por la region 3 --------
+        __block long m95_W        = -1L;   // longitud escrita por el PREDICADO DE IGUALDAD
+        __block long m95_W_A      = -1L;   // diferencia contra el veneno A, para contraste
+        __block long m95_W_B      = -1L;
+        __block long m95_W_inter  = -1L;
+        __block long m95_W_only_A = -1L;
+        __block long m95_W_only_B = -1L;
+        __block long m95_first_off = -1L;
+        __block long m95_last_off  = -1L;
+        __block long m95_runs      = -1L;
+        __block int  m95_det_A     = -1;
+        __block int  m95_det_B     = -1;
+        __block int  m95_det_cross = -1;
+
+        // ---- calibracion V1 y E0: se declaran aqui y se escriben al final de esta region -----
+        __block int       k95_detector_certified = 0;
+        __block int       k95_neg_state          = -1;   // 1 limpio, 0 sucio, -1 no corrido
+        __block int       k95_published          = 0;
+        __block NSString *k95_ostype             = @"UNKNOWN";
+        __block NSString *k95_osrelease          = @"UNKNOWN";
+        __block int       k95_control_s11        = -1;
+        __block NSString *k95_mig_entrega        = @"NO_EVALUADO";
+        __block NSString *k95_panic_dir          = @"NOT_EVALUATED";
+        __block long      k95_panic_previos      = -1L;
+
+        // ---- reanudacion: cifras leidas del cursor anterior, NO supuestas --------------------
+        __block long      k95_resume_bytes   = -1L;
+        __block long      k95_resume_pre     = -1L;
+        __block long      k95_resume_post    = -1L;
+        __block long      k95_resume_orphans = -1L;
+        __block long      k95_poison_heredadas = -1L;
+        __block int       k95_cursor_retirado = 0;
+        __block int       k95_degradado       = 0;
+
+        // ---- emisor de log, con tope ---------------------------------------------------------
+        // log() salta al hilo principal para un append de estado de SwiftUI mas un scrollTo, e
+        // isr_append_log es un open+write+fsync+close por linea. El tope existe por eso y por eso
+        // el emisor emite POR FILA Y POR ETAPA, nunca por celda: 847 celdas por dos lineas serian
+        // 1694 saltos al hilo principal. El `return` de aqui sale de ESTE bloque y no del de
+        // dispatch_async: esa distincion es normativa y ya costo un cuelgue de interfaz.
+        // log toma EXACTAMENTE UNA NSString: log(@"x %d", n) no compila.
+        void (^q95_emit)(NSString *) = ^(NSString *q95_line) {
+            if (q95_line == nil) { return; }
+            if (q95_log_lines < Q95_LOG_CAP) {
+                q95_log_lines++;
+                log(q95_line);
+                isr_append_log(@"JB95-aridad.log", q95_line);
+            }
+        };
+        // DOS CAMINOS ESCRIBEN EN DISCO SIN PASAR POR q95_emit Y NO CUENTAN PARA EL TOPE, y los
+        // dos estan declarados a proposito: el cursor forense de aqui abajo, y las lineas de
+        // apertura y cierre de etapa que las regiones 2 y 3 mandan directas a isr_append_log.
+        //
+        // EL CURSOR ES EL LIBRO MAYOR DE REGISTRO, Y SU COSTE ESTA MEDIDO, NO ESTIMADO.
+        // isr_checkpoint usa writeToFile:atomically: SIN fsync, asi que NO es duradero;
+        // isr_append_log hace open+write+fsync+close por linea, asi que SI lo es y sobrevive a
+        // jetsam y al watchdog. Medido en la corrida JB90-E de este mismo aparato: 1834 llamadas
+        // produjeron 3668 lineas con fsync en 559 y 565 ms, o sea 0,153 ms por linea como cota
+        // superior. Las 847 celdas por dos lineas son unos 259 ms sobre un presupuesto de 180 s,
+        // el 0,14 por ciento. Es asequible y se publica aparte del tiempo de llamada para que no
+        // contamine la mediana.
+        // ADVERTENCIA QUE VA EN EL PIE: en Darwin fsync() empuja al dispositivo pero NO vacia la
+        // cache de escritura del propio dispositivo; eso lo hace fcntl(fd, F_FULLFSYNC). Contra
+        // jetsam o contra el watchdog el cursor es fiable; contra un PANICO CON REINICIO las
+        // ultimas lineas pueden perderse. La primitiva es compartida y el repositorio es de solo
+        // lectura, asi que la mitigacion honesta es DECLARAR esa incertidumbre de cola de unas
+        // pocas lineas y cruzarla con el informe de panico del sistema.
+        void (^q95_cursor)(NSString *) = ^(NSString *q95_line) {
+            if (q95_line == nil) { return; }
+            uint64_t q95_fs0 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+            isr_append_log(@"JB95-cursor.log", q95_line);
+            uint64_t q95_fs1 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+            q95_fsync_lines++;
+            if (q95_fs1 > q95_fs0) { q95_fsync_ns += (q95_fs1 - q95_fs0); }
+        };
+
+        q95_emit(@"JB95: ===== ARIDAD95: la union de cuatro mallas 2-D sobre la tabla del scaler =====");
+        q95_emit(@"JB95: NO EXISTE MODO SOLO ARIDAD. Acertar la aridad EJECUTA el cuerpo del metodo.");
+        q95_emit(@"JB95: corrida VERDE autorizada: 847 celdas previstas, entrada de struct NO compilada.");
+        q95_emit(@"JB95: sobre de exposicion NUEVA por selector: hasta 13 cuerpos si la firma es ScalarIStructI(1,0|var); 8 si es ScalarIScalarO(k,0).");
+        q95_emit(@"JB95: el resto de aciertos posibles son LINEA BASE: formas con count0=0 que este aparato ya ejecuto seis veces.");
+        q95_emit(@"JB95: el SELECTOR 1 no se llama nunca, no esta en ningun array, y hay rechazo R0 en el unico sitio de llamada.");
+        q95_emit(@"JB95: solo lectura IOKit: ninguna propiedad, ningun mapeo, ninguna llamada asincrona, un solo hilo.");
+        q95_emit(@"JB95: tres sysctl en toda la corrida: kern.boottime en E0, kern.ostype y kern.osrelease en V1.2. Ninguno mas.");
+        q95_emit(@"JB95: el presupuesto acota el NUMERO de llamadas siguientes, NO la duracion de una que se bloquee. Sin segundo hilo no hay watchdog posible.");
+        isr_append_log(@"JB95-aridad.log", @"===== JB95 aridad: inicio =====");
+
+        // ---- compuerta dlsym, de SIETE y no de ocho ------------------------------------------
+        //   kern_return_t IOConnectCallMethod(mach_port_t connection, uint32_t selector,
+        //                                     const uint64_t *input,   uint32_t  inputCnt,
+        //                                     const void *inputStruct, size_t    inputStructCnt,
+        //                                     uint64_t   *output,      uint32_t *outputCnt,
+        //                                     void       *outputStruct, size_t   *outputStructCnt);
+        // El contador de ESCALARES es uint32_t* y el de STRUCT es size_t*; no son intercambiables
+        // y LOS DOS SON IN/OUT. Un typedef de aridad fija es correcto aqui porque ninguno de estos
+        // puntos de entrada es variadico: en Apple arm64 los argumentos variadicos viajan por la
+        // PILA y un typedef de aridad fija para algo variadico ya ha costado tres cuelgues a este
+        // proyecto. q95_call_fn es identico al ISR_CallFn que el fichero ya declara: no se inventa
+        // ninguna variante.
+        typedef CFMutableDictionaryRef (*q95_match_fn)(const char *);
+        typedef kern_return_t (*q95_getsvcs_fn)(unsigned int, CFDictionaryRef, unsigned int *);
+        typedef unsigned int  (*q95_iternext_fn)(unsigned int);
+        typedef kern_return_t (*q95_open_fn)(unsigned int, unsigned int, uint32_t, unsigned int *);
+        typedef kern_return_t (*q95_close_fn)(unsigned int);
+        typedef kern_return_t (*q95_release_fn)(unsigned int);
+        typedef kern_return_t (*q95_objclass_fn)(unsigned int, char *);
+        typedef kern_return_t (*q95_call_fn)(unsigned int, uint32_t,
+                                             const uint64_t *, uint32_t,
+                                             const void *, size_t,
+                                             uint64_t *, uint32_t *,
+                                             void *, size_t *);
+
+        // Handle RTLD_LOCAL que NUNCA SE CIERRA, con el motivo escrito: IOKit ya esta residente
+        // porque UIKit lo enlaza, cerrarlo no libera nada, y vectores hermanos de este mismo
+        // fichero guardan punteros que deben seguir validos. Un handle NULL no anula el vector,
+        // porque RTLD_DEFAULT funciona exactamente por la razon por la que el dlopen era
+        // innecesario.
+        void *q95_iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+        void *q95_h = (q95_iokit != NULL) ? q95_iokit : RTLD_DEFAULT;
+        __block NSString *q95_symsrc = (q95_iokit != NULL) ? @"dlopen-handle" : @"RTLD_DEFAULT-fallback";
+        q95_match_fn    q95_f_match    = (q95_match_fn)dlsym(q95_h, "IOServiceMatching");
+        q95_getsvcs_fn  q95_f_getsvcs  = (q95_getsvcs_fn)dlsym(q95_h, "IOServiceGetMatchingServices");
+        q95_iternext_fn q95_f_next     = (q95_iternext_fn)dlsym(q95_h, "IOIteratorNext");
+        q95_open_fn     q95_f_open     = (q95_open_fn)dlsym(q95_h, "IOServiceOpen");
+        q95_close_fn    q95_f_close    = (q95_close_fn)dlsym(q95_h, "IOServiceClose");
+        q95_release_fn  q95_f_release  = (q95_release_fn)dlsym(q95_h, "IOObjectRelease");
+        q95_objclass_fn q95_f_objclass = (q95_objclass_fn)dlsym(q95_h, "IOObjectGetClass");
+        q95_call_fn     q95_f_call     = (q95_call_fn)dlsym(q95_h, "IOConnectCallMethod");
+
+        // IOServiceClose FORMA PARTE DE LA COMPUERTA y no es un extra opcional: sin ella se
+        // abriria un user client y no se cerraria ninguno, filtrando un puerto mach io_connect_t
+        // por la vida del proceso. Preferimos no sondear a sondear sin poder cerrar.
+        // IOObjectGetClass queda OPCIONAL: alimenta la instantanea de identidad y su ausencia se
+        // reporta, no es fatal, porque E0 ya sabe que la clase del user client probablemente no
+        // sea observable desde el espacio de usuario.
+        __block int q95_symbols_ok = (q95_f_match != NULL && q95_f_getsvcs != NULL && q95_f_next != NULL &&
+                                      q95_f_open  != NULL && q95_f_close   != NULL && q95_f_release != NULL &&
+                                      q95_f_call  != NULL) ? 1 : 0;
+        q95_emit([NSString stringWithFormat:@"JB95: symsrc=%@ match=%p getsvcs=%p next=%p open=%p call=%p release=%p close=%p objclass=%p",
+                  q95_symsrc, (void *)q95_f_match, (void *)q95_f_getsvcs, (void *)q95_f_next,
+                  (void *)q95_f_open, (void *)q95_f_call, (void *)q95_f_release,
+                  (void *)q95_f_close, (void *)q95_f_objclass]);
+        if (q95_symbols_ok == 0) {
+            q95_halt = YES;
+            q95_emit(@"JB95: FATAL la compuerta dlsym fallo (IOServiceClose forma parte de ella).");
+            q95_emit(@"JB95: No se intenta ninguna medicion. No se concluye nada sobre ningun selector.");
+        }
+
+        // ---- LAS SEIS RESERVAS DE MONTON, UNA SOLA VEZ, VIVAS TODA LA CORRIDA ----------------
+        // malloc y no pila: 8448 + 160 bytes de salida, 4096 de entrada, 2049 de hex y 1024 de
+        // bitmap son mas de lo que debe cargar el marco de un hilo de cola global, y un bufer de
+        // pila pondria cualquier desbordamiento ENCIMA del marco de este bloque en vez de dentro
+        // de un canario que podemos leer. __block porque q95_free_bufs los pone a NULL y el pie,
+        // que vive en otra region, puede ejecutarlo.
+        //
+        // POR QUE 8192 Y NO 4096, que es lo que pedia el material de partida: la celda ool de E1
+        // declara outB = 8192 y una reserva de 4096 la convertiria en un desbordamiento de monton
+        // de este mismo proceso. Subir la capacidad tiene ademas un efecto que JB94 nunca tuvo:
+        // como todas las demas celdas piden como mucho 4096, la ventana [outB, 8192) es REAL en
+        // toda celda de la corrida y el testigo de escritura mas alla de lo declarado deja de ser
+        // una compuerta muerta. El bitmap de mascara sale de la pila al monton por la misma razon:
+        // 1024 bytes que crecen con una macro de capacidad no pueden vivir en un marco.
+        __block unsigned char *q95_out_struct     = (unsigned char *)malloc((size_t)Q95_OUT_STRUCT_CAP + (size_t)Q95_CANARY);
+        __block uint64_t      *q95_out_scalars    = (uint64_t *)malloc(((size_t)Q95_OUT_SCALAR_CAP + (size_t)Q95_CANARY_SLOTS) * sizeof(uint64_t));
+        __block uint64_t      *q95_in_scalars_buf = (uint64_t *)malloc((size_t)Q95_IN_SCALAR_CAP * sizeof(uint64_t));
+        __block unsigned char *q95_in_struct_buf  = (unsigned char *)malloc((size_t)Q95_IN_STRUCT_CAP);
+        __block char          *q95_hexbuf         = (char *)malloc((size_t)Q95_HEX_BYTES * 2u + 1u);
+        __block unsigned char *q95_maskbuf        = (unsigned char *)malloc((size_t)Q95_MASK_BYTES);
+        __block int q95_bufs_ok = (q95_out_struct != NULL && q95_out_scalars != NULL &&
+                                   q95_in_scalars_buf != NULL && q95_in_struct_buf != NULL &&
+                                   q95_hexbuf != NULL && q95_maskbuf != NULL) ? 1 : 0;
+        if (q95_bufs_ok == 0) {
+            q95_halt = YES;
+            q95_emit(@"JB95: FATAL malloc de los seis buferes fallo. No se intenta ninguna llamada.");
+        }
+        // IDEMPOTENTE A PROPOSITO, Y UNA SOLA LISTA DE PUNTEROS. Mantener dos listas fue una fuga
+        // real de 4160 bytes por pulsacion en una region anterior de este fichero. Liberar y poner
+        // a NULL significa que una segunda llamada no libera nada; un doble free aqui seria
+        // corrupcion de monton en el unico vector cuya tesis es que su propia memoria es fiable.
+        // EL PIE LLAMA A ESTE BLOQUE en vez de guardar una segunda copia de la lista, y los unos
+        // que publica son LLAMADAS HECHAS, no conteos: la lista tiene SEIS reservas y leer el 1
+        // como conteo seria leer "se libero una de seis".
+        void (^q95_free_bufs)(void) = ^{
+            if (q95_out_struct)     { free(q95_out_struct);     q95_out_struct = NULL; }
+            if (q95_out_scalars)    { free(q95_out_scalars);    q95_out_scalars = NULL; }
+            if (q95_in_scalars_buf) { free(q95_in_scalars_buf); q95_in_scalars_buf = NULL; }
+            if (q95_in_struct_buf)  { free(q95_in_struct_buf);  q95_in_struct_buf = NULL; }
+            if (q95_hexbuf)         { free(q95_hexbuf);         q95_hexbuf = NULL; }
+            if (q95_maskbuf)        { free(q95_maskbuf);        q95_maskbuf = NULL; }
+        };
+
+        // ---- helpers puros --------------------------------------------------------------------
+        // Tabla de codigos. La correccion que hay que marcar: kIOReturnIPCError es 0xE00002BF y
+        // NO 0xE00002BC, que es kIOReturnError. El material de partida los confundia, y de esa
+        // confusion dependia un peldano entero de la escalera de admisibilidad.
+        NSString *(^q95_decode)(unsigned int) = ^NSString *(unsigned int q95_kr) {
+            switch (q95_kr) {
+                case 0x00000000u: return @"KERN_SUCCESS";
+                case 0x00000001u: return @"KERN_INVALID_ADDRESS";
+                case 0x00000002u: return @"KERN_PROTECTION_FAILURE";
+                case 0x00000004u: return @"KERN_INVALID_ARGUMENT";
+                case 0x00000005u: return @"KERN_FAILURE";
+                case 0x00000008u: return @"KERN_NO_ACCESS";
+                case 0x0000000Fu: return @"KERN_INVALID_NAME";
+                case 0x00000010u: return @"KERN_INVALID_TASK";
+                case 0x00000012u: return @"KERN_INVALID_VALUE";
+                case 0x0000002Eu: return @"KERN_NOT_SUPPORTED";
+                case 0x00000035u: return @"KERN_DENIED";
+                case 0x10000003u: return @"MACH_SEND_INVALID_DEST";
+                case 0xE0000001u: return @"kIOReturnInvalid";
+                case 0xE00002BCu: return @"kIOReturnError";
+                case 0xE00002BDu: return @"kIOReturnNoMemory";
+                case 0xE00002BEu: return @"kIOReturnNoResources";
+                case 0xE00002BFu: return @"kIOReturnIPCError";
+                case 0xE00002C0u: return @"kIOReturnNoDevice";
+                case 0xE00002C1u: return @"kIOReturnNotPrivileged";
+                case 0xE00002C2u: return @"kIOReturnBadArgument";
+                case 0xE00002C5u: return @"kIOReturnExclusiveAccess";
+                case 0xE00002C6u: return @"kIOReturnBadMessageID";
+                case 0xE00002C7u: return @"kIOReturnUnsupported";
+                case 0xE00002C9u: return @"kIOReturnInternalError";
+                case 0xE00002CAu: return @"kIOReturnIOError";
+                case 0xE00002CDu: return @"kIOReturnNotOpen";
+                case 0xE00002D0u: return @"kIOReturnNotAligned";
+                case 0xE00002D5u: return @"kIOReturnBusy";
+                case 0xE00002D6u: return @"kIOReturnTimeout";
+                case 0xE00002D7u: return @"kIOReturnOffline";
+                case 0xE00002D8u: return @"kIOReturnNotReady";
+                case 0xE00002D9u: return @"kIOReturnNotAttached";
+                case 0xE00002DBu: return @"kIOReturnNoSpace";
+                case 0xE00002E1u: return @"kIOReturnMessageTooLarge";
+                // NotPermitted es el codigo de kIOUCForegroundOnly en el camino legado: se evalua
+                // ANTES de la aridad, asi que en segundo plano seria un artefacto del ciclo de
+                // vida de la app y no una propiedad del driver. Por eso se cuenta aparte y por
+                // eso NO cuenta como cuerpo ejecutado.
+                case 0xE00002E2u: return @"kIOReturnNotPermitted";
+                case 0xE00002E6u: return @"kIOReturnUnsupportedMode";
+                case 0xE00002E7u: return @"kIOReturnUnderrun";
+                case 0xE00002E8u: return @"kIOReturnOverrun";
+                case 0xE00002E9u: return @"kIOReturnDeviceError";
+                case 0xE00002EAu: return @"kIOReturnNoCompletion";
+                case 0xE00002EBu: return @"kIOReturnAborted";
+                case 0xE00002F0u: return @"kIOReturnNotFound";
+                default: break;
+            }
+            if (((q95_kr >> 26) & 0x3Fu) == 0x38u) {
+                return [NSString stringWithFormat:@"iokit_err(sub=0x%x,code=0x%x)",
+                        (unsigned int)((q95_kr >> 14) & 0xFFFu), (unsigned int)(q95_kr & 0x3FFFu)];
+            }
+            return @"UNKNOWN";
+        };
+
+        // FNV-1a de 64 bits. Sobre una region VACIA devuelve la base 0xCBF29CE484222325, que es
+        // una CONSTANTE y no una medida: por eso el registro publica cadena vacia cuando la
+        // capacidad declarada es cero, en vez de publicar un hash que nadie puede leer como
+        // contenido pero que se une igual que si lo fuera.
+        uint64_t (^q95_fnv1a_raw)(const unsigned char *, size_t) = ^uint64_t(const unsigned char *q95_p, size_t q95_n) {
+            uint64_t q95_hv = 0xCBF29CE484222325ULL;
+            if (q95_p != NULL) {
+                for (size_t q95_i = 0; q95_i < q95_n; q95_i++) {
+                    q95_hv ^= (uint64_t)q95_p[q95_i];
+                    q95_hv *= 0x100000001B3ULL;
+                }
+            }
+            return q95_hv;
+        };
+        NSString *(^q95_fnv1a)(const unsigned char *, size_t) = ^NSString *(const unsigned char *q95_p, size_t q95_n) {
+            return [NSString stringWithFormat:@"%016llX", (unsigned long long)q95_fnv1a_raw(q95_p, q95_n)];
+        };
+
+        // El bufer de hex es UNO SOLO, vivo toda la corrida, por el criterio de "un camino de
+        // fallo en vez de 847": un array local de 2049 bytes dentro de este bloque seria un marco
+        // que crece cada vez que alguien suba Q95_HEX_BYTES, y un malloc por llamada anadiria un
+        // camino de fallo y un free por cada retorno del helper a cambio de nada.
+        NSString *(^q95_hex)(const unsigned char *, size_t) = ^NSString *(const unsigned char *q95_p, size_t q95_n) {
+            if (q95_p == NULL || q95_n == 0 || q95_hexbuf == NULL) { return @""; }
+            const char q95_nib[] = "0123456789ABCDEF";
+            size_t q95_lim = (q95_n < (size_t)Q95_HEX_BYTES) ? q95_n : (size_t)Q95_HEX_BYTES;
+            for (size_t q95_i = 0; q95_i < q95_lim; q95_i++) {
+                q95_hexbuf[q95_i * 2]     = q95_nib[(q95_p[q95_i] >> 4) & 0x0Fu];
+                q95_hexbuf[q95_i * 2 + 1] = q95_nib[q95_p[q95_i] & 0x0Fu];
+            }
+            q95_hexbuf[q95_lim * 2] = '\0';
+            NSString *q95_out = [NSString stringWithUTF8String:q95_hexbuf];
+            return (q95_out != nil) ? q95_out : @"";
+        };
+
+        // Solo ASCII imprimible, para cualquier cosa que entre en una cadena JSON. Un byte crudo
+        // de sysctl fuera de [0x20,0x7E] pasa a punto; la cadena se corta en el primer NUL porque
+        // el sysctl devuelve una cadena C dentro de un bufer envenenado, y arrastrar cincuenta y
+        // tantos bytes de veneno dentro de una clave publicada seria ruido disfrazado de dato.
+        NSString *(^q95_ascii)(const unsigned char *, size_t) = ^NSString *(const unsigned char *q95_p, size_t q95_n) {
+            if (q95_p == NULL || q95_n == 0) { return @""; }
+            size_t q95_lim = (q95_n < (size_t)128u) ? q95_n : (size_t)128u;
+            char q95_tmp[129];
+            size_t q95_w = 0;
+            for (size_t q95_i = 0; q95_i < q95_lim; q95_i++) {
+                unsigned char q95_c = q95_p[q95_i];
+                if (q95_c == 0) { break; }
+                q95_tmp[q95_w++] = (q95_c >= 0x20 && q95_c <= 0x7E) ? (char)q95_c : '.';
+            }
+            q95_tmp[q95_w] = '\0';
+            NSString *q95_out = [NSString stringWithUTF8String:q95_tmp];
+            return (q95_out != nil) ? q95_out : @"";
+        };
+
+        // Un byte en el offset i lo escribio EL KERNEL si y solo si buf[i] != veneno, y eso es
+        // cierto POR CONSTRUCCION porque el bufer entero se repinta con el veneno justo antes de
+        // cada llamada. Nada probabilistico. El punto ciego de este predicado -- un driver que
+        // escriba exactamente el valor del veneno -- es el que cierra el predicado de IGUALDAD
+        // de E6, que compara dos lecturas con venenos distintos.
+        long (^q95_diff_count)(const unsigned char *, size_t, unsigned char) =
+            ^long(const unsigned char *q95_p, size_t q95_n, unsigned char q95_poison) {
+            if (q95_p == NULL) { return 0L; }
+            long q95_d = 0L;
+            for (size_t q95_i = 0; q95_i < q95_n; q95_i++) { if (q95_p[q95_i] != q95_poison) { q95_d++; } }
+            return q95_d;
+        };
+
+        // Sustituye los dos separadores de la clave canonica por un guion bajo. Sin esto, una
+        // clase cuyo nombre lleve un guion partiria la clave por un sitio que el parser del
+        // cursor leeria como frontera de campo.
+        NSString *(^q95_clean)(NSString *) = ^NSString *(NSString *q95_s) {
+            if (q95_s == nil || [q95_s length] == 0) { return @"VACIO"; }
+            NSString *q95_o = [q95_s stringByReplacingOccurrencesOfString:@"-" withString:@"_"];
+            q95_o = [q95_o stringByReplacingOccurrencesOfString:@"|" withString:@"_"];
+            return [q95_o stringByReplacingOccurrencesOfString:@" " withString:@"_"];
+        };
+
+        // ---- clasificacion de bandas -----------------------------------------------------------
+        // LOS SEIS PREDICADOS, EN ESTE ORDEN Y CON ESTAS CONSTANTES. Mascara y comparando siempre
+        // casados: este fichero carga veintiseis sitios escritos (v & 0xFFFFFF0000000000) ==
+        // 0xFFFFFFF000000000, cuya mascara borra los bits 39..36 que el comparando exige, o sea
+        // insatisfacibles, y todo recuento alimentado por ellos es CERO POR CONSTRUCCION. JB95 no
+        // hereda ninguno.
+        // EL ORDEN NO SE INVIERTE. Las clases 3 y 4 son ruido y se descartan ANTES de probar las
+        // bandas; sin eso, cualquier valor con extension de signo entraria en la clase 1. PERO EL
+        // DESCARTE NO ES SILENCIOSO: la region de la clase 4 (bits 32..63 todo unos) es subconjunto
+        // ESTRICTO de la de la clase 1 (bits 36..63 todo unos), asi que el return 4 se come 4 GiB
+        // exactos de la ventana de la clase 1, y por eso hay contadores cls3 y cls4.
+        // La clase 5 es TRIAJE, NUNCA UN ACIERTO: viene de otra version de iOS sobre otro silicio.
+        int (^q95_classify)(uint64_t) = ^int(uint64_t q95_v) {
+            if (q95_v == 0ULL) { return 0; }
+            if (q95_v == 0xFFFFFFFFFFFFFFFFULL) { return 3; }                             /* ruido de todo unos */
+            if ((q95_v & 0xFFFFFFFF00000000ULL) == 0xFFFFFFFF00000000ULL) { return 4; }   /* extension de signo */
+            if ((q95_v & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL) { return 1; }   /* banda de texto */
+            if ((q95_v & 0xFFFFFF0000000000ULL) == 0xFFFFFE0000000000ULL) { return 2; }   /* banda de datos */
+            if ((q95_v & 0xFFFFFF0000000000ULL) == 0xFFFFFF0000000000ULL &&
+                (q95_v & 0x000000FF00000000ULL) >= 0x000000E000000000ULL) { return 5; }   /* triaje, CANDIDATO */
+            return 0;
+        };
+        NSString *(^q95_class_name)(int) = ^NSString *(int q95_c) {
+            switch (q95_c) {
+                case 0: return @"none";
+                case 1: return @"kernel-text-band";
+                case 2: return @"kernel-data-band";
+                case 3: return @"all-ones-noise";
+                case 4: return @"sign-extension-noise";
+                case 5: return @"a15-observed-band-CANDIDATE";
+                default: break;
+            }
+            return @"OUT-OF-RANGE";
+        };
+
+        // STRIP DE PAC. En este aparato (A15 / T8110, paginas de 16 KB) el recorrido de TTBR1 es
+        // una VA de 47 bits (TCR_EL1.T1SZ = 17), asi que el bit mas bajo del campo PAC es
+        // 64 - 47 = 47: EL BIT 47 ES PAC, NO DIRECCION. La mascara es por tanto
+        // | 0xFFFF800000000000ULL y NUNCA | 0xFFFF000000000000ULL, que dejaria el bit 47 al azar
+        // del PAC y perderia la mitad de los punteros reales. NO se "mejora" a
+        // __builtin_ptrauth_strip: esta app se compila arm64 y NO arm64e, asi que el intrinseco
+        // compila a un no-op y el codigo diria que hace algo que no hace.
+        // EL LLAMANTE CONSERVA LA RAMA, 1 (texto) o 2 (datos), porque las tasas de falso positivo
+        // de las dos son distintas: la de texto deja 11 bits libres tras el OR y la de datos 7.
+        int (^q95_pac_band)(uint64_t) = ^int(uint64_t q95_raw) {
+            uint64_t q95_s = q95_raw | 0xFFFF800000000000ULL;
+            if ((q95_s & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL) { return 1; }
+            if ((q95_s & 0xFFFFFF0000000000ULL) == 0xFFFFFE0000000000ULL) { return 2; }
+            return 0;
+        };
+
+        // LA REGLA DURA, SIN EXCEPCIONES: clase 1 o 2 es ACIERTO; clase 5 es CANDIDATO; clase 0
+        // con pac_band != 0 es CANDIDATO. Un candidato se reporta con su valor CRUDO, su valor
+        // tras el strip, su offset y la clave de su celda, y NUNCA CUENTA COMO ACIERTO, NUNCA
+        // ALIMENTA NINGUNA COMPUERTA y NUNCA alimenta ninguna variable de "mejor puntero".
+        // Forzar diecisiete bits a uno sobre datos arbitrarios FABRICA coincidencias: el double
+        // corriente 0x400FFFF012345678 pasa a 0xFFFFFFF012345678 y supera la prueba de banda de
+        // texto. Este proyecto ya publico un bestPtr fabricado exactamente asi.
+        // NO EXISTEN bestPtr, bestKernPtr NI kaslrSlide EN JB95, POR DISENO.
+        // NO SE INFIERE NINGUN DESLIZAMIENTO DE KASLR, NI AQUI NI EN EL PIE.
+        NSMutableArray *q95_cands = [NSMutableArray array];
+        // El parametro q95_cspan dice de QUE span viene el offset: "struct" o "escalar". Sin el,
+        // un candidato hallado en una ranura escalar se publicaba con offset outB + i*8, que es
+        // la LONGITUD de un span sumada al desplazamiento dentro de OTRO: un lector que cruzara
+        // ese offset con el campo hex, que cubre solo el bufer de struct, aterrizaria fuera de
+        // la region o sobre un byte que no tiene nada que ver. El propio barrido prohibe esa
+        // aritmetica a caballo de la costura; publicarla era cometerla para localizar.
+        void (^q95_add_cand)(NSString *, long, uint64_t, int, NSString *) =
+            ^(NSString *q95_ckey, long q95_coff, uint64_t q95_craw, int q95_cbranch,
+              NSString *q95_cspan) {
+            if ([q95_cands count] >= (NSUInteger)Q95_CAND_MAX) { q95_cands_dropped++; return; }
+            NSMutableDictionary *q95_c = [NSMutableDictionary dictionary];
+            q95_c[@"key"] = (q95_ckey != nil) ? q95_ckey : @"";
+            q95_c[@"off"] = @((long long)q95_coff);
+            // Los valores de 64 bits van como CADENAS hex y no como NSNumber: un unsigned long
+            // long por encima de 2^53 NO SOBREVIVE un viaje por JSON sin perder bits, y un
+            // candidato con bits perdidos no es atribuible a nada.
+            q95_c[@"raw"]      = [NSString stringWithFormat:@"0x%016llX", (unsigned long long)q95_craw];
+            q95_c[@"stripped"] = [NSString stringWithFormat:@"0x%016llX",
+                                  (unsigned long long)(q95_craw | 0xFFFF800000000000ULL)];
+            q95_c[@"branch"]   = @(q95_cbranch);
+            q95_c[@"span"]     = (q95_cspan != nil) ? q95_cspan : @"desconocido";
+            [q95_cands addObject:q95_c];
+        };
+
+        // El veneno de la celda en curso. La firma de q95_scan_bands no lo lleva, pero el
+        // denominador windows_written necesita saberlo. UN SOLO HILO (regla dura del encargo) y
+        // UN SOLO LLAMANTE (q95_run_cell, que lo fija justo antes) hacen que este cursor sea
+        // seguro sin ninguna disciplina de reentrada.
+        __block unsigned char q95_scan_poison = Q95_POISON_A;
+
+        // ---- barrido de bandas, con contadores y atribucion -------------------------------------
+        // Paso 4 y no 8, y memcpy en vez de cast: una estructura real de IOKit pone a menudo un
+        // uint32 justo delante de un puntero de 64 bits, asi que un paso de 8 lee ese puntero
+        // partido entre dos ventanas y no lo ve nunca; y una carga de 64 bits desalineada a traves
+        // de uint64_t* es COMPORTAMIENTO INDEFINIDO. El barrido para en la ultima posicion con
+        // off + 8 <= len, de modo que los bytes finales de una longitud que no es multiplo de 4 NO
+        // SE CLASIFICAN NUNCA: se devuelven en tail para que el pie publique el deficit en vez de
+        // dejar que la palabra "examinada" lo esconda.
+        // ESTO BARRE UN SPAN CADA VEZ, NUNCA EL DE STRUCT Y EL DE ESCALARES CONCATENADOS. Una
+        // ventana a caballo de esa costura serian cuatro bytes de struct pegados a cuatro de
+        // escalar: un valor de 64 bits QUE NO EXISTE EN NINGUN SITIO, con probabilidad real de
+        // caer en banda. Eso es un acierto fabricado.
+        // windows_written es el DENOMINADOR EXIGIDO: cuenta las ventanas con al menos un byte
+        // distinto del veneno. Un cero de banda sin el no es una medida.
+        void (^q95_scan_bands)(const unsigned char *, size_t, NSString *, NSMutableDictionary *) =
+            ^(const unsigned char *q95_p, size_t q95_len, NSString *q95_ckey, NSMutableDictionary *q95_acc) {
+            if (q95_p == NULL || q95_acc == nil) { return; }
+            void (^q95_bump)(NSString *, long) = ^(NSString *q95_n, long q95_v) {
+                NSNumber *q95_old = (NSNumber *)q95_acc[q95_n];
+                q95_acc[q95_n] = @(((q95_old != nil) ? [q95_old longValue] : 0L) + q95_v);
+            };
+            long q95_b1 = 0L, q95_b2 = 0L, q95_c3 = 0L, q95_c4 = 0L, q95_c5 = 0L;
+            long q95_pa1 = 0L, q95_pa2 = 0L, q95_win = 0L, q95_winw = 0L, q95_tail = 0L;
+            size_t q95_off = 0;
+            while (q95_off + 8 <= q95_len) {
+                uint64_t q95_w = 0ULL;
+                memcpy(&q95_w, q95_p + q95_off, 8);
+                q95_win++;
+                int q95_written = 0;
+                for (size_t q95_k = 0; q95_k < 8; q95_k++) {
+                    if (q95_p[q95_off + q95_k] != q95_scan_poison) { q95_written = 1; break; }
+                }
+                if (q95_written) { q95_winw++; }
+                int q95_cl = q95_classify(q95_w);
+                if (q95_cl == 1)      { q95_b1++; }
+                else if (q95_cl == 2) { q95_b2++; }
+                else if (q95_cl == 3) { q95_c3++; }
+                else if (q95_cl == 4) { q95_c4++; }
+                else if (q95_cl == 5) { q95_c5++; }
+                else {
+                    int q95_br = q95_pac_band(q95_w);
+                    if (q95_br == 1)      { q95_pa1++; q95_add_cand(q95_ckey, (long)q95_off, q95_w, 1, @"struct"); }
+                    else if (q95_br == 2) { q95_pa2++; q95_add_cand(q95_ckey, (long)q95_off, q95_w, 2, @"struct"); }
+                }
+                q95_off += 4;
+            }
+            if (q95_len >= 8) { q95_tail = (long)(q95_len - ((q95_len - 8) / 4) * 4 - 8); }
+            else              { q95_tail = (long)q95_len; }
+            q95_bump(@"band1", q95_b1);
+            q95_bump(@"band2", q95_b2);
+            q95_bump(@"cls3",  q95_c3);
+            q95_bump(@"cls4",  q95_c4);
+            q95_bump(@"cls5",  q95_c5);
+            q95_bump(@"pac1",  q95_pa1);
+            q95_bump(@"pac2",  q95_pa2);
+            q95_bump(@"windows", q95_win);
+            q95_bump(@"windows_written", q95_winw);
+            q95_bump(@"tail", q95_tail);
+        };
+
+        // ---- libro mayor y contadores por selector ----------------------------------------------
+        // NO LLEVAN __block Y ESA ES LA RAZON: son punteros a objetos mutables que se MUTAN y no
+        // se REASIGNAN nunca. Quien necesite vaciarlos usa removeAllObjects.
+        // Y SON DICCIONARIOS Y NO ARRAYS DE C POR UN MOTIVO DURO: un literal de bloque no puede
+        // capturar un array de C, y estos contadores los leen y escriben bloques anidados
+        // (q95_run_cell, q95_after_cell) y las dos regiones siguientes.
+        NSMutableArray      *q95_ledger      = [NSMutableArray array];
+        NSMutableDictionary *q95_masks       = [NSMutableDictionary dictionary];
+        NSMutableDictionary *q95_blobs       = [NSMutableDictionary dictionary];
+        NSMutableDictionary *q95_key_seen    = [NSMutableDictionary dictionary];  // base -> ordinal
+        NSMutableDictionary *q95_shape_rep   = [NSMutableDictionary dictionary];  // base -> llamadas hechas
+        NSMutableDictionary *q95_exec        = [NSMutableDictionary dictionary];  // sel -> cuerpos observados
+        NSMutableDictionary *q95_cmd         = [NSMutableDictionary dictionary];  // sel -> puntos de comando
+        NSMutableDictionary *q95_cells       = [NSMutableDictionary dictionary];  // sel -> celdas totales
+        NSMutableDictionary *q95_success     = [NSMutableDictionary dictionary];  // sel -> KERN_SUCCESS
+        NSMutableDictionary *q95_frozen      = [NSMutableDictionary dictionary];  // sel -> congelado
+        NSMutableDictionary *q95_cmd_points  = [NSMutableDictionary dictionary];  // "sel|punto" -> 1
+        NSMutableDictionary *q95_poison_set  = [NSMutableDictionary dictionary];  // base envenenada -> motivo
+        NSMutableDictionary *q95_window_hashes = [NSMutableDictionary dictionary];// hash -> veces
+        NSMutableDictionary *q95_wx_seen     = [NSMutableDictionary dictionary];  // familia -> primer kr
+        NSMutableDictionary *q95_med_us      = [NSMutableDictionary dictionary];  // sel -> lista de dur_us
+        NSMutableArray      *q95_dur_c2      = [NSMutableArray array];
+        NSMutableArray      *q95_dur_c7      = [NSMutableArray array];
+        NSMutableArray      *q95_dur_disp    = [NSMutableArray array];
+        // Tupla por etapa: intentadas y ejecutadas se cuentan EN EL SITIO DE LLAMADA, y las
+        // saltadas se DERIVAN restando, de modo que la identidad de suma se cumple por
+        // construccion y no por disciplina de quien escriba la proxima etapa.
+        NSMutableDictionary *q95_stage_try   = [NSMutableDictionary dictionary];
+        NSMutableDictionary *q95_stage_exe   = [NSMutableDictionary dictionary];
+        // q95_blobs y q95_masks NO ENTRAN EN results NI EN NINGUN CHECKPOINT. REGLA DURA: un solo
+        // NSData perdido en results tiraria el fichero entero, porque isr_checkpoint protege con
+        // +isValidJSONObject: y results es COMPARTIDO con vectores hermanos de este fichero.
+        int (^q95_cnt_get)(NSMutableDictionary *, uint32_t) = ^int(NSMutableDictionary *q95_d, uint32_t q95_k) {
+            NSNumber *q95_v = (NSNumber *)q95_d[@(q95_k)];
+            return (q95_v != nil) ? [q95_v intValue] : 0;
+        };
+        void (^q95_cnt_inc)(NSMutableDictionary *, uint32_t, int) = ^(NSMutableDictionary *q95_d, uint32_t q95_k, int q95_by) {
+            NSNumber *q95_v = (NSNumber *)q95_d[@(q95_k)];
+            q95_d[@(q95_k)] = @(((q95_v != nil) ? [q95_v intValue] : 0) + q95_by);
+        };
+
+        // =================================================================================
+        // ===== E0 - IDENTIFICACION DEL INTERLOCUTOR. CERO LLAMADAS AL USER CLIENT. =====
+        // =================================================================================
+
+        // ---- E0.0 comprobacion de rejilla: el selector excluido no puede estar en ningun array -
+        // No se puede hacer con _Static_assert porque en C un elemento de un array static const
+        // NO es una expresion constante entera, asi que la comprobacion es de tiempo de ejecucion
+        // y va ANTES de abrir nada. Es la tercera red del selector 1, detras del rechazo R0 y de
+        // las guardias de los bucles de etapa. Solo recorre arrays de SELECTORES: los arrays de
+        // pares (k,m) contienen el valor 1 como CUENTA de escalares, que no es un selector.
+        {
+            int q95_mal = 0;
+            for (int q95_i = 0; q95_i < Q95_SEL31_N; q95_i++) {
+                if (q95_fp_sel31[q95_i] == q95_fp_excluido) { q95_mal++; }
+            }
+            for (int q95_i = 0; q95_i < Q95_L_N; q95_i++) {
+                if (q95_fp_L[q95_i] == q95_fp_excluido) { q95_mal++; }
+            }
+            for (int q95_i = 0; q95_i < Q95_L7_N; q95_i++) {
+                if (q95_fp_L7[q95_i] == q95_fp_excluido) { q95_mal++; }
+            }
+            for (int q95_i = 0; q95_i < Q95_OOR_N; q95_i++) {
+                if (q95_fp_oor[q95_i] == q95_fp_excluido) { q95_mal++; }
+            }
+            if (q95_fp_s11 == q95_fp_excluido) { q95_mal++; }
+            if (q95_mal != 0) {
+                q95_halt = YES;
+                w95_rejilla_corrupta = 1;
+                w95_excluido_tocado  = 1;
+                q95_emit([NSString stringWithFormat:
+                          @"JB95: *** FATAL la rejilla nombra el selector excluido %u en %d sitios. Corrida abortada antes de abrir nada. ***",
+                          (unsigned)q95_fp_excluido, q95_mal]);
+            }
+        }
+
+        // ---- E0.1 inventario de informes de panico -------------------------------------------
+        // Lo que la app puede listar de verdad es SU PROPIO contenedor. El directorio del sistema
+        // /var/mobile/Library/Logs/CrashReporter NO ES LEGIBLE desde el sandbox, y decir lo
+        // contrario seria publicar un cero que nadie midio. Se publica NOT_READABLE y se escribe
+        // la instruccion al usuario, que cuesta CERO llamadas y es el segundo artefacto duradero
+        // del experimento: un informe panic-full-*.ips nombra el hilo culpable y a menudo la
+        // extension, cosa que el cursor no puede decir.
+        {
+            NSFileManager *q95_fm = [NSFileManager defaultManager];
+            NSString *q95_sysdir = @"/var/mobile/Library/Logs/CrashReporter";
+            if ([q95_fm isReadableFileAtPath:q95_sysdir]) {
+                NSArray *q95_ls = [q95_fm contentsOfDirectoryAtPath:q95_sysdir error:nil];
+                if (q95_ls != nil) {
+                    k95_panic_dir     = q95_sysdir;
+                    k95_panic_previos = (long)[q95_ls count];
+                } else {
+                    k95_panic_dir = @"NOT_READABLE";
+                }
+            } else {
+                k95_panic_dir = @"NOT_READABLE";
+            }
+            q95_emit([NSString stringWithFormat:@"JB95-E0: directorio de panicos = %@ (informes previos = %ld)",
+                      k95_panic_dir, k95_panic_previos]);
+            q95_emit(@"JB95-E0: ANTES DE PULSAR, anota en Ajustes > Privacidad y seguridad > Analisis y mejoras > Datos de analisis que informes panic-full-*.ips hay YA.");
+            q95_emit(@"JB95-E0: un informe nuevo tras la corrida nombra el hilo culpable y a menudo la extension; el cursor nombra la celda. Los dos juntos cierran la pregunta.");
+        }
+
+        // ---- E0.2 identidad de la corrida: arranque, version, compilacion ---------------------
+        // kern.boottime es CTLTYPE_STRUCT "S,timeval". Para un proceso de 64 bits sysctl_boottime
+        // emite struct user64_timeval {int64 tv_sec; int32 tv_usec;} = 16 bytes, identica byte a
+        // byte a la struct timeval de userspace arm64. oldlen es IN/OUT y se reinicializa antes de
+        // la llamada. ESTE ES EL PRIMERO DE LOS TRES SYSCTL DE TODA LA CORRIDA.
+        // El boottime no es decoracion: tras un reinicio cambia, asi que el ultimo PRE del cursor
+        // con el boottime VIEJO y sin su POST es, sin ambiguedad, la celda que mato al aparato,
+        // aunque el fichero lleve varias corridas en modo apendice.
+        __block long long q95_boottime_sec = -1LL;
+        {
+            struct timeval q95_btv;
+            memset(&q95_btv, 0, sizeof(q95_btv));
+            size_t q95_btlen = sizeof(q95_btv);
+            errno = 0;
+            int q95_bt_rc = sysctlbyname("kern.boottime", &q95_btv, &q95_btlen, NULL, 0);
+            int q95_bt_e  = errno;   // capturado de inmediato: cualquier llamada posterior lo pisa
+            if (q95_bt_rc == 0 && q95_btlen >= sizeof(q95_btv)) {
+                q95_boottime_sec = (long long)q95_btv.tv_sec;
+            } else {
+                q95_emit([NSString stringWithFormat:@"JB95-E0: kern.boottime NO LEIDO (rc=%d errno=%d oldlen=%lu). boottime=-1.",
+                          q95_bt_rc, q95_bt_e, (unsigned long)q95_btlen]);
+            }
+        }
+        // La version del sistema se lee por UIKit y por NSProcessInfo, NO por sysctl: kern.osversion
+        // seria un cuarto sysctl y el alcance declara tres.
+        __block NSString *q95_ios_ver = @"UNKNOWN";
+        __block NSString *q95_ios_build = @"UNKNOWN";
+        {
+            NSString *q95_v = [[UIDevice currentDevice] systemVersion];
+            if (q95_v != nil && [q95_v length] > 0) { q95_ios_ver = q95_clean(q95_v); }
+            NSString *q95_b = [[NSProcessInfo processInfo] operatingSystemVersionString];
+            if (q95_b != nil && [q95_b length] > 0) { q95_ios_build = q95_clean(q95_b); }
+        }
+
+        // ---- E0.3 apertura de la conexion, generacion 1 ----------------------------------------
+        // kIOMainPortDefault esta documentado como sinonimo de NULL, asi que 0 es la escritura
+        // portatil y el renombrado kIOMasterPortDefault/kIOMainPortDefault no entra aqui.
+        const unsigned int q95_mainport = (unsigned int)0;
+        const unsigned int q95_selftask = mach_task_self();
+        __block unsigned int  q95_conn_g1    = 0;
+        __block unsigned int  q95_conn_g2    = 0;      // la abre la region 3, en E7
+        __block kern_return_t q95_kr_open_g1 = KERN_FAILURE;
+        __block kern_return_t q95_kr_open_g2 = KERN_FAILURE;
+        __block NSString *q95_cls_provider   = @"<unknown>";
+        // NOT_EVALUATED y UNKNOWN_BY_MEASUREMENT son DOS HECHOS DISTINTOS y no se colapsan: "lo
+        // intentamos y el kernel no nos dio el nombre" es ignorancia MEDIDA, y "no habia conexion
+        // que preguntar" no se midio. El valor inicial es el segundo.
+        __block NSString *q95_cls_userclient = @"NOT_EVALUATED";
+
+        // El drenaje del iterador SUELTA ANTES de probar el limite: la forma obvia
+        // while ((extra = next()) != 0 && drain < N) toma una referencia del objeto que rompe el
+        // limite y sale sin soltarla, o sea un puerto mach filtrado en el mismo bucle cuyo trabajo
+        // es la disciplina de release.
+        unsigned int (^q95_open_target)(const char *, uint32_t, kern_return_t *, NSString **) =
+            ^unsigned int(const char *q95_cls, uint32_t q95_type, kern_return_t *q95_krout, NSString **q95_clsout) {
+            if (q95_krout) { *q95_krout = KERN_FAILURE; }
+            if (q95_symbols_ok == 0) { return 0; }
+            CFMutableDictionaryRef q95_dict = q95_f_match(q95_cls);
+            if (q95_dict == NULL) { return 0; }
+            unsigned int q95_iter = 0;
+            unsigned int q95_svc  = 0;
+            // IOServiceGetMatchingServices consume una referencia del diccionario.
+            kern_return_t q95_krm = q95_f_getsvcs(q95_mainport, q95_dict, &q95_iter);
+            if (q95_krm == KERN_SUCCESS && q95_iter != 0) {
+                q95_svc = q95_f_next(q95_iter);
+                // IOObjectGetClass SOBRE EL io_service_t: el nombre que sale de aqui es el del
+                // PROVEEDOR, no el del user client. Confundirlos es el error que una region
+                // anterior de este fichero ya cometio publicando el proveedor como "clase".
+                if (q95_svc != 0 && q95_f_objclass != NULL && q95_clsout != NULL) {
+                    char q95_cname[128];
+                    memset(q95_cname, 0, sizeof(q95_cname));
+                    if (q95_f_objclass(q95_svc, q95_cname) == KERN_SUCCESS) {
+                        q95_cname[sizeof(q95_cname) - 1] = '\0';
+                        NSString *q95_cs = [NSString stringWithUTF8String:q95_cname];
+                        if (q95_cs != nil) { *q95_clsout = q95_cs; }
+                    }
+                }
+                unsigned int q95_extra = 0;
+                int q95_drain = 0;
+                while ((q95_extra = q95_f_next(q95_iter)) != 0) {
+                    q95_f_release(q95_extra);
+                    q95_drain++;
+                    if (q95_drain >= 1024) { break; }
+                }
+                q95_f_release(q95_iter);
+            } else if (q95_iter != 0) {
+                q95_f_release(q95_iter);
+            }
+            if (q95_svc == 0) { return 0; }
+            unsigned int q95_conn = 0;
+            kern_return_t q95_kro = q95_f_open(q95_svc, q95_selftask, q95_type, &q95_conn);
+            if (q95_krout) { *q95_krout = q95_kro; }
+            q95_f_release(q95_svc);
+            if (q95_kro != KERN_SUCCESS || q95_conn == 0) {
+                // Un IOServiceOpen que falla y aun asi devuelve un handle no nulo filtra ese
+                // puerto si no se cierra aqui.
+                if (q95_conn != 0) { q95_f_close(q95_conn); }
+                return 0;
+            }
+            return q95_conn;
+        };
+
+        if (q95_halt == NO && !isr_stopped()) {
+            q95_conn_g1 = q95_open_target(q95_fp_targets[0], q95_fp_uc_type, &q95_kr_open_g1, &q95_cls_provider);
+        }
+        // LAS LINEAS DE CABECERA SE EMITEN SIEMPRE, tambien con la compuerta caida: si viven
+        // dentro del if, una corrida fallida no publica el estado de la conexion, que es justo lo
+        // que hay que saber. Sin intento, conn = 0 y kr es el KERN_FAILURE inicial.
+        q95_emit([NSString stringWithFormat:@"JB95-E0: %s t%u conn=%u kr=0x%08X %@ proveedor=%@",
+                  q95_fp_targets[0], (unsigned)q95_fp_uc_type, q95_conn_g1,
+                  (unsigned int)q95_kr_open_g1, q95_decode((unsigned int)q95_kr_open_g1), q95_cls_provider]);
+        // SE INTENTA ADEMAS sobre el io_connect_t, Y SE ESPERA QUE FALLE: la corrida JB90-E de
+        // este aparato dejo escrito que la clase del user client "is context only and is NOT
+        // observable from userspace". Lo que se publica entonces es la IGNORANCIA MEDIDA, no una
+        // hipotesis: ninguna lectura externa sobre el nombre del user client se escribe ni en el
+        // codigo ni en results.
+        if (q95_conn_g1 != 0 && q95_f_objclass != NULL) {
+            q95_cls_userclient = @"UNKNOWN_BY_MEASUREMENT";   // intentado; se sobrescribe si acierta
+            char q95_uname[128];
+            memset(q95_uname, 0, sizeof(q95_uname));
+            if (q95_f_objclass(q95_conn_g1, q95_uname) == KERN_SUCCESS) {
+                q95_uname[sizeof(q95_uname) - 1] = '\0';
+                NSString *q95_us = [NSString stringWithUTF8String:q95_uname];
+                if (q95_us != nil && [q95_us length] > 0) { q95_cls_userclient = q95_us; }
+            }
+            q95_emit([NSString stringWithFormat:@"JB95-E0: clase del USER CLIENT = %@ (IOObjectGetClass sobre io_connect_t)",
+                      q95_cls_userclient]);
+        } else {
+            q95_emit(@"JB95-E0: clase del USER CLIENT = NOT_EVALUATED: no se intento IOObjectGetClass (sin conexion o sin simbolo).");
+        }
+
+        // ---- E0.4 LA COMPUERTA SE DEFINE POR CONTRADICCION, NO POR IDENTIFICACION --------------
+        // Clase medida DISTINTA de la esperada -> halt antes de la primera llamada. Clase NO
+        // identificable -> se sigue, publicando la salvedad. NO_IDENTIFICADA es el resultado
+        // ESPERADO y no el excepcional, y una compuerta que parase ahi reduciria JB95 a cero
+        // llamadas en el caso mas probable. Salvedad escrita: si el driver tuviera una subclase
+        // registrada con otro nombre, esta compuerta pararia la corrida; se prefiere parar y que
+        // un humano lea el nombre medido a seguir contra un interlocutor que no es el declarado.
+        if (q95_halt == NO && q95_conn_g1 != 0 &&
+            [q95_cls_provider length] > 0 && ![q95_cls_provider isEqualToString:@"<unknown>"]) {
+            NSString *q95_esperada = [NSString stringWithUTF8String:q95_fp_targets[0]];
+            if (q95_esperada != nil && ![q95_cls_provider isEqualToString:q95_esperada]) {
+                q95_halt = YES;
+                q95_emit([NSString stringWithFormat:
+                          @"JB95-E0: *** CONTRADICCION: el proveedor dice ser %@ y la rejilla espera %@. Corrida abortada antes de la primera llamada. ***",
+                          q95_cls_provider, q95_esperada]);
+            }
+        }
+        if (q95_halt == NO && (q95_kr_open_g1 != KERN_SUCCESS || q95_conn_g1 == 0)) {
+            // No se busca ruta alternativa. Ni se midio ni fallo nada: el pie lo publicara como
+            // SCALER95_NO_CONN, que es una rama distinta de "la tabla callo".
+            q95_emit(@"JB95-E0: SCALER95_NO_CONN: el sandbox nego el scaler. Ni se midio ni fallo nada.");
+            q95_emit(@"JB95-E0: no se busca ruta alternativa: el alcance de JB95 es UN SOLO objetivo.");
+        }
+
+        // La etiqueta de objetivo entra DENTRO de la clave canonica y ademas como campo propio del
+        // registro. Sin ella, dos user clients distintos comparten espacio de claves y una union
+        // publica como hallazgo un artefacto: eso ya paso de verdad en un artefacto de este
+        // proyecto, donde celdas de IOSurfaceRoot acabaron mezcladas con celdas del scaler.
+        __block NSString *q95_tgt_label = [NSString stringWithFormat:@"%@@%@:t%u",
+                                           q95_clean(q95_cls_userclient), q95_clean(q95_cls_provider),
+                                           (unsigned)q95_fp_uc_type];
+        NSString *(^q95_target_of)(unsigned int) = ^NSString *(unsigned int q95_conn) {
+            if (q95_conn == 0)          { return @"NOCONN"; }
+            if (q95_conn == 0xFFFFFFFFu){ return @"CONEXION_INVALIDA"; }
+            if (q95_conn == q95_conn_g1 || q95_conn == q95_conn_g2) { return q95_tgt_label; }
+            return @"UNKNOWN";
+        };
+
+        // Cierre idempotente, por la misma razon que q95_free_bufs: el cierre aparece en la lista
+        // del motor y otra vez en el pie. PONE EL HANDLE A CERO, que es lo que significa
+        // idempotente aqui; por eso el pie tiene que tomar su instantanea de estado de conexion
+        // ANTES de llamarlo.
+        void (^q95_close_conns)(void) = ^{
+            if (q95_f_close != NULL) {
+                if (q95_conn_g1 != 0) { q95_f_close(q95_conn_g1); q95_conn_g1 = 0; }
+                if (q95_conn_g2 != 0) { q95_f_close(q95_conn_g2); q95_conn_g2 = 0; }
+            }
+        };
+
+        // ---- E0.5 LA HUELLA DE REJILLA, con su literal propio ----------------------------------
+        // DOS HUELLAS Y NO UNA, y el motivo es de supervivencia: la fila medida de E1 NO EXISTE
+        // cuando hay que escribir la cabecera del cursor, y la cabecera tiene que estar en disco
+        // ANTES de la primera llamada. Fundirlas haria que un panico a mitad dejase el fichero
+        // SIN NINGUNA. Esta es la de REJILLA, que cubre todo lo que es decision de compilacion;
+        // la de CORRIDA la calcula el pie.
+        // TODA REJILLA QUE SE EJECUTA VIENE DE LOS ARRAYS DE AMBITO DE FICHERO Y ENTRA AQUI. Ni un
+        // literal local. El defecto que esto evita es real y esta en este fichero: una etapa de
+        // una region anterior vive como literales locales, queda fuera de la huella, y dos
+        // corridas distintas comparten huella.
+        // LOS TOPES Y LAS CAPACIDADES ENTRAN, y eso es la correccion sobre la region anterior, que
+        // no los cubria: el tope de cuerpos ejecutados y el umbral de tiempo SON la envolvente de
+        // seguridad de este vector, y una huella que no los cubre dice que dos corridas midieron
+        // lo mismo cuando una ejecuto doce cuerpos por selector y la otra uno.
+        NSMutableString *q95_fp_src = [NSMutableString stringWithCapacity:2048];
+        [q95_fp_src appendString:@"JB95|v1"];                                           /*  1 */
+        [q95_fp_src appendFormat:@"|T%s:t%u", q95_fp_targets[0], (unsigned)q95_fp_uc_type]; /* 2 */
+        [q95_fp_src appendFormat:@"|ENTRADA_STRUCT=%d", (int)Q95_ENTRADA_STRUCT];      /*  3 */
+        [q95_fp_src appendString:@"|SEL"];                                              /*  4 */
+        for (int q95_i = 0; q95_i < Q95_SEL31_N; q95_i++) { [q95_fp_src appendFormat:@"%u,", (unsigned)q95_fp_sel31[q95_i]]; }
+        [q95_fp_src appendFormat:@"|X%u", (unsigned)q95_fp_excluido];                   /*  5 */
+        [q95_fp_src appendString:@"|L"];                                                /*  6 */
+        for (int q95_i = 0; q95_i < Q95_L_N; q95_i++) { [q95_fp_src appendFormat:@"%u,", (unsigned)q95_fp_L[q95_i]]; }
+        [q95_fp_src appendString:@"|L7"];                                               /*  7 */
+        for (int q95_i = 0; q95_i < Q95_L7_N; q95_i++) { [q95_fp_src appendFormat:@"%u,", (unsigned)q95_fp_L7[q95_i]]; }
+        [q95_fp_src appendString:@"|S15"];                                              /*  8 */
+        for (int q95_i = 0; q95_i < Q95_S15_N; q95_i++) { [q95_fp_src appendFormat:@"%zu,", q95_fp_S15[q95_i]]; }
+        [q95_fp_src appendString:@"|S8"];                                               /*  9 */
+        for (int q95_i = 0; q95_i < Q95_S8_N; q95_i++) { [q95_fp_src appendFormat:@"%zu,", q95_fp_S8[q95_i]]; }
+        [q95_fp_src appendString:@"|S5"];                                               /* 10 */
+        for (int q95_i = 0; q95_i < Q95_S5_N; q95_i++) { [q95_fp_src appendFormat:@"%zu,", q95_fp_S5[q95_i]]; }
+        [q95_fp_src appendString:@"|OUTS6"];                                            /* 11 */
+        for (int q95_i = 0; q95_i < Q95_OUTS6_N; q95_i++) { [q95_fp_src appendFormat:@"%u,", (unsigned)q95_fp_outS6[q95_i]]; }
+        [q95_fp_src appendFormat:@"|E3C%u", (unsigned)q95_fp_e3c_inS[0]];               /* 12 */
+        [q95_fp_src appendString:@"|PAIRS"];                                            /* 13 */
+        for (int q95_i = 0; q95_i < Q95_PAIRS_N; q95_i++) {
+            [q95_fp_src appendFormat:@"%u:%u,", (unsigned)q95_fp_pair_k[q95_i], (unsigned)q95_fp_pair_m[q95_i]];
+        }
+        [q95_fp_src appendString:@"|E5A"];                                              /* 14 */
+        for (int q95_i = 0; q95_i < Q95_E5A_K_N; q95_i++) { [q95_fp_src appendFormat:@"%u,", (unsigned)q95_fp_e5a_inS[q95_i]]; }
+        [q95_fp_src appendFormat:@"|FA%u,%u,%u,%u|FB%u,%u,%u,%u",                       /* 15 */
+         (unsigned)q95_fp_formA[0], (unsigned)q95_fp_formA[1], (unsigned)q95_fp_formA[2], (unsigned)q95_fp_formA[3],
+         (unsigned)q95_fp_formB[0], (unsigned)q95_fp_formB[1], (unsigned)q95_fp_formB[2], (unsigned)q95_fp_formB[3]];
+        [q95_fp_src appendFormat:@"|OOR%u,%u",                                          /* 16 */
+         (unsigned)q95_fp_oor[0], (unsigned)q95_fp_oor[1]];
+        [q95_fp_src appendFormat:@"|OOL%zu", q95_fp_ool_outB];                          /* 17 */
+        [q95_fp_src appendFormat:@"|S11_%u:%u,%u,%u,%u", (unsigned)q95_fp_s11,           /* 18 */
+         (unsigned)q95_fp_formB[0], (unsigned)q95_fp_formB[1], (unsigned)q95_fp_formB[2], (unsigned)q95_fp_formB[3]];
+        [q95_fp_src appendFormat:@"|PAIR%02X,%02X",                                     /* 19 */
+         (unsigned int)Q95_POISON_A, (unsigned int)Q95_POISON_B];
+        [q95_fp_src appendString:@"|PORD"];                                             /* 20 */
+        for (int q95_i = 0; q95_i < Q95_POISON_ORDER_N; q95_i++) {
+            [q95_fp_src appendFormat:@"%02X,", (unsigned int)q95_fp_poison_order[q95_i]];
+        }
+        /* 21: repeticiones declaradas de cada etapa. E1_REPASO=1, E2_EXTREMOS=2,
+              E6_LECTORA = las seis del orden ABBAAB, E6_MUDA=1, E7_FILAS=3. */
+        [q95_fp_src appendFormat:@"|REP%d,%d,%d,%d,%d",
+         1, 2, (int)Q95_POISON_ORDER_N, 1, 3];
+        [q95_fp_src appendFormat:@"|HEX%d", (int)Q95_HEX_BYTES];                        /* 22 */
+        [q95_fp_src appendFormat:@"|TOPES%ld,%.0f,%d,%d,%d,%d,%d,%ld,%ld,%ld,%d",       /* 23 */
+         (long)Q95_MAX_CALLS, (double)Q95_BUDGET_MS, (int)Q95_EXEC_MAX, (int)Q95_CMD_MAX,
+         (int)Q95_CELLS_PER_SEL_MAX, (int)Q95_REPEAT_MAX, (int)Q95_INVOKE_MAX,
+         (long)Q95_SLOW_US, (long)Q95_SLOW_FACTOR, (long)Q95_CKPT_EVERY, (int)Q95_LOG_CAP];
+        [q95_fp_src appendFormat:@"|CAPS%u,%u,%u,%u,%u,%u,%u",                          /* 24 */
+         (unsigned)Q95_OUT_STRUCT_CAP, (unsigned)Q95_OUT_SCALAR_CAP, (unsigned)Q95_CANARY,
+         (unsigned)Q95_CANARY_SLOTS, (unsigned)Q95_IN_STRUCT_CAP, (unsigned)Q95_IN_SCALAR_CAP,
+         (unsigned)Q95_MASK_BYTES];
+        [q95_fp_src appendFormat:@"|E6%d,%d,%d,%d",                                     /* 25 */
+         (int)Q95_E6_LECTORA_MAX, (int)Q95_E6_DESAMB_MAX, (int)Q95_E6_MUDA_MAX, (int)Q95_E6_MAX_CELLS];
+        [q95_fp_src appendFormat:@"|PUB%d,%d,%d",                                       /* 26 */
+         (int)Q95_SIG_MAX_CELLS, (int)Q95_BLOB_CELLS, (int)Q95_CAND_MAX];
+        [q95_fp_src appendFormat:@"|E6C%u,%u",                                          /* 27 */
+         (unsigned)q95_fp_e6c[0], (unsigned)q95_fp_e6c[1]];
+        [q95_fp_src appendFormat:@"|BUSQ%zu:%u,%u,%u,%u", q95_fp_busq_outB,             /* 28 */
+         (unsigned)q95_fp_busq_sel[0], (unsigned)q95_fp_busq_sel[1],
+         (unsigned)q95_fp_busq_sel[2], (unsigned)q95_fp_busq_sel[3]];
+        [q95_fp_src appendString:@"|PLAN"];                                             /* 29 */
+        for (int q95_i = 0; q95_i < 11; q95_i++) {
+            [q95_fp_src appendFormat:@"%s=%ld,", q95_fp_plan_nombres[q95_i], q95_fp_plan[q95_i]];
+        }
+        /* 30: LOS PREFIJOS CLAVADOS DE LAS CUATRO ETAPAS DE BUSQUEDA. Sin este campo, la huella
+              firmaba solo la dimension que cada etapa MUEVE y dejaba fuera las que CLAVA, que
+              son las que deciden si la etapa abre puntos de comando o no. */
+        [q95_fp_src appendFormat:@"|PREF%u,%u:%u:%u,%u:%u,%u",
+         (unsigned)q95_fp_pref_e3b[0], (unsigned)q95_fp_pref_e3b[1],
+         (unsigned)q95_fp_pref_e4[0],
+         (unsigned)q95_fp_pref_e5a[0], (unsigned)q95_fp_pref_e5a[1],
+         (unsigned)q95_fp_pref_e3c[0], (unsigned)q95_fp_pref_e3c[1]];
+        const char *q95_fp_utf8 = [q95_fp_src UTF8String];
+        // EL CENTINELA IMPORTA: si UTF8String devolviera NULL en los dos lados de una comparacion
+        // futura entre corridas, las dos huellas degeneran a la MISMA cadena y una cuarentena por
+        // huella pasaria POR CONSTRUCCION en vez de por coincidencia. Por eso se escribe un valor
+        // reconocible y no una cadena vacia.
+        __block NSString *q95_fp_grid_hex = (q95_fp_utf8 != NULL)
+            ? q95_fnv1a((const unsigned char *)q95_fp_utf8, strlen(q95_fp_utf8))
+            : @"0000000000000000";
+        NSString *q95_fp8 = ([q95_fp_grid_hex length] >= 8)
+            ? [q95_fp_grid_hex substringToIndex:8] : q95_fp_grid_hex;
+
+        q95_emit([NSString stringWithFormat:@"JB95: huella de rejilla=%@ literal=JB95|v1 pid=%d boottime=%lld epoch=%lld",
+                  q95_fp_grid_hex, (int)getpid(), q95_boottime_sec, q95_epoch_s]);
+        q95_emit([NSString stringWithFormat:@"JB95: presupuesto=%.0f ms, tope de llamadas=%ld, previstas=%ld",
+                  q95_budget_ms, (long)Q95_MAX_CALLS, q95_fp_plan[10]]);
+
+        // ---- E0.6 REANUDACION Y CELDAS ENVENENADAS ---------------------------------------------
+        // Esta es la unica pieza del arnes que NO se puede copiar de la region anterior, porque
+        // aquella arranca siempre en limpio: si el aparato muere en la celda 400, la corrida
+        // siguiente vuelve a intentar la celda 400 y VUELVE A MATARLO. Se copia en cambio de la
+        // corrida JB90-E, que si lo tiene y esta medido en este mismo aparato.
+        // Mecanica: (1) leer el cursor anterior y buscar lineas PRE sin su POST -- cada una es una
+        // CELDA HUERFANA, una celda que se estaba ejecutando cuando el proceso murio; (2) persistir
+        // su clave BASE en JB95-poison.log con la huella de la corrida que la enveneno y el motivo;
+        // (3) cargar TODO el fichero de veneno acumulado y construir el conjunto de salto, que el
+        // rechazo R7 consulta; (4) retirar el cursor anterior renombrandolo, para que las huerfanas
+        // no se recuenten; (5) publicar la cifra LEIDA DE AQUI, no supuesta, que es justo lo que
+        // hacia tautologica la compuerta "cero envenenadas" antes de esta correccion.
+        // UNA CELDA QUE MATO AL APARATO NO SE REINTENTA SOLA. El usuario tiene que desenvenenarla
+        // a mano borrando su linea. Es deliberado.
+        {
+            @autoreleasepool {
+                NSFileManager *q95_fm = [NSFileManager defaultManager];
+                NSString *q95_cpath = isr_docs_path(@"JB95-cursor.log");
+                k95_resume_bytes = 0L; k95_resume_pre = 0L; k95_resume_post = 0L; k95_resume_orphans = 0L;
+                if ([q95_fm fileExistsAtPath:q95_cpath]) {
+                    NSDictionary *q95_at = [q95_fm attributesOfItemAtPath:q95_cpath error:nil];
+                    unsigned long long q95_sz = (q95_at != nil) ? [q95_at fileSize] : 0ULL;
+                    k95_resume_bytes = (long)q95_sz;
+                    // Un cursor gigantesco no se lee entero: leerlo seria cargar en memoria el
+                    // fichero de otra corrida y el beneficio no lo justifica. Se publica degradado.
+                    if (q95_sz > (unsigned long long)(8u * 1024u * 1024u)) {
+                        k95_degradado = 1;
+                        q95_emit(@"JB95-E0: cursor previo demasiado grande para analizarlo; reanudacion DEGRADADA, no se hereda ningun veneno de el.");
+                    } else {
+                        NSString *q95_txt = [NSString stringWithContentsOfFile:q95_cpath
+                                                                      encoding:NSUTF8StringEncoding error:nil];
+                        if (q95_txt == nil) {
+                            k95_degradado = 1;
+                        } else {
+                            NSMutableDictionary *q95_pre  = [NSMutableDictionary dictionary];
+                            NSMutableDictionary *q95_post = [NSMutableDictionary dictionary];
+                            NSArray *q95_lines = [q95_txt componentsSeparatedByString:@"\n"];
+                            for (NSString *q95_ln in q95_lines) {
+                                if ([q95_ln hasPrefix:@"PRE|"]) {
+                                    NSArray *q95_f = [q95_ln componentsSeparatedByString:@"|"];
+                                    if ([q95_f count] > 5) { q95_pre[q95_f[5]] = @1; k95_resume_pre++; }
+                                } else if ([q95_ln hasPrefix:@"POST|"]) {
+                                    NSArray *q95_f = [q95_ln componentsSeparatedByString:@"|"];
+                                    if ([q95_f count] > 3) { q95_post[q95_f[3]] = @1; k95_resume_post++; }
+                                }
+                            }
+                            for (NSString *q95_k in [q95_pre allKeys]) {
+                                if (q95_post[q95_k] == nil) {
+                                    k95_resume_orphans++;
+                                    // La clave de VENENO es la clave sin el sufijo -r<ordinal> Y SIN
+                                    // el campo -p<veneno>: el veneno de la celda es una propiedad
+                                    // de la FORMA, no de la repeticion ni del relleno. Una celda
+                                    // que mato al aparato con 0xAA mata igual con 0x55, asi que el
+                                    // conjunto de salto tiene que casar EXACTAMENTE con la clave
+                                    // que el rechazo R7 construye; si aqui se dejara el -pAA, el
+                                    // conjunto no casaria con nada y la reanudacion seria un
+                                    // adorno que no salta ni una celda.
+                                    NSString *q95_basek = q95_k;
+                                    NSRange q95_rr = [q95_basek rangeOfString:@"-r" options:NSBackwardsSearch];
+                                    if (q95_rr.location != NSNotFound) {
+                                        q95_basek = [q95_basek substringToIndex:q95_rr.location];
+                                    }
+                                    NSRange q95_rp = [q95_basek rangeOfString:@"-p" options:NSBackwardsSearch];
+                                    if (q95_rp.location != NSNotFound) {
+                                        q95_basek = [q95_basek substringToIndex:q95_rp.location];
+                                    }
+                                    isr_append_log(@"JB95-poison.log",
+                                                   [NSString stringWithFormat:@"POISON|%@|%@|%lld|HUERFANA_PRE_SIN_POST",
+                                                    q95_basek, q95_fp_grid_hex, q95_boottime_sec]);
+                                }
+                            }
+                        }
+                    }
+                    // Retirada del cursor: que la corrida nueva empiece su propio fichero.
+                    NSString *q95_dst = isr_docs_path([NSString stringWithFormat:@"JB95-cursor-%@-%d.log",
+                                                       q95_fp8, (int)getpid()]);
+                    NSError *q95_mverr = nil;
+                    if ([q95_fm moveItemAtPath:q95_cpath toPath:q95_dst error:&q95_mverr]) {
+                        k95_cursor_retirado = 1;
+                    } else {
+                        k95_degradado = 1;
+                        q95_emit(@"JB95-E0: no se pudo retirar el cursor anterior; la corrida nueva escribe a continuacion y eso se publica como DEGRADADO.");
+                    }
+                }
+                // Carga del fichero de veneno ACUMULADO, que puede tener lineas de varias corridas.
+                k95_poison_heredadas = 0L;
+                NSString *q95_ppath = isr_docs_path(@"JB95-poison.log");
+                if ([q95_fm fileExistsAtPath:q95_ppath]) {
+                    NSString *q95_ptxt = [NSString stringWithContentsOfFile:q95_ppath
+                                                                   encoding:NSUTF8StringEncoding error:nil];
+                    if (q95_ptxt != nil) {
+                        for (NSString *q95_ln in [q95_ptxt componentsSeparatedByString:@"\n"]) {
+                            if (![q95_ln hasPrefix:@"POISON|"]) { continue; }
+                            NSArray *q95_f = [q95_ln componentsSeparatedByString:@"|"];
+                            if ([q95_f count] > 1) {
+                                NSString *q95_bk = q95_f[1];
+                                if ([q95_bk length] > 0 && q95_poison_set[q95_bk] == nil) {
+                                    q95_poison_set[q95_bk] = ([q95_f count] > 4) ? q95_f[4] : @"HEREDADA";
+                                    k95_poison_heredadas++;
+                                }
+                            }
+                        }
+                    } else {
+                        k95_degradado = 1;
+                    }
+                }
+                q95_emit([NSString stringWithFormat:
+                          @"JB95-E0: reanudacion: cursor previo %ld bytes, PRE=%ld POST=%ld huerfanas=%ld envenenadas heredadas=%ld retirado=%d degradado=%d",
+                          k95_resume_bytes, k95_resume_pre, k95_resume_post, k95_resume_orphans,
+                          k95_poison_heredadas, k95_cursor_retirado, k95_degradado]);
+                if (k95_poison_heredadas > 0L) {
+                    q95_emit(@"JB95-E0: hay celdas ENVENENADAS heredadas: se saltan con SKIPPED_POISONED. Una celda que mato al aparato no se reintenta sola; para reintentarla hay que borrar su linea de JB95-poison.log a mano.");
+                }
+            }
+        }
+
+        // ---- E0.7 LA CABECERA DEL CURSOR, ANTES DE LA PRIMERA LLAMADA --------------------------
+        // Si no se escribe aqui, una muerte temprana deja un cursor ANONIMO: lineas de celda sin
+        // huella, sin pid, sin arranque y sin topes, que no se pueden atribuir a ninguna corrida.
+        q95_cursor([NSString stringWithFormat:@"HEAD|JB95|v1|fp_rejilla=%@|pid=%d|boot=%lld|epoch=%lld|ios=%@|build=%@",
+                    q95_fp_grid_hex, (int)getpid(), q95_boottime_sec, q95_epoch_s, q95_ios_ver, q95_ios_build]);
+        q95_cursor([NSString stringWithFormat:@"HEAD|flags|Q95_ENTRADA_STRUCT=%d|poisonA=%02X|poisonB=%02X",
+                    (int)Q95_ENTRADA_STRUCT, (unsigned int)Q95_POISON_A, (unsigned int)Q95_POISON_B]);
+        q95_cursor([NSString stringWithFormat:@"HEAD|topes|calls=%ld|budget_ms=%.0f|exec=%d|cmd=%d|cells=%d|repeat=%d|invoke=%d|slow_us=%ld|slow_factor=%ld",
+                    (long)Q95_MAX_CALLS, (double)Q95_BUDGET_MS, (int)Q95_EXEC_MAX, (int)Q95_CMD_MAX,
+                    (int)Q95_CELLS_PER_SEL_MAX, (int)Q95_REPEAT_MAX, (int)Q95_INVOKE_MAX,
+                    (long)Q95_SLOW_US, (long)Q95_SLOW_FACTOR]);
+        q95_cursor([NSString stringWithFormat:@"HEAD|caps|outB=%u|canary=%u|outS=%u|canary_slots=%u|inB=%u|inS=%u|hex=%d",
+                    (unsigned)Q95_OUT_STRUCT_CAP, (unsigned)Q95_CANARY, (unsigned)Q95_OUT_SCALAR_CAP,
+                    (unsigned)Q95_CANARY_SLOTS, (unsigned)Q95_IN_STRUCT_CAP, (unsigned)Q95_IN_SCALAR_CAP,
+                    (int)Q95_HEX_BYTES]);
+        q95_cursor([NSString stringWithFormat:@"HEAD|compuerta|symbols=%d|bufs=%d|conn=%u|gen=1|provider=%@|userclient=%@",
+                    q95_symbols_ok, q95_bufs_ok, q95_conn_g1, q95_clean(q95_cls_provider), q95_clean(q95_cls_userclient)]);
+        q95_cursor([NSString stringWithFormat:@"HEAD|excluido|sel=%u|motivo=decision_explicita_del_usuario_mas_metodo_que_arranca_DMA_y_bloquea",
+                    (unsigned)q95_fp_excluido]);
+        q95_cursor([NSString stringWithFormat:@"HEAD|panic_dir|%@|informes_previos=%ld", k95_panic_dir, k95_panic_previos]);
+        {
+            NSMutableString *q95_scope = [NSMutableString stringWithString:@"SCOPE"];
+            for (int q95_i = 0; q95_i < 11; q95_i++) {
+                [q95_scope appendFormat:@"|%s=%ld", q95_fp_plan_nombres[q95_i], q95_fp_plan[q95_i]];
+            }
+            q95_cursor(q95_scope);
+        }
+        q95_cursor(@"SCOPE|peor_caso_cuerpo_mudo|StructIStructO_var_var=83|exposicion_nueva_maxima=13|baseline_D16=21..83");
+        q95_cursor([NSString stringWithFormat:@"RESUME|cursor_previo=%ld|PRE=%ld|POST=%ld|huerfanas=%ld|envenenadas_heredadas=%ld|retirado=%d|degradado=%d",
+                    k95_resume_bytes, k95_resume_pre, k95_resume_post, k95_resume_orphans,
+                    k95_poison_heredadas, k95_cursor_retirado, k95_degradado]);
+        q95_gate_engine = (q95_symbols_ok == 1 && q95_bufs_ok == 1 && q95_halt == NO) ? 1 : 0;
+
+        // ---- la contabilidad periodica y de frontera de etapa -----------------------------------
+        // Se declara ANTES de q95_run_cell porque q95_run_cell la llama cada Q95_CKPT_EVERY
+        // llamadas, y un bloque solo puede capturar lo que ya existe cuando se crea su literal.
+        // Las regiones 2 y 3 la llaman tambien en cada frontera de etapa.
+        // LAS LINEAS MARK SON LA COPIA DURADERA DEL CHECKPOINT, que no lo es: isr_checkpoint usa
+        // writeToFile:atomically: SIN fsync. Si solo quedara el JSON, una corrida que muere no
+        // deja ni una cifra de progreso.
+        void (^q95_mark)(NSString *) = ^(NSString *q95_m_stage) {
+            NSString *q95_ms = (q95_m_stage != nil) ? q95_m_stage : @"?";
+            long q95_plan = -1L;
+            for (int q95_i = 0; q95_i < 11; q95_i++) {
+                NSString *q95_nm = [NSString stringWithUTF8String:q95_fp_plan_nombres[q95_i]];
+                if (q95_nm != nil && [q95_nm isEqualToString:q95_ms]) { q95_plan = q95_fp_plan[q95_i]; }
+            }
+            NSNumber *q95_ti = (NSNumber *)q95_stage_try[q95_ms];
+            NSNumber *q95_te = (NSNumber *)q95_stage_exe[q95_ms];
+            long q95_int = (q95_ti != nil) ? [q95_ti longValue] : 0L;
+            long q95_exe = (q95_te != nil) ? [q95_te longValue] : 0L;
+            q95_cursor([NSString stringWithFormat:
+                        @"MARK|%@|%.1f|calls=%ld|planeadas=%ld|intentadas=%ld|ejecutadas=%ld|saltadas=%ld|cong=%ld|venen=%ld|presup=%ld|tope=%ld",
+                        q95_ms, q95_elapsed_ms(), q95_calls_made, q95_plan, q95_int, q95_exe,
+                        q95_int - q95_exe, w95_saltadas_por_congelacion, w95_saltadas_por_veneno,
+                        w95_saltadas_por_presupuesto, w95_saltadas_por_tope]);
+            // Los ocho selectores que pueden recibir un cuerpo, con su contador de cuerpos
+            // observados. Tras un reinicio, esta linea dice a cual se le habia corrido ya uno.
+            {
+                NSMutableString *q95_dl = [NSMutableString stringWithString:@"MARK|disp_por_selector"];
+                for (int q95_i = 0; q95_i < Q95_L_N; q95_i++) {
+                    [q95_dl appendFormat:@"|S%u=%d", (unsigned)q95_fp_L[q95_i],
+                     q95_cnt_get(q95_exec, q95_fp_L[q95_i])];
+                }
+                q95_cursor(q95_dl);
+            }
+            q95_cursor([NSString stringWithFormat:
+                        @"MARK|testigos_hasta_aqui|W1=%ld|WT=%ld|WX=%ld|W2=%ld|W3p=%ld|W4=%ld|WB=%ld",
+                        w95_w1_count, w95_wt_count, w95_wx_count, w95_w2_count,
+                        w95_w3p_count, w95_w4_count, w95_wb_count]);
+            // isr_checkpoint protege con +isValidJSONObject: porque +dataWithJSONObject: LANZA
+            // ante un valor que JSON no puede representar, y una excepcion aqui se comeria el
+            // done(results) y dejaria la interfaz colgada. Todas las hojas de abajo son escalares
+            // o cadenas por construccion.
+            isr_checkpoint(@"JB95-progress.json", @{
+                @"stage"      : q95_ms,
+                @"calls"      : @(q95_calls_made),
+                @"elapsed_ms" : @((int)q95_elapsed_ms()),
+                @"intentadas" : @(q95_int),
+                @"ejecutadas" : @(q95_exe),
+                @"cuerpos"    : @(q95_bodies_observed),
+                @"testigos"   : @(q95_witness_total),
+                @"halt"       : @(q95_halt ? 1 : 0)
+            });
+        };
+
+        // =================================================================================
+        // q95_run_cell -- EL UNICO SITIO DE JB95 QUE LLAMA A IOConnectCallMethod.
+        //
+        // NINGUN OTRO SITIO PUEDE INVOCAR IOConnectCallMethod, REPINTAR UN BUFER NI TOCAR UN
+        // CONTADOR IN/OUT. Las etapas de las regiones 2 y 3 llaman aqui y no reimplementan nada.
+        // La razon es dura y no estetica: TODOS LOS TOPES SE COMPRUEBAN AQUI Y EN NINGUN OTRO
+        // SITIO. Un tope comprobado dentro del bucle de una etapa es un tope que la proxima etapa
+        // que alguien anada sorteara sin darse cuenta, y en este vector los topes por selector SON
+        // la envolvente de seguridad.
+        //
+        // DIEZ PARAMETROS, en este orden:
+        //   (stage, tgt, gen, conn, sel, inS, inB, outS, outB, poison)
+        // El OBJETIVO y la GENERACION son PARAMETROS y no se deducen de la conexion: la clave
+        // canonica tiene que distinguir la celda (sel 4, forma A) de la generacion 1 de la misma
+        // celda de la generacion 2, y si la generacion se dedujera del handle, las dos celdas
+        // producirian la misma base y solo se distinguirian por el ordinal, que es indistinguible
+        // de una repeticion sobre la misma conexion. Toda la pregunta "instancia de driver contra
+        // instancia de conexion" se perderia en la clave.
+        // Devuelve registro SIEMPRE, NUNCA nil, y lo anade al libro mayor.
+        // =================================================================================
+        NSMutableDictionary *(^q95_run_cell)(NSString *, NSString *, uint32_t, unsigned int, uint32_t,
+                                             uint32_t, size_t, uint32_t, size_t, unsigned char) =
+            ^NSMutableDictionary *(NSString *q95_p_stage, NSString *q95_p_tgt, uint32_t q95_p_gen,
+                                   unsigned int q95_conn, uint32_t q95_sel,
+                                   uint32_t q95_inS, size_t q95_inB,
+                                   uint32_t q95_outS, size_t q95_outB, unsigned char q95_poison) {
+            // ---- clave canonica, ANTES de que nada pueda fallar ---------------------------
+            // Se construye la primera para que hasta una celda saltada lleve la clave con la que
+            // se une, y un hueco en la union sea VISIBLE en vez de desaparecer en silencio.
+            // EL SUFIJO -r ES EL ORDINAL DE OCURRENCIA DE ESTA BASE, NO EL INDICE DEL BUCLE, y se
+            // incrementa ANTES de los rechazos, para que una celda rechazada tambien corra los
+            // ordinales y los blobs no se desalineen. Con el orden ABBAAB las tres pasadas de
+            // veneno A de una forma son -r0, -r1 y -r2 aunque sean las repeticiones 0, 3 y 4 del
+            // bucle; la posicion temporal se recupera con q95_fp_poison_order, que esta en la
+            // huella, y el ordinal es lo que necesita la union.
+            NSString *q95_stage_s = (q95_p_stage != nil) ? q95_p_stage : @"?";
+            NSString *q95_tgt     = (q95_p_tgt != nil && [q95_p_tgt length] > 0)
+                                    ? q95_p_tgt : q95_target_of(q95_conn);
+            NSString *q95_base = [NSString stringWithFormat:@"T%@-G%u-E%@-S%u-i%u-b%zu-o%u-c%zu-p%02X",
+                                  q95_tgt, (unsigned)q95_p_gen, q95_stage_s, (unsigned)q95_sel,
+                                  (unsigned)q95_inS, q95_inB, (unsigned)q95_outS, q95_outB,
+                                  (unsigned int)q95_poison];
+            int q95_rep_ordinal = 0;
+            NSNumber *q95_prev_ord = (NSNumber *)q95_key_seen[q95_base];
+            if (q95_prev_ord != nil) { q95_rep_ordinal = [q95_prev_ord intValue] + 1; }
+            q95_key_seen[q95_base] = @(q95_rep_ordinal);
+            NSString *q95_key = [NSString stringWithFormat:@"%@-r%d", q95_base, q95_rep_ordinal];
+            // La clave de veneno NO lleva el veneno: una celda que mato al aparato con 0xAA mata
+            // igual con 0x55, asi que el conjunto de salto trabaja sobre la forma, no sobre el
+            // relleno.
+            NSString *q95_pkey = [NSString stringWithFormat:@"T%@-G%u-E%@-S%u-i%u-b%zu-o%u-c%zu",
+                                  q95_tgt, (unsigned)q95_p_gen, q95_stage_s, (unsigned)q95_sel,
+                                  (unsigned)q95_inS, q95_inB, (unsigned)q95_outS, q95_outB];
+
+            NSMutableDictionary *q95_r = [NSMutableDictionary dictionary];
+            q95_r[@"stage"]  = q95_stage_s;
+            q95_r[@"key"]    = q95_key;
+            q95_r[@"base"]   = q95_base;
+            q95_r[@"target"] = q95_tgt;
+            q95_r[@"gen"]    = @((int)q95_p_gen);
+            q95_r[@"sel"]    = @((long long)q95_sel);
+            q95_r[@"inS"]    = @((int)q95_inS);
+            q95_r[@"inB"]    = @((long long)q95_inB);
+            q95_r[@"outS"]   = @((int)q95_outS);
+            q95_r[@"outB"]   = @((long long)q95_outB);
+            q95_r[@"poison"] = @((int)q95_poison);
+            // TODO CAMPO MEDIDO ARRANCA EN -1, NUNCA EN 0. Un registro saltado no clasifico cero
+            // ventanas: NO CLASIFICO NINGUNA. Y kr_raw = -1 no es C2, asi que un pie que dedujera
+            // "aceptada" del codigo de retorno a secas contaria cada celda SALTADA de una corrida
+            // detenida como ACEPTADA, y volcaria la escalera de NO EVALUADO, que es honesto, a una
+            // afirmacion que nadie midio.
+            q95_r[@"called"]    = @0;
+            q95_r[@"kr"]        = @"SKIPPED";
+            q95_r[@"kr_name"]   = @"SKIPPED_HALT";
+            q95_r[@"kr_raw"]    = @((long long)-1);
+            q95_r[@"retS"]      = @((long long)-1);
+            q95_r[@"retB"]      = @((long long)-1);
+            q95_r[@"dur_us"]    = @((long long)-1);
+            q95_r[@"diffB"]     = @((long long)-1);
+            q95_r[@"diffS"]     = @((long long)-1);
+            q95_r[@"beyondB"]   = @((long long)-1);
+            q95_r[@"beyondS"]   = @((long long)-1);
+            q95_r[@"first_off"] = @((long long)-1);
+            q95_r[@"last_off"]  = @((long long)-1);
+            q95_r[@"runs"]      = @((long long)-1);
+            q95_r[@"band1"]     = @(-1);
+            q95_r[@"band2"]     = @(-1);
+            q95_r[@"cls3"]      = @(-1);
+            q95_r[@"cls4"]      = @(-1);
+            q95_r[@"cls5"]      = @(-1);
+            q95_r[@"pac1"]      = @(-1);
+            q95_r[@"pac2"]      = @(-1);
+            q95_r[@"windows"]   = @(-1);
+            q95_r[@"windows_written"] = @(-1);
+            q95_r[@"tail"]      = @(-1);
+            // -1.0 es finito, asi que no pone en riesgo +dataWithJSONObject:, que LANZA ante un
+            // NaN o un infinito. El guardia [0,8] se aplica solo al valor MEDIDO, mas abajo.
+            q95_r[@"ent"]       = @(-1.0);
+            q95_r[@"hash"]      = @"";
+            q95_r[@"hex"]       = @"";
+            q95_r[@"hex_cov"]   = @((long long)-1);
+            // NO EVALUADO, no "intacto": una celda rechazada por cualquiera de los dieciocho
+            // rechazos no comprobo ningun byte de 0xC3, y publicar 0 afirmaria que se miro.
+            q95_r[@"canary"]    = @(-1);
+            // W_doble: el predicado de igualdad entre las dos pasadas de veneno solo se evalua
+            // en la rama lectora de E6. Para toda celda que no pase por ella queda en -1, y ese
+            // -1 es lo que distingue "no se midio" de "se midio y salio cero".
+            q95_r[@"W_doble"]   = @((long long)-1);
+            q95_r[@"outs_vals"] = @[];
+            q95_r[@"W1"] = @(-1); q95_r[@"W2"] = @(-1); q95_r[@"W3p"] = @(-1);
+            q95_r[@"W4"] = @(-1); q95_r[@"WB"] = @(-1); q95_r[@"WBs"] = @(-1);
+            q95_r[@"WT"] = @(-1); q95_r[@"WX"] = @(-1);
+            // Invariante D16: una celda con inS, inB y outS a cero no abre ningun punto de aridad
+            // en las familias de comando, porque ScalarIScalarO decide por (inS,outS) y
+            // ScalarIStructI por (inS,inB), y ninguna de las dos consulta outB. Esas celdas son
+            // LINEA BASE: este aparato ya las ejecuto seis veces.
+            int q95_base_line = (q95_inS == 0u && q95_inB == 0u && q95_outS == 0u) ? 1 : 0;
+            q95_r[@"bajo_linea_base"]   = @(q95_base_line);
+            q95_r[@"abre_punto_comando"] = @(-1);
+            q95_r[@"exec_antes"]        = @(q95_cnt_get(q95_exec, q95_sel));
+            {
+                NSNumber *q95_ti = (NSNumber *)q95_stage_try[q95_stage_s];
+                q95_stage_try[q95_stage_s] = @(((q95_ti != nil) ? [q95_ti longValue] : 0L) + 1L);
+            }
+
+            // ---- LOS DIECIOCHO RECHAZOS, EN ESTE ORDEN Y SIN REORDENAR ---------------------
+            // Cada uno deja el registro en el libro mayor con kr_raw = -1, called = 0 y su propio
+            // kr_name, y sube q95_skipped_cells mas su contador especifico. NINGUNO DEVUELVE nil.
+            // R0..R3 son ERRORES DE REJILLA y ponen halt: si cualquiera dispara, la escalera cae
+            // en SCALER95_HARNESS_BROKEN y ningun numero de la corrida se publica como medida.
+
+            // R0 -- EL GUARDIAN DEL SELECTOR 1, POR DELANTE DE TODO.
+            // El selector 1 quedo excluido porque la reconstruccion previa lo marco como el unico
+            // con efecto lateral observado sobre el estado del proveedor: construye un IODMACommand,
+            // prepara y cablea descriptores de memoria de usuario, programa los registros del
+            // scaler, ARRANCA EL HARDWARE y despues SE BLOQUEA esperando la interrupcion de fin de
+            // DMA. Ninguna corrida verde lo invoca, no aparece en ningun array de este fichero, y
+            // ESTE RECHAZO EXISTE PARA QUE UN ERROR DE EDICION FUTURO NO LO CUELE. Si llega aqui,
+            // la rejilla esta corrupta y ningun numero posterior vale.
+            // Salvedad que se publica y que no debilita la exclusion: la atribucion por clase de
+            // ese metodo viene de OTRA clase de user client, y este aparato dejo escrito que la
+            // clase de este user client no es observable desde el espacio de usuario. Es decir, el
+            // metodo que arranca DMA y bloquea PUEDE SER CUALQUIERA DE LOS OCHO. Por eso la
+            // seguridad de JB95 no descansa en una lista de numeros prohibidos, que seria teatro,
+            // sino en la forma de la llamada y en los cuatro contadores por selector.
+            if (q95_sel == q95_fp_excluido) {
+                q95_halt = YES; w95_excluido_tocado = 1; w95_rejilla_corrupta = 1;
+                q95_r[@"kr_name"] = @"SKIPPED_SELECTOR_EXCLUIDO";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++;
+                q95_cursor([NSString stringWithFormat:@"HALT|%u|SELECTOR_EXCLUIDO|%@", (unsigned)q95_sel, q95_key]);
+                q95_emit(@"JB95: *** FATAL alguien intento llamar al selector excluido. Corrida detenida, veredicto HARNESS_BROKEN. ***");
+                return q95_r;
+            }
+            // R1 -- ZONA DE PANIC. count0 + count1 > 6 en la familia escalar llamaria al cuerpo
+            // con menos punteros de salida de los que espera, porque el switch del shim escalar
+            // solo tiene casos 0..6. JB95 no entra ahi.
+            if ((unsigned)q95_inS + (unsigned)q95_outS > 6u) {
+                q95_halt = YES; w95_rejilla_corrupta = 1;
+                q95_r[@"kr_name"] = @"SKIPPED_ARITY_INVARIANT";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++;
+                q95_emit([NSString stringWithFormat:@"JB95: *** FATAL celda %@ con inS+outS=%u > 6: zona de panic. Rejilla corrupta. ***",
+                          q95_key, (unsigned)q95_inS + (unsigned)q95_outS]);
+                return q95_r;
+            }
+            // R2 -- INVARIANTE VERDE. outB == 0 se admite SI Y SOLO SI la forma entera es
+            // (0,0,0,0), que es la forma A, la unica que este aparato ya midio 256 veces por tipo.
+            // Cualquier otra celda sin salida observable seria un comando a ciegas.
+            if (q95_outB == 0 && !(q95_inS == 0u && q95_inB == 0u && q95_outS == 0u)) {
+                q95_halt = YES; w95_rejilla_corrupta = 1;
+                q95_r[@"kr_name"] = @"SKIPPED_VERDE_INVARIANT";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++;
+                q95_emit([NSString stringWithFormat:@"JB95: *** FATAL celda %@ con outB=0 y forma distinta de (0,0,0,0). Rejilla corrupta. ***", q95_key]);
+                return q95_r;
+            }
+            // R3 -- LA CORRIDA VERDE NO METE BYTES DE ENTRADA. El flag no esta compilado y aun asi
+            // el rechazo existe, porque el flag protege la COMPILACION y esto protege la REJILLA.
+            if (Q95_ENTRADA_STRUCT == 0 && q95_inB != 0) {
+                q95_halt = YES; w95_rejilla_corrupta = 1;
+                q95_r[@"kr_name"] = @"SKIPPED_ENTRADA_STRUCT";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++;
+                q95_emit([NSString stringWithFormat:@"JB95: *** FATAL celda %@ con inB=%zu en corrida VERDE. Rejilla corrupta. ***", q95_key, q95_inB]);
+                return q95_r;
+            }
+            // R4 -- CAPACIDAD. Lo unico que separa a este proceso de corromper su propia memoria
+            // es la capacidad declarada, asi que la capacidad tiene que estar acotada por la
+            // reserva EN CODIGO y no por la disciplina de quien escriba la rejilla manana.
+            // NO PONE HALT a proposito: aborta SU celda y deja que el resto se mida, porque parar
+            // la corrida convertiria un error de una fila en NO EVALUADO para las otras 846.
+            if (q95_outB > (size_t)Q95_OUT_STRUCT_CAP || q95_outS > (uint32_t)Q95_OUT_SCALAR_CAP ||
+                q95_inB  > (size_t)Q95_IN_STRUCT_CAP  || q95_inS  > (uint32_t)Q95_IN_SCALAR_CAP) {
+                q95_r[@"kr_name"] = @"SKIPPED_CAP";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++;
+                q95_emit([NSString stringWithFormat:
+                          @"JB95: celda %@ SALTADA: capacidad fuera de la reserva (outB=%zu max=%u, outS=%u max=%u, inB=%zu max=%u, inS=%u max=%u).",
+                          q95_key, q95_outB, (unsigned)Q95_OUT_STRUCT_CAP, (unsigned)q95_outS,
+                          (unsigned)Q95_OUT_SCALAR_CAP, q95_inB, (unsigned)Q95_IN_STRUCT_CAP,
+                          (unsigned)q95_inS, (unsigned)Q95_IN_SCALAR_CAP]);
+                return q95_r;
+            }
+            // R5 -- PARADA DEL USUARIO. NO pone halt: el pie tiene que poder distinguir "nos
+            // pararon" de "la maquinaria fallo". DOS BANDERAS, NUNCA UNA.
+            if (isr_stopped()) {
+                q95_aborted_by_stop = 1;
+                q95_r[@"kr_name"] = @"SKIPPED_STOP";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++;
+                return q95_r;
+            }
+            // ANTES de la rama generica de halt van los DOS motivos que ya pusieron halt y que
+            // tienen nombre propio. Sin esto, solo la PRIMERA celda tras agotarse el reloj se
+            // contabiliza como SKIPPED_BUDGET y las otras varias cientos caen en SKIPPED_HALT:
+            // la linea MARK publicaria 1 donde hay cientos y un lector concluiria que la
+            // maquinaria se rompio cuando lo que paso fue que se acabo el reloj. Es justo la
+            // distincion que el comentario de las DOS BANDERAS existe para preservar.
+            if (q95_halt && q95_budget_exhausted == 1 && q95_canary_broken == 0 &&
+                w95_rejilla_corrupta == 0) {
+                q95_r[@"kr_name"] = @"SKIPPED_BUDGET";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++; w95_saltadas_por_presupuesto++;
+                return q95_r;
+            }
+            if (q95_halt && q95_calls_made >= Q95_MAX_CALLS && q95_canary_broken == 0 &&
+                w95_rejilla_corrupta == 0) {
+                q95_r[@"kr_name"] = @"SKIPPED_MAX_CALLS";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++; w95_saltadas_por_tope++;
+                return q95_r;
+            }
+            if (q95_halt) {                                                      /* R6 */
+                q95_r[@"kr_name"] = @"SKIPPED_HALT";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++;
+                return q95_r;
+            }
+            // R7 -- CELDA ENVENENADA. Su clave base quedo marcada por una corrida anterior que
+            // murio ejecutandola. No se reintenta sola.
+            if (q95_poison_set[q95_pkey] != nil) {
+                q95_r[@"kr_name"] = @"SKIPPED_POISONED";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++; w95_saltadas_por_veneno++;
+                return q95_r;
+            }
+            if (q95_cnt_get(q95_frozen, q95_sel) != 0) {                         /* R8 */
+                q95_r[@"kr_name"] = @"SKIPPED_FROZEN";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++; w95_saltadas_por_congelacion++;
+                return q95_r;
+            }
+            // R9 -- PRESUPUESTO, EN UN SOLO SITIO, Y CON SU LIMITACION ESCRITA: se comprueba ANTES
+            // de cada llamada, asi que acota el NUMERO de llamadas siguientes y NO la duracion de
+            // una llamada que se bloquee esperando una interrupcion de fin de DMA. El presupuesto
+            // NO ES UNA PROTECCION CONTRA EL CUELGUE. Sin segundo hilo no hay ninguna.
+            if (q95_elapsed_ms() >= q95_budget_ms) {
+                q95_budget_exhausted = 1; q95_halt = YES;
+                q95_r[@"kr_name"] = @"SKIPPED_BUDGET";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++; w95_saltadas_por_presupuesto++;
+                return q95_r;
+            }
+            if (q95_calls_made >= Q95_MAX_CALLS) {                               /* R10 */
+                q95_halt = YES;
+                q95_r[@"kr_name"] = @"SKIPPED_MAX_CALLS";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++; w95_saltadas_por_tope++;
+                return q95_r;
+            }
+            // R11 -- CUERPOS OBSERVADOS. Es el "N publicado": el tope que acota a un selector que
+            // resulte ser un despachador. En la practica nunca llega a 12, porque el primer
+            // despacho dispara la desambiguacion y la congelacion.
+            if (q95_cnt_get(q95_exec, q95_sel) >= Q95_EXEC_MAX) {
+                q95_cnt_inc(q95_frozen, q95_sel, 1);
+                q95_r[@"kr_name"] = @"SKIPPED_EXEC_MAX";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++; w95_saltadas_por_tope++;
+                return q95_r;
+            }
+            // R12 -- PUNTOS NUEVOS DE FAMILIA DE COMANDO, contados ANTES de la llamada.
+            // Un punto de comando es una firma cuyo cuerpo es semanticamente completo con cero
+            // argumentos y sin obligacion de salida: ScalarIScalarO(k,0) y ScalarIStructI(k,0|var).
+            // Solo cuentan los de k = inS >= 1: los de inS = 0 son LINEA BASE (invariante D16) y
+            // se publican como tales en vez de contarse. La aritmetica de la rejilla verde da
+            // EXACTAMENTE DOCE puntos nuevos por selector (seis de cada familia, k en 1..6), asi
+            // que el tope de 12 encaja al milimetro con la exposicion real del plan: no recorta
+            // nada en la corrida nominal y existe para que una edicion futura de las rejillas NO
+            // AMPLIE LA EXPOSICION DE COMANDO EN SILENCIO.
+            int q95_nuevos = 0;
+            NSString *q95_pt_sio = nil, *q95_pt_sii = nil;
+            if (q95_inS >= 1u) {
+                q95_pt_sii = [NSString stringWithFormat:@"%u|SII:%u", (unsigned)q95_sel, (unsigned)q95_inS];
+                if (q95_cmd_points[q95_pt_sii] == nil) { q95_nuevos++; }
+                if (q95_outS == 0u) {
+                    q95_pt_sio = [NSString stringWithFormat:@"%u|SIO:%u", (unsigned)q95_sel, (unsigned)q95_inS];
+                    if (q95_cmd_points[q95_pt_sio] == nil) { q95_nuevos++; }
+                }
+            }
+            if (q95_nuevos > 0 && q95_cnt_get(q95_cmd, q95_sel) + q95_nuevos > Q95_CMD_MAX) {
+                q95_r[@"kr_name"] = @"SKIPPED_CMD_MAX";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++; w95_saltadas_por_tope++;
+                return q95_r;
+            }
+            // R13 -- CELDAS TOTALES. Es el unico tope que acota el PEOR CASO DEL CUERPO MUDO: un
+            // cuerpo que corre, rechaza y devuelve BadArgument no sube ni q95_exec ni ningun
+            // testigo, y aun asi se ejecuto.
+            if (q95_cnt_get(q95_cells, q95_sel) >= Q95_CELLS_PER_SEL_MAX) {
+                q95_r[@"kr_name"] = @"SKIPPED_CELLS_MAX";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++; w95_saltadas_por_tope++;
+                return q95_r;
+            }
+            {                                                                     /* R14 */
+                NSNumber *q95_sr = (NSNumber *)q95_shape_rep[q95_base];
+                if (q95_sr != nil && [q95_sr intValue] >= Q95_REPEAT_MAX) {
+                    q95_r[@"kr_name"] = @"SKIPPED_REPEAT_MAX";
+                    [q95_ledger addObject:q95_r]; q95_skipped_cells++; w95_saltadas_por_tope++;
+                    return q95_r;
+                }
+            }
+            // R15 -- GUARDIA DE INVOCACION, con sus DOS condiciones. La primera acota las
+            // REFERENCIAS TOMADAS y no los cuerpos: si un selector resultara ser un creador y su
+            // aridad encajara, JB95 toma como mucho 64 referencias y deja de llamarlo
+            // (CVE-2024-27828). La segunda es la de reentrada: este bloque no puede estar dentro
+            // de si mismo, porque repintaria los buferes de la celda que lo llamo.
+            if (q95_cnt_get(q95_success, q95_sel) >= Q95_INVOKE_MAX) {
+                q95_r[@"kr_name"] = @"SKIPPED_INVOKE_GUARD";
+                q95_r[@"guard_motivo"] = @"INVOKE_MAX";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++; w95_saltadas_por_tope++;
+                return q95_r;
+            }
+            if (q95_in_cell != 0) {
+                q95_r[@"kr_name"] = @"SKIPPED_INVOKE_GUARD";
+                q95_r[@"guard_motivo"] = @"REENTRADA";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++; w95_saltadas_por_tope++;
+                return q95_r;
+            }
+            if (q95_symbols_ok == 0 || q95_f_call == NULL || q95_bufs_ok == 0 ||    /* R16 */
+                q95_out_struct == NULL || q95_out_scalars == NULL ||
+                q95_in_struct_buf == NULL || q95_in_scalars_buf == NULL ||
+                q95_hexbuf == NULL || q95_maskbuf == NULL) {
+                q95_halt = YES;
+                q95_r[@"kr_name"] = @"SKIPPED_NO_SYMBOL";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++;
+                return q95_r;
+            }
+            if (q95_conn == 0) {                                                   /* R17 */
+                q95_r[@"kr_name"] = @"SKIPPED_NO_CONN";
+                [q95_ledger addObject:q95_r]; q95_skipped_cells++;
+                return q95_r;
+            }
+
+            // ---- de aqui en adelante LA CELDA SE EJECUTA -----------------------------------
+            q95_in_cell = 1;
+            if (q95_nuevos > 0) {
+                if (q95_pt_sii != nil) { q95_cmd_points[q95_pt_sii] = @1; }
+                if (q95_pt_sio != nil) { q95_cmd_points[q95_pt_sio] = @1; }
+                q95_cnt_inc(q95_cmd, q95_sel, q95_nuevos);
+            }
+            q95_r[@"abre_punto_comando"] = @((q95_nuevos > 0) ? 1 : 0);
+            q95_cnt_inc(q95_cells, q95_sel, 1);
+
+            // ---- cursor forense PRE, con fsync, ANTES DE LA TRAMPA ---------------------------
+            // Esta linea es lo unico que sobrevive a un panico con reinicio, y es la que nombra la
+            // celda culpable: una fila con PRE y SIN POST es la que mato al aparato. Lleva el
+            // epoch y el arranque porque tras un reinicio el arranque cambia, y lleva disp=a/12
+            // porque despues del reinicio hay que saber cuanto le quedaba a ese selector para su
+            // tope, es decir SI YA SE LE HABIA CORRIDO UN CUERPO.
+            q95_cursor([NSString stringWithFormat:
+                        @"PRE|%.1f|%lld|%lld|%@|%@|conn=%u|disp=%d/%d|cmd=%d/%d|cells=%d/%d|calls=%ld/%ld|base=%d",
+                        q95_elapsed_ms(), q95_epoch_s, q95_boottime_sec, q95_fp8, q95_key, q95_conn,
+                        q95_cnt_get(q95_exec, q95_sel), (int)Q95_EXEC_MAX,
+                        q95_cnt_get(q95_cmd, q95_sel), (int)Q95_CMD_MAX,
+                        q95_cnt_get(q95_cells, q95_sel), (int)Q95_CELLS_PER_SEL_MAX,
+                        q95_calls_made, (long)Q95_MAX_CALLS, q95_base_line]);
+
+            // ---- BUFERES DE ENTRADA A CERO, NUNCA AL VENENO ----------------------------------
+            // 0xAA repetido ocho veces es 0xAAAAAAAAAAAAAAAA, UN VALOR QUE UN DRIVER PUEDE LEER
+            // COMO UNA DIRECCION CASI CANONICA. Cero es el valor menos sorprendente que puede
+            // llevar un argumento escalar, y enlaza con la asimetria verificada del shim de
+            // ScalarIStructI: el caso inputCount == 4 pasa input[2] SIN TRUNCAR, como puntero;
+            // mientras el bufer de entrada este a cero, ese puntero es NULL.
+            memset(q95_in_scalars_buf, 0, (size_t)Q95_IN_SCALAR_CAP * sizeof(uint64_t));
+            memset(q95_in_struct_buf,  0, (size_t)Q95_IN_STRUCT_CAP);
+
+            // ---- repintado del veneno SOBRE LA RESERVA ENTERA, en cada llamada ----------------
+            // Entera y no solo [0, cap): si se repintara solo la capacidad declarada, una celda de
+            // capacidad cero examinaria CERO BYTES y la ventana de escritura mas alla de lo
+            // declarado seria cero para toda corrida posible, o sea UNA COMPUERTA MUERTA. En esta
+            // corrida hay celdas con outB = 0, asi que esto deja de ser teorico: es la unica
+            // ventana de medida que esas celdas tienen.
+            // EL ORDEN entrada -> veneno -> canarios -> contadores NO ES ESTETICO: fijar los
+            // contadores IN/OUT antes de repintar es exactamente el fallo que caza HARNESS_BROKEN.
+            memset(q95_out_struct,  q95_poison, (size_t)Q95_OUT_STRUCT_CAP);
+            memset(q95_out_scalars, q95_poison, (size_t)Q95_OUT_SCALAR_CAP * sizeof(uint64_t));
+
+            // ---- canarios ---------------------------------------------------------------------
+            // Son LA UNICA DEFENSA REAL contra una escritura mas alla de la reserva: tras los
+            // shims el kernel no acota retB contra lo pedido, solo comprueba que no supere UINT_MAX.
+            // Con JB95 ejecutando cuerpos desconocidos son la defensa mas importante del vector.
+            memset(q95_out_struct + Q95_OUT_STRUCT_CAP, 0xC3, (size_t)Q95_CANARY);
+            for (uint32_t q95_ci = 0; q95_ci < Q95_CANARY_SLOTS; q95_ci++) {
+                q95_out_scalars[Q95_OUT_SCALAR_CAP + q95_ci] = 0xC3C3C3C3C3C3C3C3ULL;
+            }
+
+            // ---- LOS CONTADORES IN/OUT. AQUI MURIO UN VECTOR ENTERO DE ESTE PROYECTO. ---------
+            // LOS DOS SON IN/OUT. Los dos se fijan a la capacidad de ESTA celda inmediatamente
+            // antes de ESTA llamada, no a cero y no dejandolos con lo que escribio la llamada
+            // anterior. UN LITERAL NO TIENE DIRECCION, asi que los dos viven en lvalues con nombre.
+            // El de ESCALARES es uint32_t* y el de STRUCT es size_t*: NO SON INTERCAMBIABLES.
+            uint32_t q95_out_cnt        = q95_outS;
+            size_t   q95_out_struct_cnt = q95_outB;
+
+            // ---- LA LLAMADA. UNICA EN TODO JB95. NADA ENTRE t0 Y t1. --------------------------
+            // Ninguna E/S, ningun memset, ningun NSString entre las dos lecturas del reloj: el
+            // cursor PRE ya se escribio antes y el POST se escribe despues. La duracion es EL UNICO
+            // TESTIGO de un cuerpo que corrio y no devolvio nada, y un casi-cuelgue de 400 ms que
+            // SI volvio es la senal de aviso mas valiosa que esta corrida puede producir.
+            uint64_t q95_t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+            kern_return_t q95_kr = q95_f_call(q95_conn, q95_sel,
+                                              (q95_inS > 0u) ? q95_in_scalars_buf : NULL, q95_inS,
+                                              (q95_inB > 0)  ? q95_in_struct_buf  : NULL, q95_inB,
+                                              q95_out_scalars, &q95_out_cnt,
+                                              q95_out_struct,  &q95_out_struct_cnt);
+            uint64_t q95_t1 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+            long long q95_dur_us = (long long)((q95_t1 > q95_t0) ? ((q95_t1 - q95_t0) / 1000ull) : 0ull);
+
+            // ---- contabilidad EN EL SITIO DE LLAMADA ------------------------------------------
+            q95_calls_made++;
+            {
+                NSNumber *q95_sr = (NSNumber *)q95_shape_rep[q95_base];
+                q95_shape_rep[q95_base] = @(((q95_sr != nil) ? [q95_sr intValue] : 0) + 1);
+            }
+            q95_r[@"called"]  = @1;
+            {
+                NSNumber *q95_te = (NSNumber *)q95_stage_exe[q95_stage_s];
+                q95_stage_exe[q95_stage_s] = @(((q95_te != nil) ? [q95_te longValue] : 0L) + 1L);
+            }
+            q95_r[@"kr"]      = [NSString stringWithFormat:@"0x%08X", (unsigned int)q95_kr];
+            q95_r[@"kr_name"] = q95_decode((unsigned int)q95_kr);
+            q95_r[@"kr_raw"]  = @((long long)(unsigned int)q95_kr);
+            q95_r[@"dur_us"]  = @(q95_dur_us);
+            // retS y retB son los valores CRUDOS que el kernel dejo en los contadores IN/OUT.
+            // long long y no int: outputStructCnt es size_t, y un driver que devolviera mas de
+            // 2^31 truncaria a un entero negativo y el registro diria una mentira comprobable.
+            // SE REGISTRAN Y NO RECORTAN NADA.
+            q95_r[@"retS"]    = @((long long)q95_out_cnt);
+            q95_r[@"retB"]    = @((long long)q95_out_struct_cnt);
+            const unsigned int q95_kru = (unsigned int)q95_kr;
+            // OBJETIVO REAL O CONTROL. Las celdas de V1.3 viajan por una conexion DELIBERADAMENTE
+            // INVALIDA y no tocan ningun driver: su codigo de retorno no puede contar como cuerpo
+            // ejecutado ni como referencia tomada, porque no hubo nadie al otro lado. Separar los
+            // dos libros es mas fuerte que restarlos: con una resta un error de signo reaparece
+            // como un numero plausible, y con libros separados una celda de control llegando al
+            // contador operativo seria un error de tipo, visible.
+            const int q95_real = (q95_conn == q95_conn_g1 || q95_conn == q95_conn_g2) ? 1 : 0;
+            q95_r[@"objetivo_real"] = @(q95_real);
+            // kern_return_t es int: TODA comparacion castea a unsigned int antes de comparar.
+            const int q95_es_c2 = (q95_kru == 0xE00002C2u) ? 1 : 0;
+            const int q95_es_c7 = (q95_kru == 0xE00002C7u) ? 1 : 0;
+            if (q95_kru == 0xE00002E2u) { w95_notpermitted_cells++; }
+            if (q95_kru == 0x00000000u && q95_real) { q95_cnt_inc(q95_success, q95_sel, 1); }
+            // !C2 Y !C7: en el camino legado "no existe" es C7, y contarlo como celda viva
+            // aceptada publicaria como superficie los 247 selectores que no existen.
+            if (!q95_es_c2 && !q95_es_c7 && q95_real) {
+                q95_accepted_live_cells++;
+                if (q95_outB > 0 || q95_outS > 0) { q95_accepted_live_capacity++; }
+            }
+            // Poblaciones de tiempo SEPARADAS, porque una celda RECHAZADA paga un IOLog del kernel
+            // y una celda DESPACHADA sobre un getter trivial no: la regla "lenta implica despachada"
+            // es falsa y PUEDE ESTAR INVERTIDA. Lo unico que el tiempo separa de verdad es el
+            // ATIPICO DE MAGNITUD: decenas de microsegundos contra milisegundos.
+            if (q95_es_c2)      { [q95_dur_c2 addObject:@(q95_dur_us)]; }
+            else if (q95_es_c7) { [q95_dur_c7 addObject:@(q95_dur_us)]; }
+            else                { [q95_dur_disp addObject:@(q95_dur_us)]; }
+            {
+                NSMutableArray *q95_ml = (NSMutableArray *)q95_med_us[@(q95_sel)];
+                if (q95_ml == nil) { q95_ml = [NSMutableArray array]; q95_med_us[@(q95_sel)] = q95_ml; }
+                [q95_ml addObject:@(q95_dur_us)];
+            }
+
+            // ---- comprobacion de canario, ANTES de cualquier otra lectura ---------------------
+            int q95_canary_hit = 0;
+            long q95_canary_off = -1L;
+            unsigned int q95_canary_val = 0u;
+            for (uint32_t q95_ci = 0; q95_ci < Q95_CANARY; q95_ci++) {
+                if (q95_out_struct[Q95_OUT_STRUCT_CAP + q95_ci] != 0xC3) {
+                    q95_canary_hit = 1;
+                    q95_canary_off = (long)((size_t)Q95_OUT_STRUCT_CAP + (size_t)q95_ci);
+                    q95_canary_val = (unsigned int)q95_out_struct[Q95_OUT_STRUCT_CAP + q95_ci];
+                    break;
+                }
+            }
+            if (!q95_canary_hit) {
+                for (uint32_t q95_ci = 0; q95_ci < Q95_CANARY_SLOTS; q95_ci++) {
+                    if (q95_out_scalars[Q95_OUT_SCALAR_CAP + q95_ci] != 0xC3C3C3C3C3C3C3C3ULL) {
+                        q95_canary_hit = 1;
+                        q95_canary_off = (long)(Q95_OUT_SCALAR_CAP + q95_ci);
+                        q95_canary_val = (unsigned int)(q95_out_scalars[Q95_OUT_SCALAR_CAP + q95_ci] & 0xFFULL);
+                        break;
+                    }
+                }
+            }
+            // El canario SI se comprobo en esta celda: a partir de aqui 0 y 1 son medidas.
+            q95_r[@"canary"] = @(q95_canary_hit ? 1 : 0);
+            if (q95_canary_hit) {
+                // DOS COSAS A LA VEZ: un hallazgo real (el kernel escribio mas alla de la reserva)
+                // y la senal de que NINGUN NUMERO POSTERIOR VALE. La corrida para.
+                q95_canary_broken = 1;
+                q95_halt = YES;
+                q95_cursor([NSString stringWithFormat:@"CANARY|%@|%ld|0x%02X", q95_key, q95_canary_off, q95_canary_val]);
+                q95_emit([NSString stringWithFormat:@"JB95: *** CANARIO ROTO en %@ (sel=%u outB=%zu outS=%u off=%ld) ***",
+                          q95_key, (unsigned)q95_sel, q95_outB, (unsigned)q95_outS, q95_canary_off]);
+                q95_emit(@"JB95: *** El kernel escribio mas alla de la capacidad declarada. CORRIDA DETENIDA. ***");
+                q95_emit(@"JB95: *** Ningun numero posterior de esta corrida vale. Veredicto HARNESS_BROKEN. ***");
+            }
+
+            // ---- diferencias, CON GUARDIA: capacidad cero es NO EVALUADO, no cero -------------
+            // El diff se mide sobre la capacidad DECLARADA [0, outB) y NUNCA sobre [0, retB): un
+            // driver que filtra puede escribir mas de lo que admite haber escrito, y recortar el
+            // examen a su propio auto-reporte le dejaria esconder la fuga.
+            long q95_diffB = -1L, q95_diffS = -1L;
+            if (q95_outB > 0) { q95_diffB = q95_diff_count(q95_out_struct, q95_outB, q95_poison); }
+            uint64_t q95_pword = 0ULL;
+            memset(&q95_pword, q95_poison, sizeof(q95_pword));
+            if (q95_outS > 0u) {
+                q95_diffS = 0L;
+                for (uint32_t q95_si = 0; q95_si < q95_outS; q95_si++) {
+                    if (q95_out_scalars[q95_si] != q95_pword) { q95_diffS++; }
+                }
+            }
+            // DOS VENTANAS DE DESBORDAMIENTO, NO UNA, cada una con su rama de NO EVALUADO.
+            // beyondB cubre [outB, 8192): con la capacidad subida a 8192 y outB <= 4096 en todas
+            // las celdas salvo la ool, ESTA VENTANA ES REAL EN TODA CELDA DE LA CORRIDA, entre
+            // 4096 y 8192 bytes. Es una ganancia que la region anterior nunca tuvo, porque alli
+            // outB era siempre igual a la capacidad y la ventana estaba vacia por construccion.
+            // beyondS cubre las ranuras NO PEDIDAS [outS, 16): MIG hace bzero de outS ranuras, que
+            // con outS = 0 son CERO, asi que esos 128 bytes deben seguir siendo veneno; si cambian,
+            // un driver escribio escalares que nadie le pidio. No es redundante con el canario: el
+            // canario empieza en la ranura 16 y estos bytes estan ANTES.
+            long q95_beyondB = -1L, q95_beyondS = -1L;
+            if (q95_outB < (size_t)Q95_OUT_STRUCT_CAP) {
+                q95_beyondB = q95_diff_count(q95_out_struct + q95_outB,
+                                             (size_t)Q95_OUT_STRUCT_CAP - q95_outB, q95_poison);
+            }
+            if (q95_outS < (uint32_t)Q95_OUT_SCALAR_CAP) {
+                q95_beyondS = q95_diff_count((const unsigned char *)(q95_out_scalars + q95_outS),
+                                             ((size_t)Q95_OUT_SCALAR_CAP - (size_t)q95_outS) * sizeof(uint64_t),
+                                             q95_poison);
+            }
+            q95_r[@"diffB"]   = @((long long)q95_diffB);
+            q95_r[@"diffS"]   = @((long long)q95_diffS);
+            q95_r[@"beyondB"] = @((long long)q95_beyondB);
+            q95_r[@"beyondS"] = @((long long)q95_beyondS);
+            if (q95_diffB > 0L) { q95_ledger_diff_bytes += q95_diffB; }
+            if (q95_diffS > 0L) { q95_ledger_diff_bytes += 8L * q95_diffS; }
+
+            // Primer offset, ultimo offset y tramos contiguos: un conteo no localiza nada, asi que
+            // diffB por si solo no basta para decir DONDE escribio el driver. Con capacidad cero no
+            // se examino nada y eso es -1; con capacidad mayor que cero y sin diferencias, runs = 0
+            // SI es una medida.
+            long q95_first = -1L, q95_last = -1L, q95_runs = -1L;
+            if (q95_outB > 0) {
+                q95_runs = 0L;
+                int q95_inrun = 0;
+                for (size_t q95_i = 0; q95_i < q95_outB; q95_i++) {
+                    if (q95_out_struct[q95_i] != q95_poison) {
+                        if (q95_first < 0L) { q95_first = (long)q95_i; }
+                        q95_last = (long)q95_i;
+                        if (!q95_inrun) { q95_runs++; q95_inrun = 1; }
+                    } else {
+                        q95_inrun = 0;
+                    }
+                }
+            }
+            q95_r[@"first_off"] = @((long long)q95_first);
+            q95_r[@"last_off"]  = @((long long)q95_last);
+            q95_r[@"runs"]      = @((long long)q95_runs);
+
+            // ---- bandas y candidatos, UN SPAN CADA VEZ ----------------------------------------
+            NSMutableDictionary *q95_acc = [NSMutableDictionary dictionary];
+            q95_scan_poison = q95_poison;
+            if (q95_outB > 0) { q95_scan_bands(q95_out_struct, q95_outB, q95_key, q95_acc); }
+            // Los escalares van en un bucle APARTE, ranura a ranura de 64 bits y sin paso 4,
+            // porque una ventana a caballo de la costura entre los dos spans seria un valor de 64
+            // bits que no existe en ningun sitio.
+            for (uint32_t q95_si = 0; q95_si < q95_outS; q95_si++) {
+                uint64_t q95_w = q95_out_scalars[q95_si];
+                NSNumber *q95_ow = (NSNumber *)q95_acc[@"windows"];
+                q95_acc[@"windows"] = @(((q95_ow != nil) ? [q95_ow longValue] : 0L) + 1L);
+                NSNumber *q95_oww = (NSNumber *)q95_acc[@"windows_written"];
+                q95_acc[@"windows_written"] = @(((q95_oww != nil) ? [q95_oww longValue] : 0L) +
+                                                ((q95_w != q95_pword) ? 1L : 0L));
+                int q95_cl = q95_classify(q95_w);
+                NSString *q95_bk = nil;
+                if (q95_cl == 1)      { q95_bk = @"band1"; }
+                else if (q95_cl == 2) { q95_bk = @"band2"; }
+                else if (q95_cl == 3) { q95_bk = @"cls3"; }
+                else if (q95_cl == 4) { q95_bk = @"cls4"; }
+                else if (q95_cl == 5) { q95_bk = @"cls5"; }
+                else {
+                    int q95_br = q95_pac_band(q95_w);
+                    if (q95_br == 1) {
+                        q95_bk = @"pac1";
+                        q95_add_cand(q95_key, (long)((size_t)q95_si * 8u), q95_w, 1, @"escalar");
+                    } else if (q95_br == 2) {
+                        q95_bk = @"pac2";
+                        q95_add_cand(q95_key, (long)((size_t)q95_si * 8u), q95_w, 2, @"escalar");
+                    }
+                }
+                if (q95_bk != nil) {
+                    NSNumber *q95_ob = (NSNumber *)q95_acc[q95_bk];
+                    q95_acc[q95_bk] = @(((q95_ob != nil) ? [q95_ob longValue] : 0L) + 1L);
+                }
+            }
+            {
+                NSString *const q95_accnames[10] = { @"band1", @"band2", @"cls3", @"cls4", @"cls5",
+                                                     @"pac1", @"pac2", @"windows", @"windows_written", @"tail" };
+                for (int q95_ai = 0; q95_ai < 10; q95_ai++) {
+                    NSNumber *q95_av = (NSNumber *)q95_acc[q95_accnames[q95_ai]];
+                    // Si no se barrio nada, el campo se queda en -1: NO SE CLASIFICARON CERO
+                    // VENTANAS, NO SE CLASIFICO NINGUNA, y windows_written es el denominador
+                    // exigido de cualquier cero de banda.
+                    if (q95_av != nil) { q95_r[q95_accnames[q95_ai]] = @((int)[q95_av longValue]); }
+                }
+            }
+
+            // ---- region examinada: entropia, hash, hex, cobertura -----------------------------
+            // GUARDIA OBLIGATORIO [0,8] sobre el valor MEDIDO: +dataWithJSONObject: LANZA ante un
+            // NaN o un double infinito, no devuelve nil, y una hoja mala costaria el fichero de
+            // checkpoint entero, que es justamente el registro en disco que dejaria un panico.
+            // Con capacidad cero NO SE PUBLICA ni entropia ni hash: la base de FNV sobre una
+            // region vacia es una constante, no una medida, y publicarla dejaria unir dos celdas
+            // que no midieron nada como si hubieran medido lo mismo.
+            if (q95_outB > 0) {
+                double q95_e = shannon_entropy((const uint8_t *)q95_out_struct, q95_outB);
+                if (!(q95_e >= 0.0 && q95_e <= 8.0)) { q95_e = 0.0; }
+                q95_r[@"ent"]     = @(q95_e);
+                NSString *q95_hs  = q95_fnv1a(q95_out_struct, q95_outB);
+                q95_r[@"hash"]    = q95_hs;
+                // VENTANAS DISTINTAS: cuantas veces se ha visto este contenido exacto. Sin este
+                // denominador, trece repeticiones del mismo payload determinista se cuentan como
+                // trece observaciones independientes, que es justo el error que inflo un
+                // denominador de este proyecto de 166 a 64449.
+                {
+                    NSNumber *q95_hw = (NSNumber *)q95_window_hashes[q95_hs];
+                    q95_window_hashes[q95_hs] = @(((q95_hw != nil) ? [q95_hw intValue] : 0) + 1);
+                }
+                q95_r[@"hex"]     = q95_hex(q95_out_struct, q95_outB);
+                q95_r[@"hex_cov"] = @((long long)((q95_outB < (size_t)Q95_HEX_BYTES) ? q95_outB : (size_t)Q95_HEX_BYTES));
+            }
+
+            // ---- LOS TESTIGOS, EVALUADOS YA Y NO DIFERIDOS AL PIE ------------------------------
+            // W1 -- DESPACHO OBSERVADO. Testigo PRIMARIO E INDEPENDIENTE. Como no existe ningun
+            // modo "solo aridad", un codigo que no es BadArgument ni Unsupported significa QUE EL
+            // CUERPO DEL METODO SE EJECUTO. "Aceptada" deja de ser una propiedad del arnes y pasa
+            // a ser EL CONTEO DE CUERPOS EJECUTADOS, que es el numero que el usuario autorizo y el
+            // que va en primera linea del pie.
+            // Exclusiones razonadas: IPCError lo produce el mismo punto para todos los selectores
+            // por igual y no informa de nada; NotPermitted es ambiguo (kIOUCForegroundOnly se
+            // evalua ANTES de la aridad); NotPrivileged puede venir del FILTRO DE SANDBOX, que
+            // corre antes de callExternalMethod y NO VIENE DEL DRIVER.
+            int q95_W1 = (q95_kru != 0xE00002C2u && q95_kru != 0xE00002C7u &&
+                          q95_kru != 0xE00002BFu && q95_kru != 0xE00002E2u &&
+                          q95_kru != 0xE00002C1u) ? 1 : 0;
+            // W2 -- retB ANOMALO. CUALIFICADOR de W1, no independiente: retB solo puede diferir de
+            // lo pedido si el cuerpo escribio el puntero de longitud Y el stub MIG entrego el
+            // parametro de salida. La subclase retB > outB es ademas ANOMALIA NOMBRADA, porque el
+            // kernel no acota retB y el canario existe exactamente para ese caso.
+            int q95_W2 = ((size_t)q95_out_struct_cnt != q95_outB) ? 1 : 0;
+            // W3' -- ESCALAR DE SALIDA NO NULO. LA LINEA BASE ES CERO POR DOS VIAS: MIG hace bzero
+            // del array de escalares de salida antes de despachar, y el shim escalar hace bzero de
+            // su array local ANTES de los chequeos de aridad. Del lado del kernel, UN ESCALAR DE
+            // SALIDA DISTINTO DE CERO SOLO LO PUDO ESCRIBIR EL CUERPO. Con outS = 0 es NO APLICABLE
+            // y se publica -1, nunca 0.
+            // CUALIFICADO CON KERN_SUCCESS, y esa cualificacion es la que lo hace un testigo.
+            // El bzero que hace cero la linea base ocurre sobre arrays DEL KERNEL; el stub MIG
+            // del cliente no copia los parametros de salida cuando el codigo de retorno no es
+            // KERN_SUCCESS, asi que en toda celda fallida las ranuras del usuario SIGUEN
+            // VALIENDO VENENO, que es distinto de cero por construccion. Sin la cualificacion,
+            // W3p valia 1 en TODA celda con outS > 0 que devolviera C2 o C7, es decir en la
+            // practica totalidad de las celdas de busqueda: un testigo que no puede salir
+            // falso, que es exactamente el defecto por el que W3 quedo retirado.
+            // Fuera de KERN_SUCCESS la celda NO MIDIO NADA y se publica -1, nunca 0.
+            int q95_W3p = -1;
+            if (q95_outS > 0u && q95_kru == 0x00000000u) {
+                q95_W3p = 0;
+                for (uint32_t q95_si = 0; q95_si < q95_outS; q95_si++) {
+                    if (q95_out_scalars[q95_si] != 0ULL) { q95_W3p = 1; break; }
+                }
+            }
+            // W4 -- BYTES MOVIDOS. CUALIFICADOR con SALVEDAD DURA: el kernel NO pone a cero el
+            // bufer de struct de salida en ningun punto, asi que un cuerpo que corra, devuelva
+            // exito y deje el contador en lo pedido SIN ESCRIBIR NADA hace que el copyout entregue
+            // retB bytes de MEMORIA DEL KERNEL SIN INICIALIZAR. POR TANTO W4 NO PRUEBA QUE EL
+            // CUERPO ESCRIBIERA ESOS BYTES. El testigo limpio en esa familia es W2, y solo con
+            // kr == KERN_SUCCESS.
+            int q95_W4 = (q95_outB > 0) ? ((q95_diffB > 0L) ? 1 : 0) : -1;
+            int q95_WB  = (q95_beyondB >= 0L) ? ((q95_beyondB > 0L) ? 1 : 0) : -1;
+            int q95_WBs = (q95_beyondS >= 0L) ? ((q95_beyondS > 0L) ? 1 : 0) : -1;
+            // WT -- TIEMPO. El UNICO testigo independiente sobre un cuerpo mudo, y el unico que
+            // puede dispararse cuando el cuerpo corre y devuelve BadArgument. El umbral es
+            // ABSOLUTO mas relativo: max(2 ms, 8 x mediana C2 medida en E1). Mientras E1 no haya
+            // publicado su mediana, el umbral es el absoluto, y eso se dice en vez de inventar una
+            // base. WT NO ES "DESPACHO": WT ES ATIPICO DE MAGNITUD. Dispara congelacion, nunca
+            // conclusion.
+            long long q95_umbral = (long long)Q95_SLOW_US;
+            if (n95_umbral_us > 0LL) { q95_umbral = n95_umbral_us; }
+            int q95_WT = (q95_dur_us >= q95_umbral) ? 1 : 0;
+            // WX -- CAMBIO DE CODIGO ENTRE CELDAS VECINAS QUE DIFIEREN EN UNA SOLA DIMENSION.
+            // Testigo de ARIDAD e INDEPENDIENTE de W1: si dos celdas que solo difieren en una
+            // dimension devuelven codigos distintos, UNA DE LAS DOS CRUZO UNA FRONTERA DE ARIDAD y
+            // por tanto UNA DE LAS DOS DESPACHO, aunque ninguna devuelva KERN_SUCCESS. Es el
+            // detector de CUERPO MUDO que ningun testigo de datos puede dar. Caveat publicado: no
+            // caza a un cuerpo que devuelva siempre BadArgument sea cual sea la forma; ese caso se
+            // publica con nombre, CUERPO_MUDO_INDETECTABLE.
+            // LAS TRES CLAVES LLEVAN EL OBJETIVO Y LA GENERACION, y el libro NO SE SIEMBRA NI SE
+            // CONSULTA desde una celda de control. Sin las dos cosas, las celdas de la conexion
+            // invalida sembraban el error mach bajo la misma familia que la celda real sobre el
+            // mismo selector fuera de rango, WX disparaba un veredicto FALSO de frontera de
+            // aridad y, como WX abre la compuerta del gancho, E6 arrancaba contra un selector
+            // que no existe. Y entre generaciones, una diferencia de generacion se publicaba
+            // como frontera de aridad. Dos libros separados, como promete el reparto.
+            int q95_WX = 0;
+            if (q95_real) {
+                NSString *q95_fam[3];
+                q95_fam[0] = [NSString stringWithFormat:@"WX1|%@|%u|%u|%u|%zu|%u", q95_tgt, (unsigned)q95_p_gen, (unsigned)q95_sel, (unsigned)q95_inS, q95_inB, (unsigned)q95_outS];
+                q95_fam[1] = [NSString stringWithFormat:@"WX2|%@|%u|%u|%u|%zu|%zu", q95_tgt, (unsigned)q95_p_gen, (unsigned)q95_sel, (unsigned)q95_inS, q95_inB, q95_outB];
+                q95_fam[2] = [NSString stringWithFormat:@"WX3|%@|%u|%u|%zu|%u|%zu", q95_tgt, (unsigned)q95_p_gen, (unsigned)q95_sel, q95_inB, (unsigned)q95_outS, q95_outB];
+                for (int q95_fi = 0; q95_fi < 3; q95_fi++) {
+                    NSNumber *q95_prev = (NSNumber *)q95_wx_seen[q95_fam[q95_fi]];
+                    if (q95_prev == nil) {
+                        q95_wx_seen[q95_fam[q95_fi]] = @((long long)q95_kru);
+                    } else if ([q95_prev longLongValue] != (long long)q95_kru) {
+                        q95_WX = q95_fi + 1;   // 1, 2 o 3: cual de las tres dimensiones importa
+                    }
+                }
+            }
+            q95_r[@"W1"] = @(q95_W1); q95_r[@"W2"] = @(q95_W2); q95_r[@"W3p"] = @(q95_W3p);
+            q95_r[@"W4"] = @(q95_W4); q95_r[@"WB"] = @(q95_WB); q95_r[@"WBs"] = @(q95_WBs);
+            q95_r[@"WT"] = @(q95_WT); q95_r[@"WX"] = @(q95_WX);
+            // LOS VALORES DE LOS ESCALARES DE SALIDA, COMO PARES indice:valor EN HEXADECIMAL.
+            // Sin esto la corrida los mide y los TIRA: el bufer se repinta al principio de la
+            // celda siguiente y ni la region 3 ni el pie pueden reconstruirlos, de modo que si
+            // alguno de los ocho selectores desconocidos devolviera un escalar significativo,
+            // la corrida verde lo habria visto y no lo habria publicado. Son como mucho
+            // Q95_OUT_SCALAR_CAP campos por celda y la lectura ocurre dentro de la misma celda.
+            if (q95_outS > 0u) {
+                NSMutableArray *q95_sv = [NSMutableArray array];
+                for (uint32_t q95_si = 0; q95_si < q95_outS; q95_si++) {
+                    if (q95_out_scalars[q95_si] != q95_pword) {
+                        [q95_sv addObject:[NSString stringWithFormat:@"%u:%016llX",
+                                           (unsigned)q95_si, (unsigned long long)q95_out_scalars[q95_si]]];
+                    }
+                }
+                q95_r[@"outs_vals"] = [NSArray arrayWithArray:q95_sv];
+            }
+            if (q95_W1 == 1 && q95_real) { q95_cnt_inc(q95_exec, q95_sel, 1); q95_bodies_observed++; w95_w1_count++; }
+            // LOS SIETE LLEVAN LA GUARDIA DE OBJETIVO REAL, no solo W1. Las dos celdas de V1.3
+            // van por una conexion MACH_PORT_DEAD y devuelven un error mach que no esta en la
+            // lista de exclusiones de W1, de modo que sin la guardia q95_witness_total arrancaba
+            // en 2 habiendo tocado CERO drivers, y ese numero se publica en el checkpoint de
+            // progreso y en la linea MARK. Dos libros, como promete el reparto, no uno.
+            if (q95_WT  == 1 && q95_real) { w95_wt_count++; }
+            if (q95_WX  != 0 && q95_real) { w95_wx_count++; }
+            if (q95_W2  == 1 && q95_real) { w95_w2_count++; }
+            if (q95_W3p == 1 && q95_real) { w95_w3p_count++; }
+            if (q95_W4  == 1 && q95_real) { w95_w4_count++; }
+            if ((q95_WB == 1 || q95_WBs == 1) && q95_real) { w95_wb_count++; }
+            if ((q95_W1 == 1 || q95_WT == 1 || q95_WX != 0 || q95_WB == 1 || q95_WBs == 1) && q95_real) {
+                q95_witness_total++;
+            }
+
+            // ---- cursor forense POST ----------------------------------------------------------
+            q95_cursor([NSString stringWithFormat:
+                        @"POST|%.1f|%lld|%@|kr=0x%08X|krn=%@|retS=%lld|retB=%lld|diffB=%ld|diffS=%ld|beyondB=%ld|beyondS=%ld|first=%ld|last=%ld|runs=%ld|ent=%.4f|hash=%@|hexcov=%lld|W1=%d|W2=%d|W3p=%d|W4=%d|WB=%d|WT=%d|WX=%d|canary=%d",
+                        q95_elapsed_ms(), q95_dur_us, q95_key, q95_kru, q95_r[@"kr_name"],
+                        (long long)q95_out_cnt, (long long)q95_out_struct_cnt,
+                        q95_diffB, q95_diffS, q95_beyondB, q95_beyondS,
+                        q95_first, q95_last, q95_runs,
+                        [(NSNumber *)q95_r[@"ent"] doubleValue], q95_r[@"hash"],
+                        [(NSNumber *)q95_r[@"hex_cov"] longLongValue],
+                        q95_W1, q95_W2, q95_W3p, q95_W4, q95_WB, q95_WT, q95_WX, q95_canary_hit]);
+
+            // ---- libro mayor, blob y mascara ---------------------------------------------------
+            // ESTOS DOS DICCIONARIOS NO ENTRAN EN results NI EN NINGUN CHECKPOINT: un solo NSData
+            // perdido en results tiraria el fichero entero. El blob guarda SIEMPRE la reserva
+            // entera y no la capacidad declarada, para que el predicado de igualdad de E6 pueda
+            // comparar dos lecturas sobre la MISMA ventana aunque las dos celdas declaren
+            // capacidades distintas: si esto cambiara, W cambiaria CON su denominador a la vista
+            // en vez de en silencio.
+            [q95_ledger addObject:q95_r];
+                // RETENCION DE MUESTRAS. La condicion vieja era (diffB > 0 || W1 == 1), y con ella el
+            // predicado de igualdad sobre la forma A era INEVALUABLE POR CONSTRUCCION: una celda
+            // de forma A declara outB = 0, luego su diffB es -1 siempre, y la unica via que
+            // quedaba era KERN_SUCCESS, que en la fila historica de este aparato es UN solo
+            // selector. E1-REPASO gasta 31 llamadas al kernel justificandose en ese predicado, de
+            // modo que o se retienen sus muestras o esas 31 llamadas compran solo determinismo de
+            // codigo. Se retienen las dos pasadas de la fila base y las del canal de control.
+            int q95_keep_blob = (q95_diffB > 0L || q95_W1 == 1 ||
+                                 [q95_stage_s isEqualToString:@"E1REPASO"] ||
+                                 [q95_stage_s isEqualToString:@"E6C"] ||
+                                 ([q95_stage_s isEqualToString:@"E1FILA"] && q95_outB == 0)) ? 1 : 0;
+        if ([q95_blobs count] < (NSUInteger)Q95_BLOB_CELLS && q95_keep_blob) {
+                q95_blobs[q95_key] = [NSData dataWithBytes:q95_out_struct length:(NSUInteger)Q95_OUT_STRUCT_CAP];
+                memset(q95_maskbuf, 0, (size_t)Q95_MASK_BYTES);
+                for (size_t q95_i = 0; q95_i < (size_t)Q95_OUT_STRUCT_CAP; q95_i++) {
+                    if (q95_out_struct[q95_i] != q95_poison) {
+                        q95_maskbuf[q95_i >> 3] |= (unsigned char)(1u << (q95_i & 7u));
+                    }
+                }
+                q95_masks[q95_key] = [NSData dataWithBytes:q95_maskbuf length:(NSUInteger)Q95_MASK_BYTES];
+            }
+
+            // ---- contabilidad periodica, FUERA DEL CAMINO POR CELDA ----------------------------
+            // El checkpoint JSON NO es duradero (writeToFile:atomically: sin fsync) y ademas es
+            // caro, asi que sale del camino por celda: la copia que vale es la linea MARK del
+            // cursor, que si lleva fsync.
+            if ((q95_calls_made % Q95_CKPT_EVERY) == 0L) { q95_mark(q95_stage_s); }
+            q95_in_cell = 0;
+            return q95_r;
+        };
+
+        // =================================================================================
+        // q95_after_cell -- EL GANCHO. ES EL UNICO SITIO DONDE E6 SE EJECUTA.
+        //
+        // Recibe el registro que devolvio q95_run_cell, evalua los testigos INDEPENDIENTES
+        // (W1, WT, WX, WB) y, si alguno disparo, ejecuta DESAMBIGUACION, luego la rama lectora o
+        // la muda, y por ultimo CONGELA el selector. Captura q95_run_cell por valor, que es la
+        // razon por la que q95_run_cell se define ANTES y se asigna una sola vez.
+        //
+        // POR QUE LA DESAMBIGUACION VA ANTES DE CONGELAR: un punto no determina una firma de dos
+        // dimensiones, y con la congelacion ya activa un falsador del tipo MODELO_INCOHERENTE
+        // seria inalcanzable POR CONSTRUCCION, porque un singleton siempre es una malla 1x1. Lo
+        // que las dos celdas no separen se publica como CLASE_DE_AMBIGUEDAD con sus firmas
+        // candidatas enumeradas, NUNCA como "tipo".
+        //
+        // POR QUE SE CONGELA: el testigo ya se cobro. Seguir barriendo un selector que ha
+        // demostrado que despacha es pagar riesgo por informacion que ya se tiene.
+        // =================================================================================
+        __block int q95_in_hook = 0;
+        void (^q95_after_cell)(NSMutableDictionary *, NSString *, uint32_t, unsigned int) =
+            ^(NSMutableDictionary *q95_rec, NSString *q95_h_tgt, uint32_t q95_h_gen, unsigned int q95_h_conn) {
+            if (q95_rec == nil) { return; }
+            if ([(NSNumber *)q95_rec[@"called"] intValue] != 1) { return; }
+            if (q95_in_hook != 0) { return; }
+            int q95_w1 = [(NSNumber *)q95_rec[@"W1"] intValue];
+            int q95_wt = [(NSNumber *)q95_rec[@"WT"] intValue];
+            int q95_wx = [(NSNumber *)q95_rec[@"WX"] intValue];
+            int q95_wb = [(NSNumber *)q95_rec[@"WB"] intValue];
+            int q95_wbs = [(NSNumber *)q95_rec[@"WBs"] intValue];
+            int q95_w4 = [(NSNumber *)q95_rec[@"W4"] intValue];
+            if (!(q95_w1 == 1 || q95_wt == 1 || q95_wx != 0 || q95_wb == 1 || q95_wbs == 1)) { return; }
+            uint32_t q95_sel  = (uint32_t)[(NSNumber *)q95_rec[@"sel"] longLongValue];
+            if (q95_sel == q95_fp_excluido) { return; }
+            if (q95_cnt_get(q95_frozen, q95_sel) != 0) { return; }
+            uint32_t q95_k    = (uint32_t)[(NSNumber *)q95_rec[@"inS"] intValue];
+            size_t   q95_cB   = (size_t)[(NSNumber *)q95_rec[@"outB"] longLongValue];
+            uint32_t q95_cS   = (uint32_t)[(NSNumber *)q95_rec[@"outS"] intValue];
+            unsigned char q95_cp = (unsigned char)[(NSNumber *)q95_rec[@"poison"] intValue];
+            NSString *q95_ckey = (NSString *)q95_rec[@"key"];
+            NSString *q95_motivo = (q95_w1 == 1) ? @"W1"
+                                 : ((q95_wx != 0) ? [NSString stringWithFormat:@"WX%d", q95_wx]
+                                 : ((q95_wt == 1) ? @"WT" : @"WB"));
+            q95_in_hook = 1;
+
+            // Si el presupuesto de E6 ya se agoto, el testigo SE PUBLICA IGUAL pero sin rama, y
+            // se dice cual se quedo sin ella. Un testigo silenciado seria peor que uno sin rama.
+            if (q95_e6_cells >= (long)Q95_E6_MAX_CELLS) {
+                w95_e6_truncada = 1;
+                q95_cnt_inc(q95_frozen, q95_sel, 1);
+                q95_cursor([NSString stringWithFormat:@"FREEZE|%u|%@|%@|E6_TRUNCADA", (unsigned)q95_sel, q95_motivo, q95_ckey]);
+                q95_in_hook = 0;
+                return;
+            }
+            q95_emit([NSString stringWithFormat:@"JB95-E6: TESTIGO %@ en el selector %u, celda %@. Desambiguacion, rama y congelacion.",
+                      q95_motivo, (unsigned)q95_sel, q95_ckey]);
+
+            // ---- E6-D: DESAMBIGUACION, dos celdas, ANTES DE CONGELAR -----------------------
+            //   (k, 0, 0, 8)      separa ScalarIStructO(k, 0) y obliga a StructIStructO a
+            //                     declararse, porque mueve outB y deja outS quieto.
+            //   (k, 0, 1, 4096)   separa ScalarIScalarO(k, .): si el codigo cambia respecto a la
+            //                     celda del testigo, outS importa y el tipo ES ScalarIScalarO.
+            // LA SEGUNDA SOLO SE EMITE SI k + 1 <= 6. Con k = 6 esa celda caeria en la ZONA DE
+            // PANIC (inS + outS = 7) y el rechazo R1 la convertiria en rejilla corrupta y pararia
+            // la corrida entera. El caso se publica como desambiguacion PARCIAL en vez de
+            // provocar un halt desde dentro del gancho.
+            if (m95_desamb < Q95_E6_DESAMB_MAX && q95_halt == NO && !isr_stopped()) {
+                m95_desamb++;
+                NSMutableDictionary *q95_d1 = q95_run_cell(@"E6D", q95_h_tgt, q95_h_gen, q95_h_conn,
+                                                           q95_sel, q95_k, 0, 0u, 8u, Q95_POISON_B);
+                q95_e6_cells++;
+                NSMutableDictionary *q95_d2 = nil;
+                if ((unsigned)q95_k + 1u <= 6u) {
+                    q95_d2 = q95_run_cell(@"E6D", q95_h_tgt, q95_h_gen, q95_h_conn,
+                                          q95_sel, q95_k, 0, 1u, 4096u, Q95_POISON_B);
+                    q95_e6_cells++;
+                }
+                long long q95_kr0 = [(NSNumber *)q95_rec[@"kr_raw"] longLongValue];
+                long long q95_kr1 = (q95_d1 != nil) ? [(NSNumber *)q95_d1[@"kr_raw"] longLongValue] : -1LL;
+                long long q95_kr2 = (q95_d2 != nil) ? [(NSNumber *)q95_d2[@"kr_raw"] longLongValue] : -1LL;
+                // El veredicto se escribe como ENUMERACION DE FIRMAS CANDIDATAS, nunca como un
+                // tipo afirmado: dos celdas acotan, no determinan.
+                NSString *q95_ver = @"CLASE_DE_AMBIGUEDAD[ScalarIStructO,StructIStructO,ScalarIScalarO,ScalarIStructI]";
+                if (q95_kr1 >= 0LL && q95_kr1 != q95_kr0) {
+                    q95_ver = @"outB_IMPORTA[ScalarIStructO(k,exacto)|StructIStructO(.,exacto)]";
+                }
+                if (q95_kr2 >= 0LL && q95_kr2 != q95_kr0) {
+                    q95_ver = @"outS_IMPORTA[ScalarIScalarO(k,count1_exacto)]";
+                }
+                if (q95_d2 == nil) {
+                    q95_ver = [q95_ver stringByAppendingString:@"+PARCIAL_k6_no_separable_sin_entrar_en_zona_de_panic"];
+                }
+                q95_cursor([NSString stringWithFormat:@"DISAMB|%u|c1=%@|kr1=0x%08X|c2=%@|kr2=0x%08X|veredicto=%@",
+                            (unsigned)q95_sel,
+                            (q95_d1 != nil) ? q95_d1[@"key"] : @"-", (unsigned int)q95_kr1,
+                            (q95_d2 != nil) ? q95_d2[@"key"] : @"-", (unsigned int)q95_kr2, q95_ver]);
+                q95_emit([NSString stringWithFormat:@"JB95-E6D: selector %u, veredicto de desambiguacion = %@",
+                          (unsigned)q95_sel, q95_ver]);
+            }
+
+            // ---- BIFURCACION: rama LECTORA si hubo bytes, rama MUDA si no --------------------
+            if (q95_w4 == 1 && m95_lectoras < Q95_E6_LECTORA_MAX && q95_halt == NO && !isr_stopped()) {
+                // RAMA LECTORA: la MISMA celda seis veces con el orden de venenos ABBAAB, y W se
+                // calcula con el PREDICADO DE IGUALDAD y no con la union de diferencias.
+                //   escrito(i)  <=>  leidoA[i] == leidoB[i]
+                // Es INCONDICIONAL RESPECTO AL VALOR ESCRITO. El predicado viejo (buf[i] != veneno
+                // evaluado dos veces y unido) tiene un punto ciego: un driver que escriba
+                // exactamente el valor del veneno. Dos lecturas con venenos distintos lo cierran,
+                // porque un byte intacto vale 0xAA en una y 0x55 en la otra y NO PUEDE COINCIDIR.
+                // EL PUNTO CIEGO QUE NINGUN VENENO QUITA -- un driver que derive lo que escribe de
+                // lo que habia -- se publica como salvedad pegada, no se resuelve.
+                m95_lectoras++;
+                NSData *q95_lecA = nil, *q95_lecB = nil;
+                NSString *q95_hA = nil, *q95_hB = nil;
+                int q95_igualA = 1, q95_igualB = 1;
+                for (int q95_r6 = 0; q95_r6 < Q95_POISON_ORDER_N; q95_r6++) {
+                    if (isr_stopped() || q95_halt) { break; }
+                    unsigned char q95_p6 = q95_fp_poison_order[q95_r6];
+                    NSMutableDictionary *q95_rr = q95_run_cell(@"E6L", q95_h_tgt, q95_h_gen, q95_h_conn,
+                                                               q95_sel, q95_k, 0, q95_cS, q95_cB, q95_p6);
+                    q95_e6_cells++;
+                    if ([(NSNumber *)q95_rr[@"called"] intValue] != 1) { continue; }
+                    // LECTURA del bufer, no escritura: q95_run_cell sigue siendo el unico sitio
+                    // que lo repinta y el unico que toca los contadores IN/OUT. La instantanea se
+                    // toma AQUI porque el bufer vive hasta la llamada siguiente.
+                    NSData *q95_snap = [NSData dataWithBytes:q95_out_struct length:(NSUInteger)Q95_OUT_STRUCT_CAP];
+                    NSString *q95_hh = (NSString *)q95_rr[@"hash"];
+                    if (q95_p6 == Q95_POISON_A) {
+                        if (q95_lecA == nil) { q95_lecA = q95_snap; q95_hA = q95_hh; }
+                        else if (q95_hA != nil && q95_hh != nil && ![q95_hA isEqualToString:q95_hh]) { q95_igualA = 0; }
+                    } else {
+                        if (q95_lecB == nil) { q95_lecB = q95_snap; q95_hB = q95_hh; }
+                        else if (q95_hB != nil && q95_hh != nil && ![q95_hB isEqualToString:q95_hh]) { q95_igualB = 0; }
+                    }
+                    // EL HEX DE CADA REPETICION SE ESCRIBE AL LEERLO, en trozos de 512 bytes, y no
+                    // al final: si el aparato muere en la repeticion cuatro, las tres primeras
+                    // estan en disco con fsync.
+                    if (q95_cB > 0) {
+                        size_t q95_lim = (q95_cB < (size_t)Q95_HEX_BYTES * 2u) ? q95_cB : (size_t)Q95_HEX_BYTES * 2u;
+                        for (size_t q95_off = 0; q95_off < q95_lim; q95_off += 512u) {
+                            size_t q95_n = ((q95_lim - q95_off) < 512u) ? (q95_lim - q95_off) : 512u;
+                            q95_cursor([NSString stringWithFormat:@"HEX|%@|%zu|%@", q95_rr[@"key"], q95_off,
+                                        q95_hex(q95_out_struct + q95_off, q95_n)]);
+                        }
+                    }
+                }
+                m95_det_A = q95_igualA; m95_det_B = q95_igualB;
+                if (q95_lecA != nil && q95_lecB != nil) {
+                    const unsigned char *q95_pa = (const unsigned char *)[q95_lecA bytes];
+                    const unsigned char *q95_pb = (const unsigned char *)[q95_lecB bytes];
+                    size_t q95_n = (size_t)Q95_OUT_STRUCT_CAP;
+                    long q95_w = 0L, q95_wa = 0L, q95_wbb = 0L, q95_inter = 0L, q95_oa = 0L, q95_ob = 0L;
+                    long q95_f = -1L, q95_l = -1L, q95_ru = 0L; int q95_inr = 0; int q95_cross = 1;
+                    for (size_t q95_i = 0; q95_i < q95_n; q95_i++) {
+                        int q95_da = (q95_pa[q95_i] != Q95_POISON_A) ? 1 : 0;
+                        int q95_db = (q95_pb[q95_i] != Q95_POISON_B) ? 1 : 0;
+                        int q95_eq = (q95_pa[q95_i] == q95_pb[q95_i]) ? 1 : 0;
+                        if (q95_da) { q95_wa++; }
+                        if (q95_db) { q95_wbb++; }
+                        if (q95_da && q95_db) { q95_inter++; }
+                        if (q95_da && !q95_db) { q95_oa++; }
+                        if (!q95_da && q95_db) { q95_ob++; }
+                        if (q95_eq) {
+                            q95_w++;
+                            if (q95_f < 0L) { q95_f = (long)q95_i; }
+                            q95_l = (long)q95_i;
+                            if (!q95_inr) { q95_ru++; q95_inr = 1; }
+                        } else {
+                            q95_inr = 0;
+                            if (q95_da && q95_db) { q95_cross = 0; }   // escrito en las dos y distinto
+                        }
+                    }
+                    m95_W = q95_w; m95_W_A = q95_wa; m95_W_B = q95_wbb;
+                    m95_W_inter = q95_inter; m95_W_only_A = q95_oa; m95_W_only_B = q95_ob;
+                    m95_first_off = q95_f; m95_last_off = q95_l; m95_runs = q95_ru;
+                    m95_det_cross = q95_cross;
+                    q95_emit([NSString stringWithFormat:
+                              @"JB95-E6L: predicado de igualdad W=%ld (A=%ld B=%ld inter=%ld soloA=%ld soloB=%ld) first=%ld last=%ld tramos=%ld det_cruzado=%d",
+                              m95_W, m95_W_A, m95_W_B, m95_W_inter, m95_W_only_A, m95_W_only_B,
+                              m95_first_off, m95_last_off, m95_runs, m95_det_cross]);
+                } else {
+                    q95_emit(@"JB95-E6L: NO EVALUADO el predicado de igualdad: falto una de las dos lecturas (A o B).");
+                }
+            } else if (m95_mudas < Q95_E6_MUDA_MAX && q95_halt == NO && !isr_stopped()) {
+                // RAMA MUDA: hubo testigo SIN bytes (W1 solo, o WT, o WX). UNA sola repeticion de
+                // confirmacion con el veneno contrario, y nada mas. Repetir mas seria pagar
+                // ejecuciones de un cuerpo desconocido por una cifra que ya tenemos.
+                m95_mudas++;
+                unsigned char q95_pm = (q95_cp == Q95_POISON_A) ? Q95_POISON_B : Q95_POISON_A;
+                NSMutableDictionary *q95_rm = q95_run_cell(@"E6M", q95_h_tgt, q95_h_gen, q95_h_conn,
+                                                           q95_sel, q95_k, 0, q95_cS, q95_cB, q95_pm);
+                q95_e6_cells++;
+                long long q95_kr0 = [(NSNumber *)q95_rec[@"kr_raw"] longLongValue];
+                long long q95_krm = (q95_rm != nil) ? [(NSNumber *)q95_rm[@"kr_raw"] longLongValue] : -1LL;
+                q95_emit([NSString stringWithFormat:@"JB95-E6M: confirmacion del selector %u: kr original 0x%08X, kr repetido 0x%08X, estable=%d",
+                          (unsigned)q95_sel, (unsigned int)q95_kr0, (unsigned int)q95_krm,
+                          (q95_krm == q95_kr0) ? 1 : 0]);
+                if (q95_krm >= 0LL && q95_krm != q95_kr0) { n95_estado_tabla = @"ARIDAD95_ESTADO_MOVIL"; }
+                else if (q95_krm >= 0LL && [n95_estado_tabla isEqualToString:@"NO_EVALUADO"]) {
+                    n95_estado_tabla = @"ARIDAD95_ESTADO_ESTABLE";
+                }
+            }
+
+            // ---- CONGELACION. Ninguna etapa posterior vuelve a tocar este selector (R8). ------
+            q95_cnt_inc(q95_frozen, q95_sel, 1);
+            q95_cursor([NSString stringWithFormat:@"FREEZE|%u|%@|%@", (unsigned)q95_sel, q95_motivo, q95_ckey]);
+            q95_emit([NSString stringWithFormat:@"JB95-E6: selector %u CONGELADO por %@. No se vuelve a tocar en ninguna etapa.",
+                      (unsigned)q95_sel, q95_motivo]);
+            q95_in_hook = 0;
+        };
+
+        // =================================================================================
+        // ===== V1 - CALIBRACION =====
+        //
+        // QUE CERTIFICA V1 Y QUE NO. V1 CERTIFICA EL DETECTOR. Su control positivo es
+        // sysctlbyname(), QUE NO ES IOKit. Si V1 pasa y ninguna etapa ve un byte, lo unico
+        // establecido es que el detector funciona y que el canal IOKit callo. Esa frase es la
+        // misma, literal, que la que el pie publica como alcance del detector, y existe porque la
+        // confusion contraria -- "el detector pasa, luego el canal mide" -- es la que convierte un
+        // cero honesto en una afirmacion que nadie midio.
+        // =================================================================================
+        int  k95_planted      = 16;
+        int  k95_detected_a   = -1;
+        int  k95_detected_b   = -1;
+        int  k95_poison_band  = -1;
+        int  k95_ostype_rc    = -1;
+        int  k95_ostype_bytes = -1;
+        int  k95_osrel_rc     = -1;
+        int  k95_osrel_bytes  = -1;
+        int  k95_neg_calls    = 0;
+        int  k95_neg_canary   = 0;
+        long k95_neg_diff_a   = -1L;
+        long k95_neg_diff_b   = -1L;
+        long k95_neg_beyondS  = -1L;
+        unsigned int k95_neg_kr_a = 0xFFFFFFFFu;
+        unsigned int k95_neg_kr_b = 0xFFFFFFFFu;
+        BOOL k95_go = (q95_halt == NO && q95_bufs_ok == 1 && !isr_stopped());
+
+        q95_emit(@"JB95: --- V1 CALIBRACION: certifica el DETECTOR, no el canal IOKit ---");
+
+        // ---- V1.1 AUTOTEST PURO: CERO LLAMADAS AL SISTEMA ---------------------------------
+        // Envenena el bufer entero, planta dieciseis bytes conocidos y los cuenta CON EL MISMO
+        // contador que usa el resto del vector. Si esto no dice 16, el contador esta mal y nada de
+        // lo que venga despues significa nada.
+        // EL PATRON NO ES i*0x11. Esa secuencia CONTIENE 0xAA (en i = 10) y CONTIENE 0x55 (en
+        // i = 5), y un byte plantado igual al veneno es INVISIBLE para una diferencia contra ese
+        // veneno: daria 15 y no 16 contra cualquiera de los dos, el detector no se certificaria
+        // nunca y JB95 no interpretaria un solo byte. Estos dieciseis son distintos entre si y
+        // ninguno es 0xAA ni 0x55, que es ademas lo que hace significativo correr el autotest DOS
+        // VECES: un contador que acierta con un veneno y falla con el otro es un contador cableado
+        // a una constante.
+        if (k95_go) {
+            @autoreleasepool {
+                const unsigned char k95_plant[16] = {
+                    0x00u, 0x11u, 0x22u, 0x33u, 0x44u, 0x66u, 0x77u, 0x88u,
+                    0x99u, 0xBBu, 0xCCu, 0xDDu, 0xEEu, 0xFFu, 0x01u, 0x10u
+                };
+                memset(q95_out_struct, Q95_POISON_A, (size_t)Q95_OUT_STRUCT_CAP);
+                memcpy(q95_out_struct + 64, k95_plant, sizeof(k95_plant));
+                k95_detected_a = (int)q95_diff_count(q95_out_struct, (size_t)Q95_OUT_STRUCT_CAP, Q95_POISON_A);
+
+                memset(q95_out_struct, Q95_POISON_B, (size_t)Q95_OUT_STRUCT_CAP);
+                memcpy(q95_out_struct + 64, k95_plant, sizeof(k95_plant));
+                k95_detected_b = (int)q95_diff_count(q95_out_struct, (size_t)Q95_OUT_STRUCT_CAP, Q95_POISON_B);
+
+                // No se deja nada plantado. q95_run_cell repinta antes de cada llamada de todos
+                // modos, pero un bufer con bytes de autotest dentro es exactamente el estado en el
+                // que una edicion futura que olvide repintar reportaria un falso positivo.
+                memset(q95_out_struct, Q95_POISON_A, (size_t)Q95_OUT_STRUCT_CAP);
+
+                q95_emit([NSString stringWithFormat:@"JB95-V1.1: plantados=%d detectados(0xAA)=%d detectados(0x55)=%d",
+                          k95_planted, k95_detected_a, k95_detected_b]);
+
+                // V1.1b: EL CONTROL DEL BUFER MUDO, todavia con cero llamadas al sistema. Si una de
+                // las dos palabras de veneno cayera en banda, TODO BUFER INTACTO FABRICARIA
+                // ACIERTOS y el titular seria un artefacto del propio relleno.
+                uint64_t k95_pw_a = 0ULL, k95_pw_b = 0ULL;
+                memset(&k95_pw_a, Q95_POISON_A, sizeof(k95_pw_a));
+                memset(&k95_pw_b, Q95_POISON_B, sizeof(k95_pw_b));
+                int k95_cls_a = q95_classify(k95_pw_a);
+                int k95_cls_b = q95_classify(k95_pw_b);
+                k95_poison_band = ((k95_cls_a == 1 || k95_cls_a == 2 || k95_cls_a == 5 || q95_pac_band(k95_pw_a) != 0) ||
+                                   (k95_cls_b == 1 || k95_cls_b == 2 || k95_cls_b == 5 || q95_pac_band(k95_pw_b) != 0)) ? 1 : 0;
+                q95_emit([NSString stringWithFormat:@"JB95-V1.1b: palabra de veneno 0xAA -> %@ ; 0x55 -> %@ ; banda_de_veneno=%d",
+                          q95_class_name(k95_cls_a), q95_class_name(k95_cls_b), k95_poison_band]);
+                if (k95_poison_band != 0) {
+                    q95_emit(@"JB95-V1.1b: *** EL VENENO CAE EN BANDA. Todo bufer intacto fabricaria aciertos. ***");
+                }
+            }
+        } else {
+            q95_emit(@"JB95-V1.1: NO EVALUADO (parada, compuerta caida, o buferes no disponibles).");
+        }
+
+        // ---- V1.2 CONTROL POSITIVO, FUERA DE IOKit -----------------------------------------
+        // El bufer va envenenado y oldlen es IN/OUT: se reinicializa antes de CADA llamada, porque
+        // la primera lo deja corto y la segunda leeria una capacidad que nadie pidio. Son el
+        // segundo y el tercer sysctl de toda la corrida; no hay un cuarto.
+        if (k95_go && !isr_stopped()) {
+            @autoreleasepool {
+                char k95_buf[64];
+                memset(k95_buf, (int)Q95_POISON_A, sizeof(k95_buf));
+                size_t k95_len = sizeof(k95_buf);
+                errno = 0;
+                k95_ostype_rc = sysctlbyname("kern.ostype", k95_buf, &k95_len, NULL, 0);
+                int k95_e1 = errno;
+                if (k95_ostype_rc == 0) {
+                    k95_ostype_bytes = (int)q95_diff_count((const unsigned char *)k95_buf, sizeof(k95_buf), Q95_POISON_A);
+                    size_t k95_slen = (k95_len <= sizeof(k95_buf)) ? k95_len : sizeof(k95_buf);
+                    k95_ostype = q95_ascii((const unsigned char *)k95_buf, k95_slen);
+                } else {
+                    k95_ostype_bytes = -1;
+                    q95_emit([NSString stringWithFormat:@"JB95-V1.2: kern.ostype DENEGADO rc=%d errno=%d", k95_ostype_rc, k95_e1]);
+                }
+
+                memset(k95_buf, (int)Q95_POISON_A, sizeof(k95_buf));
+                k95_len = sizeof(k95_buf);
+                errno = 0;
+                k95_osrel_rc = sysctlbyname("kern.osrelease", k95_buf, &k95_len, NULL, 0);
+                int k95_e2 = errno;
+                if (k95_osrel_rc == 0) {
+                    k95_osrel_bytes = (int)q95_diff_count((const unsigned char *)k95_buf, sizeof(k95_buf), Q95_POISON_A);
+                    size_t k95_slen2 = (k95_len <= sizeof(k95_buf)) ? k95_len : sizeof(k95_buf);
+                    k95_osrelease = q95_ascii((const unsigned char *)k95_buf, k95_slen2);
+                } else {
+                    k95_osrel_bytes = -1;
+                    q95_emit([NSString stringWithFormat:@"JB95-V1.2: kern.osrelease DENEGADO rc=%d errno=%d", k95_osrel_rc, k95_e2]);
+                }
+                q95_emit([NSString stringWithFormat:@"JB95-V1.2: ostype='%@' (%d bytes movidos)  osrelease='%@' (%d bytes movidos)",
+                          k95_ostype, k95_ostype_bytes, k95_osrelease, k95_osrel_bytes]);
+            }
+        } else {
+            q95_emit(@"JB95-V1.2: NO EVALUADO (parada, compuerta caida, o buferes no disponibles).");
+        }
+        // DECLARACION DE ALCANCE, NO RESULTADO DE ETAPA, y por eso el prefijo es JB95-ALCANCE y no
+        // JB95-V1.2: con el prefijo de etapa, una corrida en la que V1.2 NO corrio publicaba dos
+        // lineas seguidas que se contradicen, "V1.2 NO EVALUADO" y "V1.2 certifica el detector via
+        // sysctlbyname", esto ultimo sobre una corrida con cero llamadas a sysctlbyname.
+        q95_emit(@"JB95-ALCANCE: V1 certifica el DETECTOR via sysctlbyname, que NO es IOKit. No dice NADA sobre si un IOConnectCallMethod escribe.");
+
+        // CERTIFICACION. Las dos mitades tienen que pasar, y el autotest tiene que pasar CON LOS
+        // DOS VENENOS. k95_poison_band NO entra en esta conjuncion: vale 0 en toda corrida posible
+        // porque 0xAAAA... y 0x5555... no estan en ninguna banda, y eso es aritmetica de
+        // constantes y no una medida; dentro del && seria una compuerta muerta inflando la
+        // apariencia de rigor. Se publica aparte, donde un 1 seria un error de predicado visible.
+        k95_detector_certified = (k95_detected_a == k95_planted &&
+                                  k95_detected_b == k95_planted &&
+                                  k95_ostype_bytes >= 7 &&
+                                  k95_osrel_bytes  >= 7) ? 1 : 0;
+
+        // ---- V1.3 CONTROLES NEGATIVOS: CONEXION INVALIDA Y SELECTOR FUERA DE RANGO ----------
+        // DOS llamadas, las dos por el UNICO SITIO DE LLAMADA, con el selector fuera de rango de
+        // la rejilla (y por tanto dentro de la huella) y con una conexion DELIBERADAMENTE INVALIDA,
+        // MACH_PORT_DEAD. NO TOCAN NINGUN DRIVER: el nombre de puerto no resuelve y el mensaje no
+        // llega a ningun user client, asi que estas dos llamadas NO cuentan contra el plan de 847
+        // celdas y no pueden ejecutar ningun cuerpo. Lo que certifican es el ARNES, y son los dos
+        // fallos que harian ficcion de todo numero posterior:
+        //   (a) reinicializar un contador IN/OUT DESPUES de la llamada en vez de antes;
+        //   (b) no repintar el veneno entre celdas -- lo caza la segunda llamada, porque si la
+        //       maquinaria comparase contra un 0xAA cableado, la pasada con 0x55 reportaria 8192
+        //       bytes movidos sin que hubiera pasado nada.
+        // Y una tercera cosa, que es la rama 4 de la escalera: SI UNA CONEXION INVALIDA NO DIERA
+        // ERROR, el detector esta roto y ningun codigo de retorno de esta corrida significa nada.
+        if (k95_go && q95_halt == NO && !isr_stopped()) {
+            @autoreleasepool {
+                const unsigned int k95_conn_mala = 0xFFFFFFFFu;   // MACH_PORT_DEAD
+                NSMutableDictionary *k95_ra = q95_run_cell(@"V1.3", @"CONEXION_INVALIDA", 0u, k95_conn_mala,
+                                                           q95_fp_oor[1], q95_fp_formB[0], (size_t)q95_fp_formB[1],
+                                                           q95_fp_formB[2], (size_t)q95_fp_formB[3], Q95_POISON_A);
+                k95_neg_calls += [(NSNumber *)k95_ra[@"called"] intValue];
+                k95_neg_kr_a   = (unsigned int)[(NSNumber *)k95_ra[@"kr_raw"] longLongValue];
+                k95_neg_diff_a = (long)[(NSNumber *)k95_ra[@"diffB"] longLongValue];
+                k95_neg_canary += [(NSNumber *)k95_ra[@"canary"] intValue];
+
+                NSMutableDictionary *k95_rb = q95_run_cell(@"V1.3", @"CONEXION_INVALIDA", 0u, k95_conn_mala,
+                                                           q95_fp_oor[1], q95_fp_formB[0], (size_t)q95_fp_formB[1],
+                                                           q95_fp_formB[2], (size_t)q95_fp_formB[3], Q95_POISON_B);
+                k95_neg_calls += [(NSNumber *)k95_rb[@"called"] intValue];
+                k95_neg_kr_b   = (unsigned int)[(NSNumber *)k95_rb[@"kr_raw"] longLongValue];
+                k95_neg_diff_b = (long)[(NSNumber *)k95_rb[@"diffB"] longLongValue];
+                k95_neg_beyondS = (long)[(NSNumber *)k95_rb[@"beyondS"] longLongValue];
+                k95_neg_canary += [(NSNumber *)k95_rb[@"canary"] intValue];
+
+                // LIMPIO quiere decir: las dos llamadas se hicieron, las dos devolvieron ERROR (una
+                // conexion muerta no puede devolver exito), ninguna movio un byte del bufer bajo
+                // NINGUNO de los dos venenos, y ningun canario se rompio. Un cero de bytes movidos
+                // aqui SI es una medida, porque la capacidad declarada es 4096 y la ventana existe.
+                k95_neg_state = (k95_neg_calls == 2 &&
+                                 k95_neg_kr_a != 0x00000000u && k95_neg_kr_b != 0x00000000u &&
+                                 k95_neg_diff_a == 0L && k95_neg_diff_b == 0L &&
+                                 k95_neg_canary == 0) ? 1 : 0;
+                q95_emit([NSString stringWithFormat:
+                          @"JB95-V1.3: conexion invalida: llamadas=%d krA=0x%08X (%@) krB=0x%08X (%@) diffA=%ld diffB=%ld beyondS=%ld canario=%d -> %@",
+                          k95_neg_calls, k95_neg_kr_a, q95_decode(k95_neg_kr_a),
+                          k95_neg_kr_b, q95_decode(k95_neg_kr_b),
+                          k95_neg_diff_a, k95_neg_diff_b, k95_neg_beyondS, k95_neg_canary,
+                          (k95_neg_state == 1) ? @"LIMPIO" : @"SUCIO"]);
+                if (k95_neg_state == 0) {
+                    q95_emit(@"JB95-V1.3: *** CONTROL NEGATIVO SUCIO: una conexion invalida no se comporto como debe. El detector NO esta certificado. ***");
+                }
+            }
+        } else {
+            q95_emit(@"JB95-V1.3: NO EVALUADO (parada, compuerta caida, o buferes no disponibles).");
+        }
+        // Las dos celdas de V1.3 NO pasan por q95_after_cell a proposito: no hay driver al otro
+        // lado, de modo que un testigo ahi seria un artefacto del arnes y arrancar E6 contra un
+        // selector fuera de rango gastaria presupuesto de riesgo en una celda que no puede
+        // despachar. El gancho es para celdas del objetivo real.
+
+        // FALSABLE a proposito: dice si V1 llego a correr, y NO lleva dentro la parada del
+        // usuario. Con la parada dentro, pulsar Detener en el primer segundo publicaba
+        // SCALER95_DETECTOR_UNKNOWN, que afirma que el detector es desconocido, en vez del
+        // peldano de corte. El pie comprueba la parada ANTES de leer esta bandera.
+        k95_published = (k95_go == YES && q95_bufs_ok == 1 && q95_symbols_ok == 1) ? 1 : 0;
+
+        // ---- lo que la REGION 1 publica, y solo ella ----------------------------------------
+        // El reparto de claves es estricto: vecS1_ es de esta region, vecS2_ de la base y el
+        // oraculo, vecS3_ de la busqueda y el pie, y vec95_ lo escribe SOLO el pie. Ningun autor
+        // escribe en el espacio de otro, porque dos escrituras sobre la misma clave hacen que
+        // gane el ultimo publicador y que una reordenacion futura cambie en silencio el numero que
+        // lee una compuerta. results es COMPARTIDO con vectores hermanos de este fichero, asi que
+        // aqui solo entran escalares y cadenas: ni un NSData, que tiraria el checkpoint entero.
+        results[@"vecS1_gate_engine"]        = @(q95_gate_engine);
+        results[@"vecS1_symbols_ok"]         = @(q95_symbols_ok);
+        results[@"vecS1_symsrc"]             = q95_symsrc;
+        results[@"vecS1_bufs_ok"]            = @(q95_bufs_ok);
+        results[@"vecS1_reservas"]           = @6;      // LLAMADAS/RESERVAS, no un conteo de exito
+        results[@"vecS1_out_struct_cap"]     = @((int)Q95_OUT_STRUCT_CAP);
+        results[@"vecS1_canary_bytes"]       = @((int)Q95_CANARY);
+        results[@"vecS1_out_scalar_cap"]     = @((int)Q95_OUT_SCALAR_CAP);
+        results[@"vecS1_in_struct_cap"]      = @((int)Q95_IN_STRUCT_CAP);
+        results[@"vecS1_in_scalar_cap"]      = @((int)Q95_IN_SCALAR_CAP);
+        results[@"vecS1_mask_bytes"]         = @((int)Q95_MASK_BYTES);
+        results[@"vecS1_fp_rejilla"]         = q95_fp_grid_hex;
+        results[@"vecS1_pid"]                = @((int)getpid());
+        results[@"vecS1_boottime_sec"]       = @(q95_boottime_sec);
+        results[@"vecS1_epoch_s"]            = @(q95_epoch_s);
+        results[@"vecS1_ios_version"]        = q95_ios_ver;
+        results[@"vecS1_ios_build"]          = q95_ios_build;
+        results[@"vecS1_provider_class"]     = q95_cls_provider;
+        results[@"vecS1_userclient_class"]   = q95_cls_userclient;
+        results[@"vecS1_target_label"]       = q95_tgt_label;
+        results[@"vecS1_conn_g1"]            = @((int)q95_conn_g1);
+        results[@"vecS1_kr_open_g1"]         = [NSString stringWithFormat:@"0x%08X", (unsigned int)q95_kr_open_g1];
+        results[@"vecS1_panic_dir"]          = k95_panic_dir;
+        results[@"vecS1_panic_previos"]      = @(k95_panic_previos);
+        results[@"vecS1_resume_bytes"]       = @(k95_resume_bytes);
+        results[@"vecS1_resume_pre"]         = @(k95_resume_pre);
+        results[@"vecS1_resume_post"]        = @(k95_resume_post);
+        results[@"vecS1_resume_huerfanas"]   = @(k95_resume_orphans);
+        results[@"vecS1_envenenadas_heredadas"] = @(k95_poison_heredadas);
+        results[@"vecS1_cursor_retirado"]    = @(k95_cursor_retirado);
+        results[@"vecS1_reanudacion_degradada"] = @(k95_degradado);
+        results[@"vecS1_tope_calls"]         = @((long long)Q95_MAX_CALLS);
+        results[@"vecS1_tope_exec_sel"]      = @((int)Q95_EXEC_MAX);
+        results[@"vecS1_tope_cmd_sel"]       = @((int)Q95_CMD_MAX);
+        results[@"vecS1_tope_cells_sel"]     = @((int)Q95_CELLS_PER_SEL_MAX);
+        results[@"vecS1_tope_repeat"]        = @((int)Q95_REPEAT_MAX);
+        results[@"vecS1_tope_invoke"]        = @((int)Q95_INVOKE_MAX);
+        results[@"vecS1_budget_ms"]          = @((long long)Q95_BUDGET_MS);
+        results[@"vecS1_slow_us_absoluto"]   = @((long long)Q95_SLOW_US);
+        results[@"vecS1_slow_factor"]        = @((long long)Q95_SLOW_FACTOR);
+        results[@"vecS1_entrada_struct_flag"] = @((int)Q95_ENTRADA_STRUCT);
+        results[@"vecS1_selector_excluido"]  = @((int)Q95_SELECTOR_EXCLUIDO);
+        results[@"vecS1_excluido_tocado"]    = @(w95_excluido_tocado);
+        results[@"vecS1_rejilla_corrupta"]   = @(w95_rejilla_corrupta);
+        // V1, con sus cifras crudas al lado del veredicto: un 1 de certificacion sin los numeros
+        // que lo produjeron no se puede auditar.
+        results[@"vecS1_v1_detector_certificado"] = @(k95_detector_certified);
+        results[@"vecS1_v1_plantados"]       = @(k95_planted);
+        results[@"vecS1_v1_detectados_A"]    = @(k95_detected_a);
+        results[@"vecS1_v1_detectados_B"]    = @(k95_detected_b);
+        results[@"vecS1_v1_banda_de_veneno"] = @(k95_poison_band);
+        results[@"vecS1_v1_ostype"]          = k95_ostype;
+        results[@"vecS1_v1_osrelease"]       = k95_osrelease;
+        results[@"vecS1_v1_ostype_bytes"]    = @(k95_ostype_bytes);
+        results[@"vecS1_v1_osrelease_bytes"] = @(k95_osrel_bytes);
+        results[@"vecS1_v1_neg_estado"]      = @(k95_neg_state);
+        results[@"vecS1_v1_neg_llamadas"]    = @(k95_neg_calls);
+        results[@"vecS1_v1_neg_kr_A"]        = [NSString stringWithFormat:@"0x%08X", k95_neg_kr_a];
+        results[@"vecS1_v1_neg_kr_B"]        = [NSString stringWithFormat:@"0x%08X", k95_neg_kr_b];
+        results[@"vecS1_v1_neg_diff_A"]      = @(k95_neg_diff_a);
+        results[@"vecS1_v1_neg_diff_B"]      = @(k95_neg_diff_b);
+        results[@"vecS1_v1_neg_beyondS"]     = @(k95_neg_beyondS);
+        results[@"vecS1_v1_publicado"]       = @(k95_published);
+        results[@"vecS1_v1_alcance_detector"] =
+            @"V1 certifica el DETECTOR via sysctlbyname, que NO es IOKit. No dice nada sobre si un IOConnectCallMethod escribe.";
+        results[@"vecS1_peor_caso_cuerpo_mudo"] =
+            @"Una firma StructIStructO(0|var,variable) haria acertar 83 celdas verdes de un selector; de esas, las de count0=0 son LINEA BASE ya ejecutada por este aparato. Exposicion NUEVA maxima: 13 cuerpos (ScalarIStructI(1,0|var)); 8 para ScalarIScalarO(k,0).";
+        results[@"vecS1_fsync_lineas"]       = @(q95_fsync_lines);
+        results[@"vecS1_fsync_us_total"]     = @((long long)(q95_fsync_ns / 1000ULL));
+        results[@"vecS1_fsync_us_por_linea"] = @((long long)((q95_fsync_lines > 0L)
+                                                 ? (long long)(q95_fsync_ns / 1000ULL) / q95_fsync_lines : -1LL));
+
+        // MARK de cierre del motor: deja en el cursor, CON fsync, el estado completo justo antes
+        // de que empiecen las etapas que si pueden ejecutar cuerpos.
+        q95_mark(@"V1");
+        q95_cursor([NSString stringWithFormat:@"FSYNC|total_ms=%llu|lineas=%ld|us_por_linea=%lld",
+                    (unsigned long long)(q95_fsync_ns / 1000000ULL), q95_fsync_lines,
+                    (long long)((q95_fsync_lines > 0L) ? (long long)(q95_fsync_ns / 1000ULL) / q95_fsync_lines : -1LL)]);
+        q95_emit([NSString stringWithFormat:
+                  @"JB95: motor listo. compuerta=%d simbolos=%d buferes=%d conexion=%u detector=%d negativos=%d",
+                  q95_gate_engine, q95_symbols_ok, q95_bufs_ok, q95_conn_g1,
+                  k95_detector_certified, k95_neg_state]);
+        q95_emit(@"JB95: a partir de aqui, toda llamada puede EJECUTAR el cuerpo de un metodo desconocido. Las etapas van de menor a mayor riesgo y la aridad nueva se abre la ultima.");
+
+        /* ================= JB95 . FRONTERA R1 -> R2 ================= */
+        // Lo que queda vivo para la region 2, por contrato: q95_run_cell y q95_after_cell (y NADIE
+        // MAS llama al kernel), q95_mark, q95_emit, q95_cursor, q95_decode, q95_hex, q95_fnv1a,
+        // q95_diff_count, q95_classify, q95_pac_band, q95_scan_bands, q95_free_bufs,
+        // q95_close_conns, q95_open_target, q95_target_of, q95_clean, q95_elapsed_ms, los seis
+        // punteros de monton, los contenedores de contadores y todas las __block de arriba.
+        // La region 2 NO CONTIENE NI UNA LLAMADA A IOConnectCallMethod: solo a q95_run_cell,
+        // seguida SIEMPRE de q95_after_cell, con isr_stopped() en cada iteracion de cada bucle y
+        // con la segunda red de la guardia del selector excluido dentro de cada bucle de fila.
+        /* ==================== JB95 . FRONTERA R1 -> R2 ==================== */
+
+        // =================================================================================
+        // ===== REGION 2 -- LA BASE Y EL ORACULO =====
+        // =================================================================================
+        //
+        // ALCANCE EXACTO DE ESTA REGION, en el orden en que se ejecuta:
+        //   V1        calibracion del detector FUERA de IOKit (sysctl)        0 llamadas
+        //   compuerta del motor (cierre de la region anterior, idempotente)   0 llamadas
+        //   E1-OOR    cinco controles INCAPACES de despachar                  5 llamadas
+        //   E1-FILA   31 selectores x {forma A, forma B} ENTRELAZADAS        62 llamadas
+        //   E1-REPASO 31 selectores, forma A, veneno B                       31 llamadas
+        //   derivacion de L, lineas ROW y medianas de tiempo                  0 llamadas
+        //   E6-C      control del selector 11 + control de entrega MIG        6 llamadas
+        //   E2        selector 0 contra los quince tamanos de S15            17 llamadas
+        //   E3a       espina de salida de struct, forma-mayor               105 llamadas
+        //   FRONTERA  marca de seguridad                                      0 llamadas
+        //                                                           TOTAL   226 llamadas
+        //
+        // LA FRONTERA ES EL CIERRE DE ESTA REGION. Las 226 llamadas de aqui tienen EXPOSICION
+        // MARGINAL DE COMANDO CERO, y eso no es una opinion sino una consecuencia de como
+        // despacha el kernel: la familia ScalarIScalarO decide por (inS, outS) y la familia
+        // ScalarIStructI decide por (inS, inB); ninguna de las dos consulta outB. Con
+        // inS = 0, inB = 0 y outS = 0 CLAVADOS, mover outB no puede abrir un punto de aridad
+        // nuevo en ninguna de las dos familias de comando, de modo que el conjunto de cuerpos
+        // que estas 226 llamadas pueden despachar es EL MISMO que la forma (0,0,0,0) de la
+        // corrida historica de este aparato ya ejecuto seis veces sin incidente.
+        // Por eso, si hay que recortar la corrida, se recorta AQUI: lo que queda medido se
+        // defiende con una demostracion y no con una opinion.
+        //
+        // ESTA REGION NO CONTIENE NI UNA LLAMADA DIRECTA AL KERNEL. Todas pasan por
+        // q95_run_cell, que es el unico sitio de llamada del vector y donde viven los
+        // dieciocho rechazos, el repintado del veneno, los canarios, los contadores IN/OUT,
+        // el cronometro y las dos lineas de cursor con fsync. Aqui solo se decide QUE celda
+        // se pide, en QUE orden, y QUE se concluye de lo que vuelve.
+        //
+        // EL CURSOR SE ESCRIBE ANTES DE CADA LLAMADA, NO DESPUES. Eso lo hace q95_run_cell;
+        // lo que esta region anade son las lineas de etapa (STAGE), las de fila (ROW), la de
+        // entrega (MIG) y las marcas (MARK). Todas van por q95_cursor, que no tiene tope,
+        // porque el log de la interfaz se pierde con el proceso y el cursor no: tras un
+        // reinicio, la ultima linea PRE sin su POST nombra la celda culpable, y las lineas de
+        // etapa son lo que permite saber EN QUE ETAPA estaba esa celda sin leer el .json.
+        //
+        // EL SELECTOR 1 NO SE LLAMA DESDE NINGUN SITIO DE ESTA REGION. No esta en la rejilla
+        // de 31, hay rechazo R0 en el unico sitio de llamada, y ademas cada bucle de aqui
+        // lleva su propia guardia como SEGUNDA RED. El motivo de la segunda red es un error
+        // tipografico concreto y muy barato de cometer: escribir {0,1,2,3,...} en vez de
+        // {0,2,3,4,...} deja el array con 31 entradas, no rompe ningun conteo y ninguna otra
+        // comprobacion lo caza. Si la guardia dispara, la rejilla esta mal escrita, no el
+        // aparato.
+        //
+        // NO EXISTE NINGUN MODO 'SOLO ARIDAD'. En los cuatro shims, tras los dos chequeos de
+        // aridad viene literalmente la invocacion del cuerpo. Acertar la aridad ES ejecutar el
+        // cuerpo. Toda la seguridad de esta region vive en que sus 226 celdas no abren ningun
+        // punto de aridad nuevo de las familias de comando, no en evitar ejecuciones.
+        // =================================================================================
+
+        // ---- ALIAS DE LAS REJILLAS, NUNCA COPIAS -----------------------------------------
+        // Un literal de bloque de ObjC NO PUEDE CAPTURAR una variable de tipo array de C: por
+        // eso las rejillas viven en ambito de fichero y aqui se leen por alias constante. Y
+        // ademas una copia local podria divergir de la rejilla que entra en la huella: con el
+        // alias, la rejilla EJECUTADA y la rejilla FIRMADA son el mismo objeto, de modo que
+        // dos corridas con rejillas distintas no pueden compartir huella.
+        const uint32_t      *const n95_SEL  = q95_fp_sel31;     /* 31, SIN el 1 */
+        const uint32_t      *const n95_L8   = q95_fp_L;         /* orden de riesgo, 0 el ultimo */
+        const uint32_t      *const n95_L7   = q95_fp_L7;        /* E3a: los siete sin el 0 */
+        const size_t        *const n95_S15  = q95_fp_S15;       /* tamanos ascendentes */
+        const uint32_t      *const n95_OOR  = q95_fp_oor;       /* 0xFFFF, 0xFFFFFF */
+        const uint32_t      *const n95_FA   = q95_fp_formA;     /* (0,0,0,0) */
+        const uint32_t      *const n95_FB   = q95_fp_formB;     /* (0,0,0,4096) */
+        const uint32_t      *const n95_HIST = q95_fp_hist_base; /* DATO, no compuerta */
+        const unsigned char *const n95_PO   = q95_fp_poison_order; /* ABBAAB, en la huella */
+
+        // ---- LECTORES TIPADOS DEL REGISTRO -----------------------------------------------
+        // Distinguen AUSENTE de CERO. Si una clave falta, o llega con una clase que no es la
+        // esperada, devuelven el valor por defecto que les pasa el llamante, y el llamante
+        // pasa -1 siempre que un cero significaria "medido y salio cero". Sin esto, una celda
+        // cuyo kr_raw llegara como cadena pasaria los filtros y la region publicaria celdas
+        // medidas sin una sola llamada detras.
+        // El `return` de estos bloques sale de ESTE bloque y no del de dispatch_async: un
+        // bloque que devuelve valor no puede no llevarlo. Esa distincion es normativa y es
+        // justo la que separa este return legitimo del return prohibido, que seria el que se
+        // comiera la entrega final del resultado y dejara la interfaz colgada: el boton
+        // Detener solo se dibuja mientras la sonda se declara en marcha.
+        long long (^n95_num)(NSDictionary *, NSString *, long long) =
+            ^long long(NSDictionary *n95_rec, NSString *n95_field, long long n95_def) {
+            id n95_v = (n95_rec != nil) ? n95_rec[n95_field] : nil;
+            return [n95_v isKindOfClass:[NSNumber class]] ? [(NSNumber *)n95_v longLongValue] : n95_def;
+        };
+        NSString *(^n95_txt)(NSDictionary *, NSString *, NSString *) =
+            ^NSString *(NSDictionary *n95_rec, NSString *n95_field, NSString *n95_def) {
+            id n95_v = (n95_rec != nil) ? n95_rec[n95_field] : nil;
+            return [n95_v isKindOfClass:[NSString class]] ? (NSString *)n95_v : n95_def;
+        };
+        // Codigo de retorno como entero sin signo, SIEMPRE con el cast. kern_return_t es int
+        // y, segun como entre en un NSNumber, el mismo codigo llega como -536870206 o como
+        // 3758097090: toda comparacion se hace sobre (unsigned int), nunca sobre el crudo.
+        // Una celda que no llamo devuelve 0xFFFFFFFF aqui, que no colisiona con ningun codigo
+        // de IOReturn, y el llamante comprueba `called` antes de interpretarlo.
+        unsigned int (^n95_kru)(NSDictionary *) = ^unsigned int(NSDictionary *n95_rec) {
+            return (unsigned int)n95_num(n95_rec, @"kr_raw", -1LL);
+        };
+        // Cuerpo OBSERVADO: el codigo demuestra que el cuerpo del metodo corrio. Se excluyen
+        // los cinco codigos que NO lo demuestran, y cada exclusion tiene su razon:
+        //   C2 BadArgument   : desajuste de aridad, o tipo fuera de los cuatro despachables,
+        //                      o count0 fuera del rango del switch. Indistinguibles entre si.
+        //   C7 Unsupported   : el selector no esta en la tabla; ni se evaluo la aridad.
+        //   BF IPCError      : lo produce el rechazo de descriptores ANTES de la busqueda del
+        //                      metodo, igual para todos los selectores; no informa de nada.
+        //   E2 NotPermitted  : AMBIGUO. Puede ser la compuerta de primer plano SIN ejecutar el
+        //                      cuerpo, o el cuerpo mismo. No cuenta como nada.
+        //   C1 NotPrivileged : puede venir del filtro de sandbox, que corre ANTES de la
+        //                      llamada al metodo y por tanto NO viene del driver.
+        int (^n95_body)(NSDictionary *) = ^int(NSDictionary *n95_rec) {
+            unsigned int n95_k = n95_kru(n95_rec);
+            return (n95_num(n95_rec, @"called", 0LL) == 1LL &&
+                    n95_k != 0xE00002C2u && n95_k != 0xE00002C7u && n95_k != 0xE00002BFu &&
+                    n95_k != 0xE00002E2u && n95_k != 0xE00002C1u) ? 1 : 0;
+        };
+
+        // ---- MEDIANA SOBRE UNA LISTA DE NSNumber -----------------------------------------
+        // Mediana y no media: la distribucion de duraciones tiene cola larga por el IOLog que
+        // el kernel escribe en CADA fallo de aridad, y una sola celda lenta desplazaria la
+        // media lo bastante como para mover el umbral de tiempo, que es parte de la envolvente
+        // de seguridad. Lista vacia devuelve -1, que es NO EVALUADO y nunca cero.
+        long long (^n95_mediana)(NSArray *) = ^long long(NSArray *n95_vals) {
+            long long n95_out = -1LL;
+            if ([n95_vals count] > 0) {
+                NSArray *n95_s = [n95_vals sortedArrayUsingSelector:@selector(compare:)];
+                NSUInteger n95_n = [n95_s count];
+                id n95_mid = n95_s[n95_n / 2];
+                if ([n95_mid isKindOfClass:[NSNumber class]]) {
+                    n95_out = [(NSNumber *)n95_mid longLongValue];
+                }
+            }
+            return n95_out;
+        };
+
+        // ---- EL PREDICADO DE ESCRITURA POR IGUALDAD --------------------------------------
+        //   escrito(i)  <=>  leidoA[i] == leidoB[i]
+        // donde leidoA es el bufer tras la celda con veneno A y leidoB tras la MISMA celda con
+        // veneno B. Es INCONDICIONAL respecto al valor escrito. El predicado viejo
+        // ("buf[i] != veneno", evaluado dos veces y unido) tiene un punto ciego exacto: un
+        // driver que escriba el mismo valor que el veneno es invisible bajo ese veneno. Con
+        // dos venenos distintos, un byte que coincide en las dos pasadas solo pudo escribirlo
+        // el kernel, porque 0xAA != 0x55.
+        // EL PUNTO CIEGO QUE NINGUN VENENO QUITA se publica pegado y no se resuelve: un driver
+        // que DERIVE lo que escribe de lo que habia escribiria valores distintos en las dos
+        // pasadas y este predicado lo contaria como no escrito.
+        // Devuelve [W, primer_offset, ultimo_offset, tramos] y [-1,-1,-1,-1] cuando no es
+        // evaluable, porque un cero aqui seria la unica cifra infalsable del vector.
+        NSArray *(^n95_wpred)(NSData *, NSData *, long) =
+            ^NSArray *(NSData *n95_da, NSData *n95_db, long n95_win) {
+            long n95_w = -1L, n95_fo = -1L, n95_lo = -1L, n95_rn = -1L;
+            if ([n95_da isKindOfClass:[NSData class]] && [n95_db isKindOfClass:[NSData class]] &&
+                n95_win > 0L) {
+                const unsigned char *n95_pa = (const unsigned char *)[n95_da bytes];
+                const unsigned char *n95_pb = (const unsigned char *)[n95_db bytes];
+                size_t n95_la = (size_t)[n95_da length];
+                size_t n95_lb = (size_t)[n95_db length];
+                size_t n95_lim = (n95_la < n95_lb) ? n95_la : n95_lb;
+                if (n95_lim > (size_t)n95_win) { n95_lim = (size_t)n95_win; }
+                if (n95_pa != NULL && n95_pb != NULL && n95_lim > 0) {
+                    n95_w = 0L; n95_rn = 0L;
+                    int n95_prev = 0;
+                    for (size_t n95_i = 0; n95_i < n95_lim; n95_i++) {
+                        if (n95_pa[n95_i] == n95_pb[n95_i]) {
+                            n95_w++;
+                            if (n95_fo < 0L) { n95_fo = (long)n95_i; }
+                            n95_lo = (long)n95_i;
+                            if (n95_prev == 0) { n95_rn++; }
+                            n95_prev = 1;
+                        } else {
+                            n95_prev = 0;
+                        }
+                    }
+                }
+            }
+            return @[ @(n95_w), @(n95_fo), @(n95_lo), @(n95_rn) ];
+        };
+
+        // ---- CONTABILIDAD POR ETAPA ------------------------------------------------------
+        // La identidad que el pie tiene que poder comprobar, por etapa:
+        //   planeadas = intentadas + congelacion + veneno + presupuesto + tope + otro
+        //   ejecutadas <= intentadas
+        // Si no cuadra, la escalera global cae en HARNESS_BROKEN, y por eso los contadores se
+        // llevan POR ETAPA y no solo en total: un descuadre total no dice donde esta el
+        // agujero, y un descuadre de una etapa nombra la etapa.
+        // 'intentadas' se mide en LLAMADAS REALES (called == 1) y no en vueltas del bucle: una
+        // celda que el unico sitio de llamada abandono por un tope da la vuelta al bucle sin
+        // tocar el driver, y contarla como intento publicaria un barrido que no existio.
+        // Contenedores: se MUTAN y nunca se REASIGNAN, por eso no llevan __block.
+        NSMutableDictionary *n95_tallies    = [NSMutableDictionary dictionary];
+        NSMutableArray      *n95_stage_list = [NSMutableArray array];
+
+        void (^n95_stage_open)(NSString *, long) = ^(NSString *n95_st, long n95_plan) {
+            if (n95_st != nil) {
+                NSMutableDictionary *n95_t = [NSMutableDictionary dictionary];
+                n95_t[@"plan"] = @(n95_plan);
+                n95_t[@"try"]  = @0; n95_t[@"exec"] = @0; n95_t[@"cong"] = @0;
+                n95_t[@"ven"]  = @0; n95_t[@"pres"] = @0; n95_t[@"tope"] = @0;
+                n95_t[@"otro"] = @0;
+                // Arranca en -1 y no en 0: una etapa que se abrio y nunca se cerro no tiene
+                // medido su termino de cierre, y publicar un cero diria que no quedo ni una
+                // celda sin ofrecer, que es exactamente lo contrario de lo que paso.
+                n95_t[@"noofr"] = @((long)-1);
+                n95_tallies[n95_st] = n95_t;
+                [n95_stage_list addObject:n95_st];
+                q95_cursor([NSString stringWithFormat:@"STAGE|%@|OPEN|%.1f|planeadas=%ld",
+                            n95_st, q95_elapsed_ms(), n95_plan]);
+            }
+        };
+
+        // Clasifica UNA celda dentro de su etapa. El nombre del rechazo es el que escribio el
+        // unico sitio de llamada; aqui no se reinventa ninguno, solo se agrupan en las cinco
+        // cubetas de la identidad de suma.
+        void (^n95_tally)(NSString *, NSDictionary *) = ^(NSString *n95_st, NSDictionary *n95_rec) {
+            NSMutableDictionary *n95_t = (n95_st != nil) ?
+                (NSMutableDictionary *)n95_tallies[n95_st] : nil;
+            if ([n95_t isKindOfClass:[NSMutableDictionary class]]) {
+                if (n95_num(n95_rec, @"called", 0LL) == 1LL) {
+                    n95_t[@"try"]  = @([(NSNumber *)n95_t[@"try"] longValue] + 1L);
+                    if (n95_body(n95_rec) == 1) {
+                        n95_t[@"exec"] = @([(NSNumber *)n95_t[@"exec"] longValue] + 1L);
+                    }
+                } else {
+                    NSString *n95_nm = n95_txt(n95_rec, @"kr_name", @"SKIPPED_OTRO");
+                    NSString *n95_cub = @"otro";
+                    if ([n95_nm isEqualToString:@"SKIPPED_FROZEN"])        { n95_cub = @"cong"; }
+                    else if ([n95_nm isEqualToString:@"SKIPPED_POISONED"]) { n95_cub = @"ven";  }
+                    else if ([n95_nm isEqualToString:@"SKIPPED_BUDGET"] ||
+                             [n95_nm isEqualToString:@"SKIPPED_MAX_CALLS"]) { n95_cub = @"pres"; }
+                    else if ([n95_nm isEqualToString:@"SKIPPED_EXEC_MAX"] ||
+                             [n95_nm isEqualToString:@"SKIPPED_CMD_MAX"] ||
+                             [n95_nm isEqualToString:@"SKIPPED_CELLS_MAX"] ||
+                             [n95_nm isEqualToString:@"SKIPPED_REPEAT_MAX"] ||
+                             [n95_nm isEqualToString:@"SKIPPED_INVOKE_GUARD"]) { n95_cub = @"tope"; }
+                    n95_t[n95_cub] = @([(NSNumber *)n95_t[n95_cub] longValue] + 1L);
+                }
+            }
+        };
+
+        // Cierra la etapa con sus dos lineas duraderas. La STAGE|CLOSE dice si la etapa esta
+        // completa; la MARK lleva la tupla entera de la identidad de suma. Son la copia
+        // DURADERA del checkpoint, que no lo es: el checkpoint usa una escritura atomica sin
+        // fsync y no sobrevive a un reinicio, mientras que cada linea de cursor si.
+        void (^n95_stage_close)(NSString *) = ^(NSString *n95_st) {
+            NSMutableDictionary *n95_t = (n95_st != nil) ?
+                (NSMutableDictionary *)n95_tallies[n95_st] : nil;
+            if ([n95_t isKindOfClass:[NSMutableDictionary class]]) {
+                long n95_pl = [(NSNumber *)n95_t[@"plan"] longValue];
+                long n95_tr = [(NSNumber *)n95_t[@"try"]  longValue];
+                long n95_ex = [(NSNumber *)n95_t[@"exec"] longValue];
+                long n95_cg = [(NSNumber *)n95_t[@"cong"] longValue];
+                long n95_vn = [(NSNumber *)n95_t[@"ven"]  longValue];
+                long n95_ps = [(NSNumber *)n95_t[@"pres"] longValue];
+                long n95_tp = [(NSNumber *)n95_t[@"tope"] longValue];
+                long n95_ot = [(NSNumber *)n95_t[@"otro"] longValue];
+                q95_cursor([NSString stringWithFormat:
+                            @"STAGE|%@|CLOSE|%.1f|intentadas=%ld|ejecutadas=%ld|saltadas=%ld",
+                            n95_st, q95_elapsed_ms(), n95_tr, n95_ex,
+                            n95_cg + n95_vn + n95_ps + n95_tp + n95_ot]);
+                // 'no_ofrecidas' es el termino que cierra la identidad de suma y que una
+                // lectura ingenua se dejaria: son las celdas que NUNCA llegaron al unico
+                // sitio de llamada porque el bucle de etapa se corto antes de pedirlas, de
+                // modo que no existe registro suyo en el libro mayor y ninguna cubeta de
+                // rechazo las cuenta. Sin este termino, toda corrida detenida a mitad
+                // publicaria un descuadre y la escalera la leeria como arnes roto, que es
+                // una acusacion falsa contra una parada perfectamente legitima.
+                long n95_nf = n95_pl - (n95_tr + n95_cg + n95_vn + n95_ps + n95_tp + n95_ot);
+                q95_cursor([NSString stringWithFormat:
+                            @"MARK|%@|%.1f|calls=%ld|planeadas=%ld|intentadas=%ld|ejecutadas=%ld|cong=%ld|venen=%ld|presup=%ld|tope=%ld|otro=%ld|no_ofrecidas=%ld",
+                            n95_st, q95_elapsed_ms(), q95_calls_made, n95_pl, n95_tr, n95_ex,
+                            n95_cg, n95_vn, n95_ps, n95_tp, n95_ot, n95_nf]);
+                n95_t[@"noofr"] = @(n95_nf);
+            }
+        };
+
+        // ---- CONTENEDORES DE LO MEDIDO, A NIVEL DE BLOQUE -------------------------------
+        // Van AQUI y no dentro de ningun `if` de etapa: la region siguiente y el pie tienen
+        // que poder leerlos aunque la etapa que los llena no haya llegado a correr. Metidos
+        // dentro del condicional quedarian fuera de alcance y el fichero ni siquiera
+        // compilaria. Se MUTAN y nunca se REASIGNAN: por eso no llevan __block.
+        // Arrancan con -1 en las 31 posiciones y no vacios, porque una posicion ausente y una
+        // posicion medida a cero tienen que seguir siendo distinguibles despues.
+        NSMutableArray *n95_row_A   = [NSMutableArray array];   /* forma A, veneno A */
+        NSMutableArray *n95_row_B   = [NSMutableArray array];   /* forma B, veneno A */
+        NSMutableArray *n95_row_A2  = [NSMutableArray array];   /* forma A, veneno B (repaso) */
+        NSMutableArray *n95_key_A   = [NSMutableArray array];   /* claves de la pasada A */
+        NSMutableArray *n95_key_A2  = [NSMutableArray array];   /* claves del repaso */
+        NSMutableArray *n95_dur_c7  = [NSMutableArray array];   /* duraciones de celdas C7 */
+        NSMutableArray *n95_dur_c2  = [NSMutableArray array];   /* duraciones de celdas C2 */
+        NSMutableArray *n95_oor_krs = [NSMutableArray array];   /* los cinco controles */
+        NSMutableArray *n95_L_lista = [NSMutableArray array];   /* L derivada, ascendente */
+        NSMutableArray *n95_L_orden = [NSMutableArray array];   /* L derivada en ORDEN DE RIESGO */
+        NSMutableSet   *n95_L_set   = [NSMutableSet set];
+        NSMutableArray *n95_e2_rows = [NSMutableArray array];   /* 17 celdas del selector 0 */
+        NSMutableArray *n95_e3a_sel = [NSMutableArray array];   /* los de E3a, en orden */
+        NSMutableDictionary *n95_e3a_map = [NSMutableDictionary dictionary]; /* sel -> 15 codigos */
+        NSMutableArray *n95_dif_ab  = [NSMutableArray array];   /* selectores con A != B */
+        NSMutableArray *n95_dif_h   = [NSMutableArray array];   /* selectores que difieren del dato historico */
+        NSMutableArray *n95_dif_det = [NSMutableArray array];   /* selectores con A != A2 */
+        NSMutableArray *n95_w_fila  = [NSMutableArray array];   /* W por selector en la forma A */
+        for (int n95_i = 0; n95_i < Q95_SEL31_N; n95_i++) {
+            [n95_row_A  addObject:@((long long)-1)];
+            [n95_row_B  addObject:@((long long)-1)];
+            [n95_row_A2 addObject:@((long long)-1)];
+            [n95_key_A  addObject:@""];
+            [n95_key_A2 addObject:@""];
+        }
+
+        // ---- cifras locales de la region, TODAS EN -1 ANTES DE QUE NADA PUEDA FALLAR -----
+        // -1 es NO EVALUADO. Un cero aqui seria una medida que nadie tomo, y esa confusion es
+        // la via por la que un informe miente sin que nadie mienta.
+        int  n95_neg_oor       = -1;
+        int  n95_oor_calls     = -1;
+        int  n95_oor_canary    = -1;
+        long n95_oor_beyondB   = -1L;
+        long n95_oor_beyondS   = -1L;
+        long n95_oor_diffB     = -1L;
+        int  n95_fila_llamadas = -1;
+        int  n95_rep_llamadas  = -1;
+        int  n95_e6c_llamadas  = -1;
+        int  n95_e2_llamadas   = -1;
+        int  n95_e3a_llamadas  = -1;
+        long n95_s11_W         = -1L;
+        long n95_s11_first     = -1L;
+        long n95_s11_last      = -1L;
+        long n95_s11_runs      = -1L;
+        long long n95_s11_kr   = -1LL;   /* codigo de la ultima celda de control del canal */
+        long long n95_s11_retB = -1LL;   /* tamano devuelto por esa misma celda */
+        long long n95_mig_ok_retB  = -1LL;
+        long long n95_s11_rep6_retB = -1LL;
+        long long n95_mig_ok_kr    = -1LL;
+        long long n95_s11_rep6_kr   = -1LL;
+        long n95_wfila_total   = -1L;
+        int  n95_wfila_evals   = 0;
+        int  n95_e2_distintos  = -1;
+        int  n95_e3a_wx1       = -1;
+        int  n95_notperm_local = -1;
+        int  n95_etapas_ok     = 0;
+        int  n95_excluido_hit  = -1;
+
+        // =================================================================================
+        // ===== V1 -- NO SE REPITE AQUI. CORRE UNA SOLA VEZ, EN LA REGION 1. ==============
+        // =================================================================================
+        // El borrador de esta region traia V1 entero por segunda vez: el mismo autotest de 16
+        // bytes, la misma clasificacion de banda y los mismos dos sysctl, y RECALCULABA
+        // k95_detector_certified, k95_published, k95_ostype y k95_osrelease pisando los valores
+        // que la region 1 ya habia fijado. Como el pie lee las __block, el veredicto salia del
+        // segundo calculo mientras las claves vecS1_v1_* seguian publicando el primero: dos
+        // juegos de cifras sobre el mismo autotest, en el mismo fichero de claves, sin una linea
+        // que los reconciliara, y capaces de discrepar. Peor, la version de aqui metia la parada
+        // del usuario dentro de k95_published, de modo que pulsar Detener en el primer segundo
+        // publicaba DETECTOR_UNKNOWN en vez del peldano de corte.
+        // Y con el duplicado se iban dos afirmaciones falsas: la corrida hacia CINCO sysctl y no
+        // tres, contra lo que el propio fichero emite al log. Eliminado el duplicado, vuelven a
+        // ser tres: kern.boottime, kern.ostype y kern.osrelease, los tres en la region 1.
+        // Esta region LEE k95_detector_certified, k95_published, k95_ostype y k95_osrelease.
+        q95_emit(@"JB95-ALCANCE: V1 corre UNA sola vez, en el motor. Certifica el DETECTOR via sysctlbyname, que NO es IOKit, y no dice NADA sobre si una llamada al user client escribe.");
+        q95_emit([NSString stringWithFormat:
+                  @"JB95-V1: (del motor) detector_certificado=%d publicado=%d ostype='%@' osrelease='%@'",
+                  k95_detector_certified, k95_published, k95_ostype, k95_osrelease]);
+        if (k95_detector_certified == 0) {
+            q95_emit(@"JB95-V1: DETECTOR NO CERTIFICADO. Todo silencio de bytes de esta corrida queda NO EVALUADO.");
+            q95_emit(@"JB95-V1: no se afirma ausencia de escritura en ningun sitio, y menos aun aridad cerrada.");
+        }
+        if (isr_stopped()) { q95_aborted_by_stop = 1; }
+
+        // =================================================================================
+        // ===== CIERRE DE LA COMPUERTA DEL MOTOR =====
+        // =================================================================================
+        // Sin simbolos, sin reservas, sin conexion o con halt no se mide nada y ninguna etapa
+        // corre. El pie SI corre, siempre, tambien con la compuerta a cero: es lo que
+        // convierte "no se pudo" en una publicacion honesta en vez de en silencio.
+        // Es una funcion PURA de cuatro banderas que ya estan fijadas, asi que recalcularla
+        // aqui es idempotente: si la region anterior ya la fijo, este calculo da lo mismo.
+        q95_gate_engine = (q95_symbols_ok == 1 && q95_bufs_ok == 1 &&
+                           q95_conn_g1 != 0 && q95_halt == NO) ? 1 : 0;
+        q95_emit([NSString stringWithFormat:
+                  @"JB95: compuerta del motor=%d (simbolos=%d reservas=%d conn=%u halt=%d)",
+                  q95_gate_engine, q95_symbols_ok, q95_bufs_ok,
+                  (unsigned)q95_conn_g1, (q95_halt == YES) ? 1 : 0]);
+        if (q95_gate_engine == 0) {
+            q95_emit(@"JB95: motor NO LISTO: ninguna etapa corre y todas publican -1 (NO EVALUADO).");
+        }
+
+        // =================================================================================
+        // ===== E1-OOR -- LOS CINCO CONTROLES INCAPACES DE DESPACHAR. VAN LOS PRIMEROS. ===
+        // =================================================================================
+        //
+        // POR QUE VAN LOS PRIMEROS, por delante incluso de la fila base: validan el ORACULO
+        // antes de probar ninguna forma nueva. Si los fuera de rango no devuelven el codigo de
+        // 'no existe', entonces un 'existe pero la aridad no casa' no significa lo que creemos
+        // que significa, y gastar 62 llamadas en una fila base que nadie podra interpretar
+        // seria exposicion pagada a cambio de nada.
+        //
+        // POR QUE NINGUNA DE LAS CINCO PUEDE EJECUTAR UN CUERPO, en los dos modelos de
+        // despacho posibles:
+        //   - camino legado: un selector fuera del rango de la tabla no se encuentra, y la
+        //     respuesta se decide antes de mirar ninguna dimension de aridad;
+        //   - camino moderno: un selector fuera de rango se rechaza por rango, tambien antes
+        //     de mirar aridad.
+        //   - la quinta celda, con 8192 bytes de salida declarados, muere en el rechazo de
+        //     descriptores ANTES de la busqueda del metodo.
+        // Son por tanto los unicos controles negativos del vector que PUEDEN llamar al driver
+        // sin poner nada en riesgo, y ese es exactamente el papel que tienen.
+        //
+        // EL ORACULO:
+        //   LIVE  <=> las CUATRO primeras devuelven 'no existe' (0xE00002C7). Entonces el
+        //             camino es el legado y 'aridad' significa de verdad 'el selector existe'.
+        //   MUTE  <=> devuelven 'argumento malo' (0xE00002C2). Entonces ese codigo no
+        //             distingue existir de no existir y TODA la corrida baja a no atribuible.
+        //   NO_EVALUADO si no corrieron las cuatro o si salen mezcladas.
+        // La quinta es CORROBORACION y no sosten: si devuelve otra cosa se publica como
+        // anomalia con nombre y el oraculo NO cambia, porque el discriminante es el fuera de
+        // rango y no el tamano.
+        //
+        // La capacidad de 8192 de la quinta esta RESPALDADA por la reserva: la reserva de
+        // salida mide 8192 mas 256 de canario. Declararle al kernel un bufer mas grande que la
+        // reserva seria corrupcion de monton en el unico vector cuya tesis es que su propia
+        // memoria es fiable.
+        // La etapa se ABRE SIEMPRE, con su plan NOMINAL: una etapa que no se abre no
+        // aporta ni sus celdas planeadas ni su termino de no_ofrecidas, y entonces la
+        // identidad de suma cuadra sobre un conjunto vacio y se publica "completa".
+        n95_stage_open(@"E1OOR", 5L);
+        if (q95_gate_engine == 1 && q95_halt == NO && !isr_stopped()) {
+            // Los contadores de esta etapa pasan de -1 (no evaluado) a 0 (evaluado) AQUI,
+            // dentro de su propia etapa y antes de su bucle: un 0 publicado por una etapa
+            // que nunca se ofrecio seria indistinguible de "corrio y no llamo ni una vez".
+            n95_oor_calls = 0; n95_oor_canary = 0; n95_notperm_local = (n95_notperm_local < 0) ? 0 : n95_notperm_local;
+            q95_emit(@"JB95-E1OOR: ===== 5 controles fuera de rango: validan el ORACULO antes de medir nada =====");
+
+            // Las cinco celdas, en el orden de la especificacion. Se escriben una a una y no
+            // en un bucle sobre una rejilla local: la quinta tiene una capacidad distinta y un
+            // bucle obligaria a una rejilla local de tres columnas que NO entraria en la
+            // huella, que es justo el defecto que esta corrida no hereda.
+            NSMutableDictionary *n95_o1 = nil, *n95_o2 = nil, *n95_o3 = nil,
+                                *n95_o4 = nil, *n95_o5 = nil;
+
+            n95_o1 = q95_run_cell(@"E1OOR", q95_tgt_label, 1, q95_conn_g1, n95_OOR[0],
+                                  n95_FA[0], (size_t)n95_FA[1], n95_FA[2], (size_t)n95_FA[3],
+                                  Q95_POISON_A);
+            q95_after_cell(n95_o1, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E1OOR", n95_o1);
+
+            if (!isr_stopped() && q95_halt == NO) {
+                n95_o2 = q95_run_cell(@"E1OOR", q95_tgt_label, 1, q95_conn_g1, n95_OOR[0],
+                                      n95_FB[0], (size_t)n95_FB[1], n95_FB[2], (size_t)n95_FB[3],
+                                      Q95_POISON_A);
+                q95_after_cell(n95_o2, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E1OOR", n95_o2);
+            }
+            if (!isr_stopped() && q95_halt == NO) {
+                n95_o3 = q95_run_cell(@"E1OOR", q95_tgt_label, 1, q95_conn_g1, n95_OOR[1],
+                                      n95_FA[0], (size_t)n95_FA[1], n95_FA[2], (size_t)n95_FA[3],
+                                      Q95_POISON_A);
+                q95_after_cell(n95_o3, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E1OOR", n95_o3);
+            }
+            if (!isr_stopped() && q95_halt == NO) {
+                n95_o4 = q95_run_cell(@"E1OOR", q95_tgt_label, 1, q95_conn_g1, n95_OOR[1],
+                                      n95_FB[0], (size_t)n95_FB[1], n95_FB[2], (size_t)n95_FB[3],
+                                      Q95_POISON_A);
+                q95_after_cell(n95_o4, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E1OOR", n95_o4);
+            }
+            if (!isr_stopped() && q95_halt == NO) {
+                n95_o5 = q95_run_cell(@"E1OOR", q95_tgt_label, 1, q95_conn_g1, n95_OOR[1],
+                                      0u, (size_t)0, 0u, q95_fp_ool_outB,
+                                      Q95_POISON_A);
+                q95_after_cell(n95_o5, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E1OOR", n95_o5);
+            }
+
+            // ---- lectura de los cinco, sin interpretar todavia ---------------------------
+            NSArray *n95_oor_recs = @[ (n95_o1 != nil) ? (id)n95_o1 : (id)[NSNull null],
+                                       (n95_o2 != nil) ? (id)n95_o2 : (id)[NSNull null],
+                                       (n95_o3 != nil) ? (id)n95_o3 : (id)[NSNull null],
+                                       (n95_o4 != nil) ? (id)n95_o4 : (id)[NSNull null],
+                                       (n95_o5 != nil) ? (id)n95_o5 : (id)[NSNull null] ];
+            for (NSUInteger n95_i = 0; n95_i < [n95_oor_recs count]; n95_i++) {
+                id n95_any = n95_oor_recs[n95_i];
+                NSDictionary *n95_rec = [n95_any isKindOfClass:[NSDictionary class]] ?
+                                        (NSDictionary *)n95_any : nil;
+                long long n95_raw = n95_num(n95_rec, @"kr_raw", -1LL);
+                // Se publica el valor CRUDO: una celda abandonada deja -1 y -1 es NO EVALUADO.
+                // Convertirlo a 0xFFFFFFFF borraria esa distincion justo en la fila donde mas
+                // importa, que es la que decide si el resto de la corrida es interpretable.
+                [n95_oor_krs addObject:@(n95_raw)];
+                if (n95_num(n95_rec, @"called", 0LL) == 1LL) {
+                    n95_oor_calls++;
+                    n95_oor_canary += (int)n95_num(n95_rec, @"canary", 0LL);
+                    // Los tres conjuntos son VIVOS y ninguno es una compuerta muerta:
+                    //   diffB  solo existe cuando outB > 0 (las celdas de forma A publican -1);
+                    //   beyondB cubre [outB, 8192) y con outB <= 4096 SIEMPRE tiene anchura;
+                    //   beyondS cubre las ranuras escalares NO PEDIDAS, 128 bytes con outS = 0.
+                    // Se suman solo los terminos MEDIDOS: un -1 significa que esa ventana no
+                    // se evaluo, y sumarlo restaria uno a un conteo de bytes movidos.
+                    long n95_db = (long)n95_num(n95_rec, @"diffB",   -1LL);
+                    long n95_bb = (long)n95_num(n95_rec, @"beyondB", -1LL);
+                    long n95_bs = (long)n95_num(n95_rec, @"beyondS", -1LL);
+                    if (n95_db >= 0L) { n95_oor_diffB   = (n95_oor_diffB   < 0L) ? n95_db : (n95_oor_diffB   + n95_db); }
+                    if (n95_bb >= 0L) { n95_oor_beyondB = (n95_oor_beyondB < 0L) ? n95_bb : (n95_oor_beyondB + n95_bb); }
+                    if (n95_bs >= 0L) { n95_oor_beyondS = (n95_oor_beyondS < 0L) ? n95_bs : (n95_oor_beyondS + n95_bs); }
+                    long long n95_du = n95_num(n95_rec, @"dur_us", -1LL);
+                    unsigned int n95_k = (unsigned int)n95_raw;
+                    if (n95_du >= 0LL && n95_k == 0xE00002C7u) { [n95_dur_c7 addObject:@(n95_du)]; }
+                    if (n95_du >= 0LL && n95_k == 0xE00002C2u) { [n95_dur_c2 addObject:@(n95_du)]; }
+                    if (n95_k == 0xE00002E2u) { n95_notperm_local++; }
+                }
+            }
+
+            // ---- el oraculo, decidido SOLO por las cuatro primeras -----------------------
+            unsigned int n95_k1 = (unsigned int)[(NSNumber *)n95_oor_krs[0] longLongValue];
+            unsigned int n95_k2 = (unsigned int)[(NSNumber *)n95_oor_krs[1] longLongValue];
+            unsigned int n95_k3 = (unsigned int)[(NSNumber *)n95_oor_krs[2] longLongValue];
+            unsigned int n95_k4 = (unsigned int)[(NSNumber *)n95_oor_krs[3] longLongValue];
+            n95_ool_kr = [(NSNumber *)n95_oor_krs[4] longLongValue];
+            if (n95_oor_calls >= 4 &&
+                n95_k1 == 0xE00002C7u && n95_k2 == 0xE00002C7u &&
+                n95_k3 == 0xE00002C7u && n95_k4 == 0xE00002C7u) {
+                n95_oraculo = @"LIVE";
+            } else if (n95_oor_calls >= 4 &&
+                       n95_k1 == 0xE00002C2u && n95_k2 == 0xE00002C2u &&
+                       n95_k3 == 0xE00002C2u && n95_k4 == 0xE00002C2u) {
+                n95_oraculo = @"MUTE";
+            } else {
+                n95_oraculo = @"NO_EVALUADO";
+            }
+
+            // ---- estado de los controles negativos ---------------------------------------
+            // 1 limpio, 0 sucio, -1 no corrido. EXIGE QUE LAS CINCO LLAMADAS SE HAYAN HECHO:
+            // si la conexion vale cero porque el sandbox nego el objetivo, las cinco vuelven
+            // saltadas con sus ventanas en -1, y leer eso como 'controles limpios'
+            // certificaria un arnes que no ejecuto ni un control.
+            // Por que diffB entra con '<= 0' y las otras dos con '== 0': las celdas de forma
+            // A declaran capacidad CERO, de modo que su diffB es -1 por construccion y exigir
+            // un cero ahi seria exigir una medida que no existe. Las dos franjas de mas alla
+            // de lo declarado SI estan medidas en las cinco celdas, asi que para ellas el cero
+            // es una medida de verdad y el conjunto sigue siendo VIVO: si el kernel escribiera
+            // una sola ranura no pedida, esto lo caza.
+            // CLAVE PROPIA. k95_neg_state ya lo fija V1.3 del motor con el resultado de los dos
+            // controles de conexion invalida, que es lo que los peldanos 3 y 4 de la escalera
+            // nombran literalmente. Pisarlo aqui con el veredicto de las cinco celdas fuera de
+            // rango cambiaba en silencio el significado de un peldano entero.
+            if (n95_oor_calls == 5) {
+                n95_neg_oor = ((n95_oor_diffB   <= 0L) &&
+                                 (n95_oor_beyondB == 0L) &&
+                                 (n95_oor_beyondS == 0L) &&
+                                 (n95_oor_canary  == 0)) ? 1 : 0;
+            } else {
+                n95_neg_oor = -1;
+            }
+
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E1OOR: 0xFFFF A=0x%08X B=0x%08X | 0xFFFFFF A=0x%08X B=0x%08X | ool(8192)=0x%08X",
+                      n95_k1, n95_k2, n95_k3, n95_k4, (unsigned int)n95_ool_kr]);
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E1OOR: ORACULO=%@ | llamadas=%d diffB=%ld beyondB=%ld beyondS=%ld canario=%d estado_negativos_oor=%d",
+                      n95_oraculo, n95_oor_calls, n95_oor_diffB, n95_oor_beyondB,
+                      n95_oor_beyondS, n95_oor_canary, n95_neg_oor]);
+            if ((unsigned int)n95_ool_kr != 0xE00002BFu) {
+                // Corroboracion fallida: se nombra y NO se toca el oraculo. El codigo correcto
+                // aqui es el de error de IPC, 0xE00002BF; 0xE00002BC es otro codigo distinto y
+                // confundirlos era un error heredado de la especificacion de partida.
+                q95_emit([NSString stringWithFormat:
+                          @"JB95-E1OOR: ANOMALIA: la celda ool esperaba 0xE00002BF y dio 0x%08X. El oraculo NO cambia: lo decide el fuera de rango.",
+                          (unsigned int)n95_ool_kr]);
+            }
+            if (n95_neg_oor == 0) {
+                // EL FALLO MAS RUIDOSO DE LA CORRIDA. Un selector que no puede despachar y aun
+                // asi modifica el bufer significa que la maquinaria esta rota y NINGUN numero
+                // de esta corrida vale nada, incluido y sobre todo un cero.
+                q95_emit(@"JB95: *** SCALER95_HARNESS_BROKEN ***");
+                q95_emit(@"JB95: *** Un control NEGATIVO movio bytes en su region declarada. ***");
+                q95_emit(@"JB95: *** Ningun conteo de esta corrida es interpretable. ***");
+                q95_cursor(@"HARNESS_BROKEN|E1OOR|control_negativo_movio_bytes");
+            }
+            if ([n95_oraculo isEqualToString:@"LIVE"] == NO) {
+                q95_emit(@"JB95-E1OOR: el oraculo NO esta vivo: 'argumento malo' deja de significar 'el selector existe' y la atribucion de toda la corrida baja a NO ADMISIBLE.");
+            }
+        } else {
+            q95_emit(@"JB95-E1OOR: NO EVALUADO (motor no listo, halt o parada).");
+        }
+        n95_stage_close(@"E1OOR");
+        if (isr_stopped()) { q95_aborted_by_stop = 1; }
+
+        // =================================================================================
+        // ===== E1-FILA -- 31 SELECTORES x {FORMA A, FORMA B}, ENTRELAZADAS ===============
+        // =================================================================================
+        //
+        // ENTRELAZADAS Y NO EN DOS BLOQUES: para cada selector se mide primero la forma
+        // (0,0,0,0) y acto seguido la forma (0,0,0,4096). Asi la comparacion entre las dos
+        // formas es dentro del MISMO proceso, la MISMA conexion, el MISMO arranque y con el
+        // minimo tiempo entre las dos medidas. Dos bloques separados meterian entre ambas
+        // medidas 31 llamadas ajenas y cualquier movimiento de la tabla quedaria confundido
+        // con el efecto de la forma, que es justo la pregunta que esta etapa viene a resolver.
+        //
+        // QUE RESUELVE. La anomalia viva del proyecto es el selector 0: una corrida historica
+        // de este aparato lo vio como 'no existe' con salida de cero bytes, y otra lo vio como
+        // 'argumento malo' con salida de 4096. El kernel NO PUEDE convertir lo uno en lo otro
+        // segun el tamano de salida: no hay ninguna rama que lea el tamano de la struct de
+        // salida antes de buscar el metodo, el rechazo previo mira DESCRIPTORES y no tamanos,
+        // la copia del tamano se hace sin comparar, y el filtro de sandbox VE SOLO EL SELECTOR.
+        // Quedan exactamente dos explicaciones, y esta etapa las separa de la unica forma
+        // posible: (a) el driver sobreescribe el metodo de entrada y mira los argumentos;
+        // (b) la tabla se movio entre las dos corridas, que fueron procesos y momentos
+        // distintos. La fila posterior sobre una segunda conexion completa la separacion.
+        //
+        // EXPOSICION MARGINAL DE COMANDO: CERO. Las dos formas llevan inS = 0, inB = 0 y
+        // outS = 0; lo unico que cambia es outB, que ninguna de las dos familias de comando
+        // consulta.
+        // La etapa se ABRE SIEMPRE, con su plan NOMINAL: una etapa que no se abre no
+        // aporta ni sus celdas planeadas ni su termino de no_ofrecidas, y entonces la
+        // identidad de suma cuadra sobre un conjunto vacio y se publica "completa".
+        n95_stage_open(@"E1FILA", (long)(Q95_SEL31_N * 2));
+        if (q95_gate_engine == 1 && q95_halt == NO && !isr_stopped()) {
+            // Los contadores de esta etapa pasan de -1 (no evaluado) a 0 (evaluado) AQUI,
+            // dentro de su propia etapa y antes de su bucle: un 0 publicado por una etapa
+            // que nunca se ofrecio seria indistinguible de "corrio y no llamo ni una vez".
+            n95_fila_llamadas = 0; n95_excluido_hit = (n95_excluido_hit < 0) ? 0 : n95_excluido_hit;
+            q95_emit(@"JB95-E1FILA: ===== 31 selectores x {A=(0,0,0,0), B=(0,0,0,4096)}, entrelazadas, veneno 0xAA =====");
+            q95_emit(@"JB95-E1FILA: el selector 1 NO esta en la rejilla y NO se llama. Correr en PRIMER PLANO: la compuerta de primer plano se evalua ANTES de la aridad.");
+            q95_emit(@"JB95-E1FILA: cada rechazo de aridad deja una linea de IOLog en el log del kernel. Es coste observable, no informacion para nosotros.");
+
+            for (int n95_i = 0; n95_i < Q95_SEL31_N && !isr_stopped() && q95_halt == NO; n95_i++) {
+                @autoreleasepool {
+                    uint32_t n95_s = n95_SEL[n95_i];
+
+                    // ULTIMA DEFENSA DEL SELECTOR EXCLUIDO, como segunda red del rechazo R0.
+                    // La exclusion no puede descansar en que la rejilla de ambito de fichero
+                    // tenga bien escritos 31 literales: es la unica afirmacion de este vector
+                    // cuyo fallo arranca hardware y se BLOQUEA esperando una interrupcion, y
+                    // el presupuesto se comprueba ANTES de cada llamada, asi que no acota una
+                    // llamada que no vuelve. Si esto dispara alguna vez, la rejilla esta mal.
+                    if (n95_s == 1u || n95_s == q95_fp_excluido) {
+                        // LAS TRES BANDERAS Y EL HALT, no solo el local: la celda nunca llega al
+                        // unico sitio de llamada, asi que no hay entrada R0 en el libro mayor y el
+                        // pie construye su veredicto de arnes roto con w95_excluido_tocado,
+                        // w95_rejilla_corrupta y el conteo de R0. Sin esto, la red que existe para
+                        // cazar el error tipografico {0,1,2,3,...} lo cazaba, lo imprimia... y la
+                        // corrida seguia siendo ADMISIBLE.
+                        n95_excluido_hit = 1;
+                        w95_excluido_tocado = 1; w95_rejilla_corrupta = 1; q95_halt = YES;
+                        q95_emit([NSString stringWithFormat:
+                                  @"JB95-E1FILA: *** ABORTADA la posicion %d: la rejilla contiene el selector %u, que esta EXCLUIDO. No se llama. ***",
+                                  n95_i, (unsigned)n95_s]);
+                    } else {
+                        NSMutableDictionary *n95_ra =
+                            q95_run_cell(@"E1FILA", q95_tgt_label, 1, q95_conn_g1, n95_s,
+                                         n95_FA[0], (size_t)n95_FA[1], n95_FA[2],
+                                         (size_t)n95_FA[3], Q95_POISON_A);
+                        q95_after_cell(n95_ra, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E1FILA", n95_ra);
+
+                        NSMutableDictionary *n95_rb = nil;
+                        if (!isr_stopped() && q95_halt == NO) {
+                            n95_rb = q95_run_cell(@"E1FILA", q95_tgt_label, 1, q95_conn_g1, n95_s,
+                                                  n95_FB[0], (size_t)n95_FB[1], n95_FB[2],
+                                                  (size_t)n95_FB[3], Q95_POISON_A);
+                            q95_after_cell(n95_rb, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E1FILA", n95_rb);
+                        }
+
+                        long long n95_rawa = n95_num(n95_ra, @"kr_raw", -1LL);
+                        long long n95_rawb = n95_num(n95_rb, @"kr_raw", -1LL);
+                        n95_row_A[(NSUInteger)n95_i] = @(n95_rawa);
+                        n95_row_B[(NSUInteger)n95_i] = @(n95_rawb);
+                        n95_key_A[(NSUInteger)n95_i] = n95_txt(n95_ra, @"key", @"");
+
+                        if (n95_num(n95_ra, @"called", 0LL) == 1LL) { n95_fila_llamadas++; }
+                        if (n95_num(n95_rb, @"called", 0LL) == 1LL) { n95_fila_llamadas++; }
+
+                        // Las duraciones se reparten POR POBLACION y no se mezclan: una celda
+                        // rechazada paga un IOLog y una despachada sobre un captador trivial
+                        // no paga ninguno, de modo que la regla 'lenta luego despacho' es
+                        // falsa y puede estar INVERTIDA. Lo unico que el tiempo separa de
+                        // verdad es el atipico de magnitud, y para eso hacen falta las dos
+                        // medianas por separado.
+                        long long n95_dua = n95_num(n95_ra, @"dur_us", -1LL);
+                        long long n95_dub = n95_num(n95_rb, @"dur_us", -1LL);
+                        unsigned int n95_ka = (unsigned int)n95_rawa;
+                        unsigned int n95_kb = (unsigned int)n95_rawb;
+                        if (n95_dua >= 0LL && n95_ka == 0xE00002C7u) { [n95_dur_c7 addObject:@(n95_dua)]; }
+                        if (n95_dua >= 0LL && n95_ka == 0xE00002C2u) { [n95_dur_c2 addObject:@(n95_dua)]; }
+                        if (n95_dub >= 0LL && n95_kb == 0xE00002C7u) { [n95_dur_c7 addObject:@(n95_dub)]; }
+                        if (n95_dub >= 0LL && n95_kb == 0xE00002C2u) { [n95_dur_c2 addObject:@(n95_dub)]; }
+                        if (n95_ka == 0xE00002E2u) { n95_notperm_local++; }
+                        if (n95_kb == 0xE00002E2u) { n95_notperm_local++; }
+
+                        // Un cambio de codigo entre dos celdas que solo difieren en outB dice
+                        // que el tamano de salida IMPORTA para ese selector, y por tanto que
+                        // una de las dos celdas cruzo una frontera de aridad: una de las dos
+                        // DESPACHO, aunque las dos devuelvan codigos de error. Es el unico
+                        // detector de cuerpo mudo que existe, y por eso se anota aqui y no se
+                        // deja para el pie.
+                        if (n95_num(n95_ra, @"called", 0LL) == 1LL &&
+                            n95_num(n95_rb, @"called", 0LL) == 1LL && n95_ka != n95_kb) {
+                            [n95_dif_ab addObject:@{ @"sel": @((int)n95_s),
+                                                     @"A": [NSString stringWithFormat:@"0x%08X", n95_ka],
+                                                     @"B": [NSString stringWithFormat:@"0x%08X", n95_kb] }];
+                            q95_emit([NSString stringWithFormat:
+                                      @"JB95-E1FILA: TESTIGO DE ARIDAD sel %u: A=0x%08X B=0x%08X. outB importa: una de las dos celdas despacho.",
+                                      (unsigned)n95_s, n95_ka, n95_kb]);
+                        }
+
+                        // El dato historico se publica AL LADO y no alimenta ninguna
+                        // compuerta: la pertenencia a L se deriva de ESTA corrida. Una
+                        // diferencia con el dato historico es un RESULTADO y no un fallo, no
+                        // pone halt y no para el barrido.
+                        if (n95_num(n95_ra, @"called", 0LL) == 1LL &&
+                            n95_ka != n95_HIST[n95_i]) {
+                            [n95_dif_h addObject:@{ @"sel": @((int)n95_s),
+                                                    @"medido": [NSString stringWithFormat:@"0x%08X", n95_ka],
+                                                    @"historico": [NSString stringWithFormat:@"0x%08X", (unsigned int)n95_HIST[n95_i]] }];
+                        }
+                    }
+                }
+            }
+
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E1FILA: llamadas reales=%d de %d | selectores con A!=B=%d | difieren del dato historico=%d",
+                      n95_fila_llamadas, Q95_SEL31_N * 2,
+                      (int)[n95_dif_ab count], (int)[n95_dif_h count]]);
+            if (n95_excluido_hit == 1) {
+                q95_emit(@"JB95-E1FILA: *** LA REJILLA CONTENIA EL SELECTOR EXCLUIDO. La fila esta INCOMPLETA y la rejilla esta mal escrita. ***");
+            }
+        } else {
+            q95_emit(@"JB95-E1FILA: NO EVALUADO (motor no listo, halt o parada).");
+        }
+        n95_stage_close(@"E1FILA");
+        if (isr_stopped()) { q95_aborted_by_stop = 1; }
+
+        // =================================================================================
+        // ===== E1-REPASO -- 31 SELECTORES, FORMA A, VENENO B ============================
+        // =================================================================================
+        //
+        // EL VENENO CAMBIA A PROPOSITO Y ES GRATIS: el veneno vive solo en NUESTRO bufer de
+        // salida, el kernel no lo lee nunca y solo lo pisa si escribe. Por tanto el veneno NO
+        // PUEDE afectar al codigo de retorno, y comparar esta fila con la pasada A de la forma
+        // A es una comprobacion limpia de determinismo del codigo DENTRO de la misma corrida.
+        //
+        // Y ADEMAS compra la segunda mitad del predicado de escritura por igualdad: con las
+        // dos pasadas de la misma celda bajo venenos distintos, un byte que coincide en las
+        // dos solo lo pudo escribir el kernel. Es la unica forma de medir escritura en las
+        // celdas de forma A, cuya capacidad declarada es CERO y cuya unica ventana de medida
+        // es la franja mas alla de lo declarado.
+        // La etapa se ABRE SIEMPRE, con su plan NOMINAL: una etapa que no se abre no
+        // aporta ni sus celdas planeadas ni su termino de no_ofrecidas, y entonces la
+        // identidad de suma cuadra sobre un conjunto vacio y se publica "completa".
+        n95_stage_open(@"E1REPASO", (long)Q95_SEL31_N);
+        if (q95_gate_engine == 1 && q95_halt == NO && !isr_stopped()) {
+            // Los contadores de esta etapa pasan de -1 (no evaluado) a 0 (evaluado) AQUI,
+            // dentro de su propia etapa y antes de su bucle: un 0 publicado por una etapa
+            // que nunca se ofrecio seria indistinguible de "corrio y no llamo ni una vez".
+            n95_rep_llamadas = 0;
+            q95_emit(@"JB95-E1REPASO: ===== 31 selectores, forma A, veneno 0x55: determinismo del codigo y segunda mitad del predicado =====");
+
+            for (int n95_i = 0; n95_i < Q95_SEL31_N && !isr_stopped() && q95_halt == NO; n95_i++) {
+                @autoreleasepool {
+                    uint32_t n95_s = n95_SEL[n95_i];
+                    if (n95_s == 1u || n95_s == q95_fp_excluido) {
+                        n95_excluido_hit = 1;
+                        w95_excluido_tocado = 1; w95_rejilla_corrupta = 1; q95_halt = YES;
+                        q95_emit([NSString stringWithFormat:
+                                  @"JB95-E1REPASO: *** ABORTADA la posicion %d: selector %u EXCLUIDO. No se llama. ***",
+                                  n95_i, (unsigned)n95_s]);
+                    } else {
+                        NSMutableDictionary *n95_r2 =
+                            q95_run_cell(@"E1REPASO", q95_tgt_label, 1, q95_conn_g1, n95_s,
+                                         n95_FA[0], (size_t)n95_FA[1], n95_FA[2],
+                                         (size_t)n95_FA[3], Q95_POISON_B);
+                        q95_after_cell(n95_r2, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E1REPASO", n95_r2);
+
+                        long long n95_raw2 = n95_num(n95_r2, @"kr_raw", -1LL);
+                        n95_row_A2[(NSUInteger)n95_i] = @(n95_raw2);
+                        n95_key_A2[(NSUInteger)n95_i] = n95_txt(n95_r2, @"key", @"");
+                        if (n95_num(n95_r2, @"called", 0LL) == 1LL) { n95_rep_llamadas++; }
+
+                        long long n95_du2 = n95_num(n95_r2, @"dur_us", -1LL);
+                        unsigned int n95_k2b = (unsigned int)n95_raw2;
+                        if (n95_du2 >= 0LL && n95_k2b == 0xE00002C7u) { [n95_dur_c7 addObject:@(n95_du2)]; }
+                        if (n95_du2 >= 0LL && n95_k2b == 0xE00002C2u) { [n95_dur_c2 addObject:@(n95_du2)]; }
+                        if (n95_k2b == 0xE00002E2u) { n95_notperm_local++; }
+
+                        long long n95_rawa = [(NSNumber *)n95_row_A[(NSUInteger)n95_i] longLongValue];
+                        if (n95_rawa >= 0LL && n95_raw2 >= 0LL &&
+                            (unsigned int)n95_rawa != n95_k2b) {
+                            // Dos pasadas de la MISMA forma que dan codigos distintos: o la
+                            // tabla se movio a mitad de la corrida, o el codigo de ese selector
+                            // no es determinista. Las dos cosas bajan la atribucion y las dos
+                            // se nombran aqui, no en el pie.
+                            [n95_dif_det addObject:@{ @"sel": @((int)n95_s),
+                                                      @"A":  [NSString stringWithFormat:@"0x%08X", (unsigned int)n95_rawa],
+                                                      @"A2": [NSString stringWithFormat:@"0x%08X", n95_k2b] }];
+                            q95_emit([NSString stringWithFormat:
+                                      @"JB95-E1REPASO: NO DETERMINISTA sel %u: A=0x%08X A2=0x%08X con la MISMA forma. La tabla puede estar moviendose.",
+                                      (unsigned)n95_s, (unsigned int)n95_rawa, n95_k2b]);
+                        }
+                    }
+                }
+            }
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E1REPASO: llamadas reales=%d de %d | selectores no deterministas=%d",
+                      n95_rep_llamadas, Q95_SEL31_N, (int)[n95_dif_det count]]);
+        } else {
+            q95_emit(@"JB95-E1REPASO: NO EVALUADO (motor no listo, halt o parada).");
+        }
+        n95_stage_close(@"E1REPASO");
+        if (isr_stopped()) { q95_aborted_by_stop = 1; }
+
+        // =================================================================================
+        // ===== DERIVACION DE L, LINEAS ROW Y UMBRALES DE TIEMPO. CERO LLAMADAS. ==========
+        // =================================================================================
+        //
+        // L SE DERIVA DE LA FILA MEDIDA EN ESTA CORRIDA, NUNCA DE UNA CONSTANTE COMPILADA.
+        // La rejilla de ocho que vive en ambito de fichero da el ORDEN de ejecucion; la
+        // PERTENENCIA la da esta derivacion. Las etapas siguientes recorren la INTERSECCION
+        // de las dos y publican las dos listas y su diferencia. Si una constante heredada
+        // decidiera a quien se llama, la corrida estaria midiendo el fichero y no el aparato.
+        //
+        //   L_medido = { sel : sel != 1, sel != 11, y (codigo_A == C2 o codigo_B == C2) }
+        //
+        // El 1 queda fuera por decision explicita y el 11 queda fuera porque su firma YA esta
+        // determinada por medida anterior y no hay aridad que buscarle: gastarle celdas seria
+        // exposicion a cambio de confirmar lo ya sabido.
+        //
+        // LA FILA MEDIDA SE ESCRIBE COMO LINEA DE CURSOR EN CUANTO TERMINA E1. Todas las
+        // etapas posteriores dependen de ella, y un .json puede no sobrevivir a un reinicio
+        // mientras que cada linea de cursor lleva fsync.
+        if (q95_gate_engine == 1) {
+            for (int n95_i = 0; n95_i < Q95_SEL31_N; n95_i++) {
+                uint32_t  n95_s  = n95_SEL[n95_i];
+                long long n95_a  = [(NSNumber *)n95_row_A[(NSUInteger)n95_i]  longLongValue];
+                long long n95_b  = [(NSNumber *)n95_row_B[(NSUInteger)n95_i]  longLongValue];
+                long long n95_a2 = [(NSNumber *)n95_row_A2[(NSUInteger)n95_i] longLongValue];
+                unsigned int n95_ua  = (unsigned int)n95_a;
+                unsigned int n95_ub  = (unsigned int)n95_b;
+                unsigned int n95_ua2 = (unsigned int)n95_a2;
+                int n95_dab = (n95_a >= 0LL && n95_b >= 0LL && n95_ua != n95_ub) ? 1 : 0;
+                int n95_dh  = (n95_a >= 0LL && n95_ua != n95_HIST[n95_i]) ? 1 : 0;
+
+                // Una linea por selector, SOLO al cursor. El detalle por celda no va al
+                // emisor: cada emit es un salto al hilo principal MAS un fsync, y duplicar en
+                // la interfaz lo que ya esta en el cursor costaria un tercio mas de E/S
+                // sincrona a cambio de nada.
+                q95_cursor([NSString stringWithFormat:
+                            @"ROW|%@|G1|E1|%u|A=0x%08X|B=0x%08X|A2=0x%08X|difiere_AB=%d|difiere_hist=%d",
+                            q95_tgt_label, (unsigned)n95_s, n95_ua, n95_ub, n95_ua2, n95_dab, n95_dh]);
+
+                if (n95_s != 1u && n95_s != q95_fp_excluido && n95_s != q95_fp_s11 &&
+                    ((n95_a >= 0LL && n95_ua == 0xE00002C2u) ||
+                     (n95_b >= 0LL && n95_ub == 0xE00002C2u))) {
+                    [n95_L_lista addObject:@((int)n95_s)];
+                    [n95_L_set addObject:@((int)n95_s)];
+                }
+            }
+            n95_L_count            = (int)[n95_L_lista count];
+            n95_difiere_AB_count   = (int)[n95_dif_ab count];
+            n95_difiere_hist_count = (int)[n95_dif_h count];
+
+            // El ORDEN DE RIESGO. Descendente desde el 10 y el 0 EL ULTIMO en todo lo que
+            // venga despues de la frontera. El motivo se publica etiquetado como PRIOR DEBIL,
+            // porque lo es y porque es gratis: las tablas crecen por el final, de modo que las
+            // entradas altas y vecinas del captador benigno conocido son las anadidas tarde y
+            // perifericas, mientras que las bajas y vecinas del excluido son las originales.
+            // Los huecos en 2 y 3 dentro de 0..11 son la firma clasica de cuatro entradas
+            // originales de las que dos se retiraron, lo que hace del 0 el hermano probable
+            // del excluido y por tanto el SEGUNDO mas peligroso de la tabla.
+            // En E1, E2 y la fila posterior el 0 va PRIMERO, y no hay contradiccion: alli solo
+            // se mueve outB y ninguna de esas celdas puede abrir nada nuevo.
+            for (int n95_i = 0; n95_i < Q95_L_N; n95_i++) {
+                uint32_t n95_s = n95_L8[n95_i];
+                if (n95_s != 1u && n95_s != q95_fp_excluido && [n95_L_set containsObject:@((int)n95_s)]) {
+                    [n95_L_orden addObject:@((int)n95_s)];
+                }
+            }
+            for (int n95_i = 0; n95_i < Q95_L7_N; n95_i++) {
+                uint32_t n95_s = n95_L7[n95_i];
+                if (n95_s != 1u && n95_s != q95_fp_excluido && [n95_L_set containsObject:@((int)n95_s)]) {
+                    [n95_e3a_sel addObject:@((int)n95_s)];
+                }
+            }
+
+            q95_cursor([NSString stringWithFormat:
+                        @"ROW|E1|RESUMEN|oraculo=%@|ool=0x%08X|L_medido=%@|L_esperado=[0,4,5,6,7,8,9,10]|L_orden=%@",
+                        n95_oraculo, (unsigned int)n95_ool_kr,
+                        [n95_L_lista componentsJoinedByString:@","],
+                        [n95_L_orden componentsJoinedByString:@","]]);
+
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E1: L medido = [%@] (%d selectores). Esperado por el dato historico: [0,4,5,6,7,8,9,10].",
+                      [n95_L_lista componentsJoinedByString:@","], n95_L_count]);
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E1: orden de riesgo para las etapas de aridad = [%@] (el 0 EL ULTIMO; prior DEBIL, publicado como tal).",
+                      [n95_L_orden componentsJoinedByString:@","]]);
+            if (n95_difiere_hist_count > 0) {
+                q95_emit([NSString stringWithFormat:
+                          @"JB95-E1: %d selectores difieren del dato historico. Es un RESULTADO con su lista, no un fallo, y no alimenta ninguna compuerta.",
+                          n95_difiere_hist_count]);
+            }
+            if (n95_L_count == 0) {
+                q95_emit(@"JB95-E1: L MEDIDO VACIO: ninguna etapa de aridad tiene a quien preguntar y todas se saltan publicando -1.");
+            }
+
+            // ---- UMBRALES DE TIEMPO, MEDIDOS EN ESTA CORRIDA --------------------------
+            // El umbral es ABSOLUTO y de orden de magnitud, no relativo y fino, y la razon
+            // esta medida: el kernel escribe una linea de IOLog en CADA fallo de aridad y no
+            // escribe ninguna cuando despacha sobre un captador trivial, de modo que una celda
+            // RECHAZADA puede tardar MAS que una despachada. La regla 'lenta luego despacho'
+            // es falsa y puede estar invertida. Lo unico que el tiempo separa de verdad es el
+            // atipico de magnitud: decenas de microsegundos contra milisegundos.
+            n95_mediana_c7_us = n95_mediana(n95_dur_c7);
+            n95_mediana_c2_us = n95_mediana(n95_dur_c2);
+            long long n95_rel = (n95_mediana_c2_us >= 0LL) ?
+                                (n95_mediana_c2_us * (long long)Q95_SLOW_FACTOR) : -1LL;
+            n95_umbral_us = ((long long)Q95_SLOW_US > n95_rel) ? (long long)Q95_SLOW_US : n95_rel;
+
+            q95_cursor([NSString stringWithFormat:
+                        @"ROW|E1|TIEMPOS|mediana_C7_us=%lld|mediana_C2_us=%lld|umbral_efectivo_us=%lld|n_C7=%d|n_C2=%d",
+                        n95_mediana_c7_us, n95_mediana_c2_us, n95_umbral_us,
+                        (int)[n95_dur_c7 count], (int)[n95_dur_c2 count]]);
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E1: mediana C7=%lld us (n=%d) | mediana C2=%lld us (n=%d) | umbral efectivo=%lld us",
+                      n95_mediana_c7_us, (int)[n95_dur_c7 count],
+                      n95_mediana_c2_us, (int)[n95_dur_c2 count], n95_umbral_us]);
+            q95_emit(@"JB95-E1: el testigo de tiempo es ATIPICO DE MAGNITUD, no 'despacho'. Dispara congelacion, nunca conclusion.");
+
+            // ---- EL PREDICADO DE ESCRITURA SOBRE LA FORMA A ----------------------------
+            // Pareja: la pasada de la fila con veneno A y la del repaso con veneno B, misma
+            // celda (0,0,0,0). Ventana: la reserva ENTERA, porque con capacidad declarada cero
+            // la unica ventana de medida que esas celdas tienen es la franja mas alla de lo
+            // declarado. Si las muestras no estan disponibles se publica -1 y se dice por que:
+            // la retencion de muestras es una decision del motor y su ausencia es NO EVALUADO,
+            // no un cero medido.
+            for (int n95_i = 0; n95_i < Q95_SEL31_N; n95_i++) {
+                NSString *n95_ka = (NSString *)n95_key_A[(NSUInteger)n95_i];
+                NSString *n95_kb = (NSString *)n95_key_A2[(NSUInteger)n95_i];
+                if ([n95_ka length] > 0 && [n95_kb length] > 0) {
+                    id n95_ba = q95_blobs[n95_ka];
+                    id n95_bb = q95_blobs[n95_kb];
+                    if ([n95_ba isKindOfClass:[NSData class]] && [n95_bb isKindOfClass:[NSData class]]) {
+                        NSArray *n95_w = n95_wpred((NSData *)n95_ba, (NSData *)n95_bb,
+                                                   (long)Q95_OUT_STRUCT_CAP);
+                        long n95_wv = (long)[(NSNumber *)n95_w[0] longValue];
+                        if (n95_wv >= 0L) {
+                            n95_wfila_evals++;
+                            n95_wfila_total = (n95_wfila_total < 0L) ? n95_wv : (n95_wfila_total + n95_wv);
+                            if (n95_wv > 0L) {
+                                [n95_w_fila addObject:@{ @"sel": @((int)n95_SEL[n95_i]),
+                                                         @"W": @(n95_wv),
+                                                         @"first": n95_w[1],
+                                                         @"last":  n95_w[2],
+                                                         @"runs":  n95_w[3] }];
+                                q95_emit([NSString stringWithFormat:
+                                          @"JB95-E1: ESCRITURA en forma A sel %u: W=%ld bytes coincidentes bajo los dos venenos (first=%@ last=%@ tramos=%@).",
+                                          (unsigned)n95_SEL[n95_i], n95_wv,
+                                          n95_w[1], n95_w[2], n95_w[3]]);
+                            }
+                        }
+                    }
+                }
+            }
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E1: predicado de igualdad sobre la forma A: %d parejas evaluables de %d, W total=%ld. -1 significa que no habia muestras, no que no se escribiera.",
+                      n95_wfila_evals, Q95_SEL31_N, n95_wfila_total]);
+            q95_emit(@"JB95-E1: SALVEDAD PEGADA: un driver que DERIVE lo que escribe de lo que habia escribiria valores distintos bajo los dos venenos y este predicado lo contaria como no escrito. Ningun veneno quita ese punto ciego.");
+
+            q95_gate_e1 = 1;
+        } else {
+            q95_emit(@"JB95-E1: derivacion de L NO EVALUADA: no hay fila medida que derivar.");
+        }
+
+        // =================================================================================
+        // ===== E6-C -- CONTROL DEL CANAL CONOCIDO Y CONTROL DE ENTREGA. 6 LLAMADAS. ======
+        // =================================================================================
+        //
+        // VA AQUI, inmediatamente despues de E1 y ANTES de todo lo demas, porque valida el
+        // predicado de escritura y resuelve la pregunta de la entrega ANTES de que nada
+        // dependa de ellos. Validar un instrumento despues de usarlo no es validarlo.
+        //
+        // EXPOSICION MARGINAL DE COMANDO: CERO. La firma del selector 11 ya esta determinada
+        // por medida anterior en este mismo aparato: salida de struct con cero escalares de
+        // entrada y tamano variable. No hay aridad que buscarle y ninguna de estas seis celdas
+        // abre un punto nuevo.
+        //
+        // CELDAS 1 A 4: la misma celda cuatro veces con venenos A, B, B, A. Miden el predicado
+        // de igualdad sobre un canal cuya respuesta ya se conoce: 664 bytes deterministas. Si
+        // el predicado no devuelve 664, o el predicado esta mal implementado o el canal
+        // cambio, y en los dos casos NINGUN conteo de escritura de esta corrida es
+        // interpretable. Por eso un fallo aqui tumba la corrida entera a arnes roto.
+        //
+        // CELDA 5: EL CONTROL DE ENTREGA CON EXITO. CELDA 6: sexta pasada del canal. Es nuevo y resuelve una pregunta que NO se
+        // puede responder leyendo la fuente del kernel, porque los stubs que entregan los
+        // parametros de salida al espacio de usuario se generan de otro fichero que no esta
+        // disponible. La pregunta: cuando la llamada devuelve ERROR, el usuario recibe los
+        // parametros de salida, o se queda con lo que tenia?
+        //   - La celda 5 demuestra que CON EXITO si se entregan: el tamano devuelto vuelve
+        //     como 664 y no como los 4096 pedidos.
+        //   - La celda 6 usa una aridad YA MEDIDA COMO RECHAZADA sobre este mismo selector
+        //     (un escalar de entrada donde la firma exige cero) y pregunta que llega entonces.
+        //     Si vuelve el eco de lo pedido, con error NO se entregan parametros de salida, y
+        //     entonces los testigos de datos dejan de ser independientes y pasan a ser
+        //     CUALIFICADORES del testigo de codigo. Si vuelve 664, si se entregan y los
+        //     testigos de datos ascienden a independientes.
+        //   - Cualquier otra cosa se publica como anomalia y se usa la hipotesis
+        //     CONSERVADORA, que es la de que no se entregan.
+        // LAS SEIS LLEVAN inS = 0, inB = 0 y outS = 0: la exposicion marginal de comando de esta
+        // etapa es CERO por el mismo invariante que el resto de la region, y no por un prior
+        // empirico sobre el selector 11.
+        // La etapa se ABRE SIEMPRE, con su plan NOMINAL: una etapa que no se abre no
+        // aporta ni sus celdas planeadas ni su termino de no_ofrecidas, y entonces la
+        // identidad de suma cuadra sobre un conjunto vacio y se publica "completa".
+        n95_stage_open(@"E6C", 6L);
+        if (q95_gate_engine == 1 && q95_halt == NO && !isr_stopped()) {
+            // Los contadores de esta etapa pasan de -1 (no evaluado) a 0 (evaluado) AQUI,
+            // dentro de su propia etapa y antes de su bucle: un 0 publicado por una etapa
+            // que nunca se ofrecio seria indistinguible de "corrio y no llamo ni una vez".
+            n95_e6c_llamadas = 0;
+            q95_emit(@"JB95-E6C: ===== canal conocido (4+1 pasadas) + control de ENTREGA CON EXITO (1 celda). Las seis con inS=0. =====");
+
+            NSString *n95_s11_keyA = @"";
+            NSString *n95_s11_keyB = @"";
+            // LOS VENENOS SE LEEN DE LA REJILLA DE AMBITO DE FICHERO, NO DE UN LITERAL LOCAL.
+            // El orden firmado es ABBAAB y sus cuatro primeras posiciones son exactamente la
+            // secuencia que estas celdas de control necesitan: A, B, B, A. Las dos celdas de
+            // entrega usan la quinta posicion, que es A. Un literal local aqui seria una
+            // segunda rejilla fuera de la huella, divergiendo en silencio, que es el defecto
+            // concreto que esta corrida no hereda: dos corridas con repeticiones distintas
+            // compartirian huella y se compararian como si fueran la misma.
+            // Esto exige que la rejilla de venenos tenga al menos CINCO posiciones; tiene
+            // seis, y las seis entran en la huella, asi que acortarla cambiaria la huella y
+            // la corrida resultante no seria comparable con esta, que es justo lo que se
+            // quiere que pase.
+
+            // EL NUMERO DE PASADAS SALE DE LA REJILLA DE AMBITO DE FICHERO, no de un literal:
+            // q95_fp_e6c[0] son las pasadas del canal de control y entra en la huella, de modo
+            // que una corrida con otro numero de repeticiones YA NO comparte huella con esta.
+            // Aqui se hacen las cuatro primeras; la quinta va detras de la celda de entrega.
+            for (int n95_i = 0; n95_i < 4 && !isr_stopped() && q95_halt == NO; n95_i++) {
+                @autoreleasepool {
+                    NSMutableDictionary *n95_rc =
+                        q95_run_cell(@"E6C", q95_tgt_label, 1, q95_conn_g1, q95_fp_s11,
+                                     n95_FB[0], (size_t)n95_FB[1], n95_FB[2],
+                                     (size_t)n95_FB[3], n95_PO[n95_i]);
+                    q95_after_cell(n95_rc, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E6C", n95_rc);
+                    if (n95_num(n95_rc, @"called", 0LL) == 1LL) {
+                        n95_e6c_llamadas++;
+                        n95_s11_kr   = n95_num(n95_rc, @"kr_raw", -1LL);
+                        n95_s11_retB = n95_num(n95_rc, @"retB",   -1LL);
+                        NSString *n95_k = n95_txt(n95_rc, @"key", @"");
+                        if (n95_PO[n95_i] == (unsigned char)Q95_POISON_A &&
+                            [n95_s11_keyA length] == 0) { n95_s11_keyA = n95_k; }
+                        if (n95_PO[n95_i] == (unsigned char)Q95_POISON_B &&
+                            [n95_s11_keyB length] == 0) { n95_s11_keyB = n95_k; }
+                        long long n95_du = n95_num(n95_rc, @"dur_us", -1LL);
+                        unsigned int n95_ku = (unsigned int)n95_num(n95_rc, @"kr_raw", -1LL);
+                        if (n95_du >= 0LL && n95_ku == 0xE00002C7u) { [n95_dur_c7 addObject:@(n95_du)]; }
+                        if (n95_du >= 0LL && n95_ku == 0xE00002C2u) { [n95_dur_c2 addObject:@(n95_du)]; }
+                    }
+                }
+            }
+
+            // El predicado sobre el canal conocido. Ventana: los 4096 declarados. Si no hay
+            // muestras de las dos pasadas, esto queda en NO EVALUADO (-1) y NO en fallido: una
+            // medida que no se pudo tomar no es una medida que salio mal, y colapsar las dos
+            // tumbaria la corrida por una decision de retencion del motor.
+            if ([n95_s11_keyA length] > 0 && [n95_s11_keyB length] > 0) {
+                id n95_ba = q95_blobs[n95_s11_keyA];
+                id n95_bb = q95_blobs[n95_s11_keyB];
+                NSArray *n95_w = n95_wpred([n95_ba isKindOfClass:[NSData class]] ? (NSData *)n95_ba : nil,
+                                           [n95_bb isKindOfClass:[NSData class]] ? (NSData *)n95_bb : nil,
+                                           (long)n95_FB[3]);
+                n95_s11_W     = (long)[(NSNumber *)n95_w[0] longValue];
+                n95_s11_first = (long)[(NSNumber *)n95_w[1] longValue];
+                n95_s11_last  = (long)[(NSNumber *)n95_w[2] longValue];
+                n95_s11_runs  = (long)[(NSNumber *)n95_w[3] longValue];
+            }
+            if (n95_s11_W < 0L) {
+                k95_control_s11 = -1;
+                q95_emit(@"JB95-E6C: control del canal NO EVALUADO: no habia muestras de las dos pasadas. No es un fallo del predicado.");
+            } else if (n95_s11_W == 664L) {
+                k95_control_s11 = 1;
+                q95_emit([NSString stringWithFormat:
+                          @"JB95-E6C: control del canal OK: W=%ld (first=%ld last=%ld tramos=%ld). El predicado de igualdad mide lo que dice medir.",
+                          n95_s11_W, n95_s11_first, n95_s11_last, n95_s11_runs]);
+            } else {
+                k95_control_s11 = 0;
+                q95_emit([NSString stringWithFormat:
+                          @"JB95-E6C: *** control del canal FALLIDO: W=%ld y se esperaban 664. O el predicado esta mal o el canal cambio. ***",
+                          n95_s11_W]);
+                q95_emit(@"JB95: *** SCALER95_HARNESS_BROKEN: ningun conteo de escritura de esta corrida es interpretable. ***");
+                q95_cursor([NSString stringWithFormat:@"HARNESS_BROKEN|E6C|control_canal_W=%ld", n95_s11_W]);
+            }
+
+            // ---- celda 5: ENTREGA CON EXITO ----------------------------------------------
+            if (!isr_stopped() && q95_halt == NO) {
+                @autoreleasepool {
+                    NSMutableDictionary *n95_r5 =
+                        q95_run_cell(@"E6C", q95_tgt_label, 1, q95_conn_g1, q95_fp_s11,
+                                     n95_FB[0], (size_t)n95_FB[1], n95_FB[2],
+                                     (size_t)n95_FB[3], n95_PO[4]);
+                    q95_after_cell(n95_r5, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E6C", n95_r5);
+                    if (n95_num(n95_r5, @"called", 0LL) == 1LL) {
+                        n95_e6c_llamadas++;
+                        n95_mig_ok_kr   = n95_num(n95_r5, @"kr_raw", -1LL);
+                        n95_mig_ok_retB = n95_num(n95_r5, @"retB",   -1LL);
+                    }
+                }
+            }
+
+            // ---- celda 6: SEXTA PASADA DEL CANAL DE CONTROL, NO UN CONTROL DE ERROR -------
+            // LA CELDA DE ENTREGA CON ERROR SE RETIRA, y el motivo es que no podia salir falsa.
+            // Pedia un escalar de entrada sobre un selector cuya firma exige cero: el rechazo
+            // ocurre ANTES del cuerpo, de modo que retB no puede valer 664 y la rama
+            // TAMBIEN_ERROR era inalcanzable por construccion; y en el camino de rechazo el
+            // kernel no reescribe el contador de salida, asi que al cliente le llegaban los 4096
+            // pedidos TANTO SI MIG ENTREGA PARAMETROS DE SALIDA CON ERROR COMO SI NO. El
+            // veredicto salia SOLO_EXITO en los dos mundos: la hipotesis conservadora disfrazada
+            // de medida, y justo en el unico punto donde el diseno presumia de medir en vez de
+            // suponer. Era ademas la UNICA celda de esta region con inS distinto de cero, lo que
+            // falsificaba la tesis de exposicion marginal cero que la region enuncia seis veces.
+            // En su lugar va una sexta pasada del canal de control con el veneno de la posicion 5
+            // de la rejilla firmada: misma forma, inS = 0, y compra una repeticion mas del
+            // determinismo del unico canal cuya respuesta se conoce.
+            if (!isr_stopped() && q95_halt == NO) {
+                @autoreleasepool {
+                    NSMutableDictionary *n95_r6 =
+                        q95_run_cell(@"E6C", q95_tgt_label, 1, q95_conn_g1, q95_fp_s11,
+                                     n95_FB[0], (size_t)n95_FB[1], n95_FB[2],
+                                     (size_t)n95_FB[3], n95_PO[5]);
+                    q95_after_cell(n95_r6, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E6C", n95_r6);
+                    if (n95_num(n95_r6, @"called", 0LL) == 1LL) {
+                        n95_e6c_llamadas++;
+                        n95_s11_rep6_kr   = n95_num(n95_r6, @"kr_raw", -1LL);
+                        n95_s11_rep6_retB = n95_num(n95_r6, @"retB",   -1LL);
+                    }
+                }
+            }
+
+            // ---- el veredicto de entrega --------------------------------------------------
+            // Solo se afirma lo que la celda 5 mide: que CON EXITO el parametro de salida SI se
+            // entrega, porque el tamano devuelto vuelve como 664 y no como los 4096 pedidos. La
+            // mitad con error NO ES MEDIBLE dentro de la corrida verde, porque haria falta una
+            // celda cuyo CUERPO corra y devuelva error, y ninguna esta garantizada aqui. Se dice
+            // que no se midio y se usa la hipotesis conservadora: W2, W3p y W4 siguen siendo
+            // CUALIFICADORES de W1 y no ascienden a testigos independientes.
+            if (n95_mig_ok_retB < 0LL) {
+                k95_mig_entrega = @"NO_EVALUADO";
+            } else if (n95_mig_ok_retB != (long long)n95_FB[3]) {
+                k95_mig_entrega = @"EXITO_ENTREGA_CONFIRMADA_ERROR_NO_EVALUADO";
+            } else {
+                k95_mig_entrega = @"EXITO_ECO_DE_LO_PEDIDO_ERROR_NO_EVALUADO";
+            }
+            q95_cursor([NSString stringWithFormat:
+                        @"MIG|entrega|exito_kr=0x%08X|exito_retB=%lld|rep6_kr=0x%08X|rep6_retB=%lld|veredicto=%@",
+                        (unsigned int)n95_mig_ok_kr, n95_mig_ok_retB,
+                        (unsigned int)n95_s11_rep6_kr, n95_s11_rep6_retB, k95_mig_entrega]);
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E6C: ENTREGA: con exito retB=%lld (pedidos %u) | sexta pasada retB=%lld | veredicto=%@",
+                      n95_mig_ok_retB, (unsigned)n95_FB[3], n95_s11_rep6_retB, k95_mig_entrega]);
+            q95_emit(@"JB95-E6C: LA MITAD CON ERROR NO SE MIDE EN LA CORRIDA VERDE, y no se supone: haria falta una celda cuyo cuerpo corra y devuelva error, y aqui ninguna lo garantiza. Se usa la hipotesis CONSERVADORA y W2, W3p y W4 siguen siendo CUALIFICADORES de W1.");
+        } else {
+            q95_emit(@"JB95-E6C: NO EVALUADO (motor no listo, halt o parada).");
+        }
+        n95_stage_close(@"E6C");
+        if (isr_stopped()) { q95_aborted_by_stop = 1; }
+
+        // =================================================================================
+        // ===== E2 -- SELECTOR 0: DONDE ESTA EL UMBRAL DE outB. 17 LLAMADAS. ==============
+        // =================================================================================
+        //
+        // El selector 0 es la ANOMALIA VIVA del proyecto: una corrida historica lo vio como
+        // 'no existe' pidiendo cero bytes de salida y otra lo vio como 'argumento malo'
+        // pidiendo 4096. Esta etapa barre los quince tamanos de la rejilla en orden ASCENDENTE
+        // y publica la funcion codigo(outB) con su punto de transicion si lo hay.
+        //   - Un escalon en 4096 exacto apunta al limite de la transferencia en banda.
+        //   - Un escalon en un tamano propio del driver apunta a un cuerpo que corrio.
+        //   - NINGUN escalon apunta a que una de las dos medidas historicas fue mala, y NO SE
+        //     PUEDE DECIR CUAL: se publica asi, sin elegir culpable.
+        // El umbral se publica como un numero MEDIDO o como AUSENTE (-1), nunca como 0: un
+        // cero aqui se leeria como 'el umbral esta en cero bytes', que es una afirmacion.
+        //
+        // Las dos ultimas celdas repiten los extremos con el veneno contrario. No miden
+        // escritura: miden DETERMINISMO DEL CODIGO dentro de la propia etapa, que es lo unico
+        // que separa un escalon real de una tabla que se mueve mientras se la mide.
+        //
+        // EXPOSICION MARGINAL DE COMANDO: CERO. inS, inB y outS clavados a cero.
+        // La etapa se ABRE SIEMPRE, con su plan NOMINAL: una etapa que no se abre no
+        // aporta ni sus celdas planeadas ni su termino de no_ofrecidas, y entonces la
+        // identidad de suma cuadra sobre un conjunto vacio y se publica "completa".
+        n95_stage_open(@"E2", (long)(Q95_S15_N + 2));
+        if (q95_gate_engine == 1 && q95_halt == NO && !isr_stopped()) {
+            // Los contadores de esta etapa pasan de -1 (no evaluado) a 0 (evaluado) AQUI,
+            // dentro de su propia etapa y antes de su bucle: un 0 publicado por una etapa
+            // que nunca se ofrecio seria indistinguible de "corrio y no llamo ni una vez".
+            n95_e2_llamadas = 0;
+            q95_emit(@"JB95-E2: ===== selector 0 contra los 15 tamanos de salida, ascendente, + 2 repeticiones de extremos =====");
+
+            // El codigo del selector 0 con cero bytes de salida ya esta medido en E1 y se
+            // reutiliza como primer punto de la funcion: pedirlo otra vez seria una llamada
+            // mas por un dato que ya esta en el libro mayor.
+            long long n95_sel0_c0 = -1LL;
+            for (int n95_i = 0; n95_i < Q95_SEL31_N; n95_i++) {
+                if (n95_SEL[n95_i] == 0u) {
+                    n95_sel0_c0 = [(NSNumber *)n95_row_A[(NSUInteger)n95_i] longLongValue];
+                }
+            }
+            if (n95_sel0_c0 >= 0LL) {
+                [n95_e2_rows addObject:@{ @"outB": @0,
+                                          @"p": @((int)Q95_POISON_A),
+                                          @"kr": [NSString stringWithFormat:@"0x%08X", (unsigned int)n95_sel0_c0],
+                                          @"origen": @"E1FILA" }];
+            }
+
+            for (int n95_j = 0; n95_j < Q95_S15_N && !isr_stopped() && q95_halt == NO; n95_j++) {
+                @autoreleasepool {
+                    NSMutableDictionary *n95_re =
+                        q95_run_cell(@"E2", q95_tgt_label, 1, q95_conn_g1, 0u,
+                                     0u, (size_t)0, 0u, n95_S15[n95_j], Q95_POISON_A);
+                    q95_after_cell(n95_re, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E2", n95_re);
+                    long long n95_raw = n95_num(n95_re, @"kr_raw", -1LL);
+                    if (n95_num(n95_re, @"called", 0LL) == 1LL) { n95_e2_llamadas++; }
+                    [n95_e2_rows addObject:@{ @"outB": @((long long)n95_S15[n95_j]),
+                                              @"p": @((int)Q95_POISON_A),
+                                              @"kr": [NSString stringWithFormat:@"0x%08X", (unsigned int)n95_raw],
+                                              @"retB": @(n95_num(n95_re, @"retB", -1LL)),
+                                              @"diffB": @(n95_num(n95_re, @"diffB", -1LL)),
+                                              @"dur_us": @(n95_num(n95_re, @"dur_us", -1LL)),
+                                              @"origen": @"E2" }];
+                    long long n95_du = n95_num(n95_re, @"dur_us", -1LL);
+                    unsigned int n95_ku = (unsigned int)n95_raw;
+                    if (n95_du >= 0LL && n95_ku == 0xE00002C7u) { [n95_dur_c7 addObject:@(n95_du)]; }
+                    if (n95_du >= 0LL && n95_ku == 0xE00002C2u) { [n95_dur_c2 addObject:@(n95_du)]; }
+                    if (n95_ku == 0xE00002E2u) { n95_notperm_local++; }
+                }
+            }
+
+            // Repeticiones de los extremos con veneno B. Van DESPUES del barrido y no
+            // intercaladas: su pregunta es si el codigo de los extremos sigue siendo el mismo
+            // al final de la etapa, y eso solo se puede preguntar al final.
+            if (!isr_stopped() && q95_halt == NO) {
+                @autoreleasepool {
+                    NSMutableDictionary *n95_rx =
+                        q95_run_cell(@"E2", q95_tgt_label, 1, q95_conn_g1, 0u,
+                                     0u, (size_t)0, 0u, (size_t)n95_FB[3], Q95_POISON_B);
+                    q95_after_cell(n95_rx, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E2", n95_rx);
+                    if (n95_num(n95_rx, @"called", 0LL) == 1LL) { n95_e2_llamadas++; }
+                    [n95_e2_rows addObject:@{ @"outB": @((long long)n95_FB[3]),
+                                              @"p": @((int)Q95_POISON_B),
+                                              @"kr": [NSString stringWithFormat:@"0x%08X",
+                                                      (unsigned int)n95_num(n95_rx, @"kr_raw", -1LL)],
+                                              @"origen": @"E2REP" }];
+                }
+            }
+            if (!isr_stopped() && q95_halt == NO) {
+                @autoreleasepool {
+                    NSMutableDictionary *n95_ry =
+                        q95_run_cell(@"E2", q95_tgt_label, 1, q95_conn_g1, 0u,
+                                     0u, (size_t)0, 0u, n95_S15[0], Q95_POISON_B);
+                    q95_after_cell(n95_ry, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E2", n95_ry);
+                    if (n95_num(n95_ry, @"called", 0LL) == 1LL) { n95_e2_llamadas++; }
+                    [n95_e2_rows addObject:@{ @"outB": @((long long)n95_S15[0]),
+                                              @"p": @((int)Q95_POISON_B),
+                                              @"kr": [NSString stringWithFormat:@"0x%08X",
+                                                      (unsigned int)n95_num(n95_ry, @"kr_raw", -1LL)],
+                                              @"origen": @"E2REP" }];
+                }
+            }
+
+            // ---- el umbral: primera transicion en orden ASCENDENTE de outB ---------------
+            // Se recorren solo las filas del barrido ascendente (el punto de cero bytes que
+            // viene de E1 incluido) y se ignoran las dos repeticiones, que no estan en orden
+            // y cuya pregunta es otra. Una fila sin llamada no corta la busqueda ni la
+            // falsea: se salta, y el umbral queda sin determinar si el hueco cae justo donde
+            // estaba la transicion. Eso es NO EVALUADO y se publica como tal.
+            n95_sel0_umbral = -1LL;
+            NSMutableSet *n95_e2_set = [NSMutableSet set];
+            long long n95_prev_kr = -1LL;
+            for (NSUInteger n95_i = 0; n95_i < [n95_e2_rows count]; n95_i++) {
+                NSDictionary *n95_rw = (NSDictionary *)n95_e2_rows[n95_i];
+                if ([(NSString *)n95_rw[@"origen"] isEqualToString:@"E2REP"] == NO) {
+                    NSString *n95_ks = (NSString *)n95_rw[@"kr"];
+                    long long n95_kv = (long long)strtoull([n95_ks UTF8String], NULL, 16);
+                    if (n95_kv != 0xFFFFFFFFLL) {
+                        [n95_e2_set addObject:n95_ks];
+                        if (n95_prev_kr >= 0LL && n95_kv != n95_prev_kr && n95_sel0_umbral < 0LL) {
+                            n95_sel0_umbral = [(NSNumber *)n95_rw[@"outB"] longLongValue];
+                        }
+                        n95_prev_kr = n95_kv;
+                    }
+                }
+            }
+            n95_e2_distintos = (int)[n95_e2_set count];
+
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E2: llamadas reales=%d de %d | codigos distintos=%d | umbral de outB=%@",
+                      n95_e2_llamadas, Q95_S15_N + 2, n95_e2_distintos,
+                      (n95_sel0_umbral >= 0LL) ?
+                        [NSString stringWithFormat:@"%lld bytes", n95_sel0_umbral] : @"AUSENTE"]);
+            if (n95_sel0_umbral < 0LL && n95_e2_distintos == 1) {
+                q95_emit(@"JB95-E2: NINGUN escalon: el selector 0 responde lo mismo a los quince tamanos. Una de las dos medidas historicas fue mala y esta corrida NO puede decir cual.");
+            } else if (n95_sel0_umbral >= 0LL) {
+                q95_emit([NSString stringWithFormat:
+                          @"JB95-E2: ESCALON en outB=%lld. Si coincide con 4096 es el limite de la transferencia en banda; si es un tamano propio del driver, un cuerpo corrio.",
+                          n95_sel0_umbral]);
+            }
+        } else {
+            q95_emit(@"JB95-E2: NO EVALUADO (motor no listo, halt o parada).");
+        }
+        n95_stage_close(@"E2");
+        if (isr_stopped()) { q95_aborted_by_stop = 1; }
+
+        // =================================================================================
+        // ===== E3a -- ESPINA DE SALIDA DE STRUCT. FORMA-MAYOR. HASTA 105 LLAMADAS. =======
+        // =================================================================================
+        //
+        // Los selectores de L distintos del 0 (el 0 ya quedo barrido en E2), con inS = 0,
+        // inB = 0, outS = 0, y outB recorriendo los quince tamanos.
+        //
+        // ORDEN FORMA-MAYOR Y NO SELECTOR-MAYOR, y es una decision de seguridad: si el aparato
+        // muere a mitad, lo que queda medido es una FILA COMPLETA de siete selectores a un
+        // mismo tamano, que es comparable entre si. Selector-mayor dejaria un selector
+        // completo y seis sin empezar, es decir CERO poder de comparacion justo donde la
+        // comparacion es el instrumento.
+        //
+        // QUE CIERRA: la familia de salida de struct con cero escalares de entrada para los
+        // siete, sobre los quince tamanos mas el cero de E1 y el 4096 de la forma B; y de
+        // rebote la familia de struct a struct, que ignora los escalares.
+        //
+        // EXPOSICION MARGINAL DE COMANDO: CERO. Es la ultima etapa de la que se puede decir.
+        //
+        // NOTA QUE HAY QUE PUBLICAR: las celdas con outB = 4096 REPITEN la forma B de E1 para
+        // esos selectores. Se usan como control de determinismo de la fila y NO se cuentan
+        // como cobertura nueva. Por eso la clave canonica lleva la etapa: sin ella, estas
+        // celdas y las de E1 solo se distinguirian por el ordinal de repeticion, que es
+        // indistinguible de una repeticion dentro de la misma etapa.
+        // La etapa se ABRE SIEMPRE, con su plan NOMINAL: una etapa que no se abre no
+        // aporta ni sus celdas planeadas ni su termino de no_ofrecidas, y entonces la
+        // identidad de suma cuadra sobre un conjunto vacio y se publica "completa".
+        n95_stage_open(@"E3a", (long)(Q95_L7_N * Q95_S15_N));
+        if (q95_gate_engine == 1 && q95_halt == NO && !isr_stopped() && [n95_e3a_sel count] > 0) {
+            // Los contadores de esta etapa pasan de -1 (no evaluado) a 0 (evaluado) AQUI,
+            // dentro de su propia etapa y antes de su bucle: un 0 publicado por una etapa
+            // que nunca se ofrecio seria indistinguible de "corrio y no llamo ni una vez".
+            n95_e3a_llamadas = 0;
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E3a: ===== %d selectores x 15 tamanos, FORMA-MAYOR, veneno 0xAA =====",
+                      (int)[n95_e3a_sel count]]);
+
+            for (NSUInteger n95_i = 0; n95_i < [n95_e3a_sel count]; n95_i++) {
+                NSMutableArray *n95_col = [NSMutableArray array];
+                for (int n95_j = 0; n95_j < Q95_S15_N; n95_j++) {
+                    [n95_col addObject:@((long long)-1)];
+                }
+                n95_e3a_map[(NSNumber *)n95_e3a_sel[n95_i]] = n95_col;
+            }
+
+            for (int n95_j = 0; n95_j < Q95_S15_N && !isr_stopped() && q95_halt == NO; n95_j++) {
+                for (NSUInteger n95_i = 0;
+                     n95_i < [n95_e3a_sel count] && !isr_stopped() && q95_halt == NO; n95_i++) {
+                    @autoreleasepool {
+                        uint32_t n95_s = (uint32_t)[(NSNumber *)n95_e3a_sel[n95_i] intValue];
+                        if (n95_s == 1u || n95_s == q95_fp_excluido) {
+                            n95_excluido_hit = 1;
+                            w95_excluido_tocado = 1; w95_rejilla_corrupta = 1; q95_halt = YES;
+                            q95_emit(@"JB95-E3a: *** ABORTADA una celda: la lista derivada contiene el selector EXCLUIDO. No se llama. ***");
+                        } else {
+                            NSMutableDictionary *n95_r3 =
+                                q95_run_cell(@"E3a", q95_tgt_label, 1, q95_conn_g1, n95_s,
+                                             0u, (size_t)0, 0u, n95_S15[n95_j], Q95_POISON_A);
+                            q95_after_cell(n95_r3, q95_tgt_label, 1u, q95_conn_g1); n95_tally(@"E3a", n95_r3);
+                            long long n95_raw = n95_num(n95_r3, @"kr_raw", -1LL);
+                            if (n95_num(n95_r3, @"called", 0LL) == 1LL) { n95_e3a_llamadas++; }
+                            NSMutableArray *n95_col =
+                                (NSMutableArray *)n95_e3a_map[(NSNumber *)n95_e3a_sel[n95_i]];
+                            if ([n95_col isKindOfClass:[NSMutableArray class]]) {
+                                n95_col[(NSUInteger)n95_j] = @(n95_raw);
+                            }
+                            long long n95_du = n95_num(n95_r3, @"dur_us", -1LL);
+                            unsigned int n95_ku = (unsigned int)n95_raw;
+                            if (n95_du >= 0LL && n95_ku == 0xE00002C7u) { [n95_dur_c7 addObject:@(n95_du)]; }
+                            if (n95_du >= 0LL && n95_ku == 0xE00002C2u) { [n95_dur_c2 addObject:@(n95_du)]; }
+                            if (n95_ku == 0xE00002E2u) { n95_notperm_local++; }
+                            // Bytes movidos en un selector que no es el captador conocido es
+                            // un hallazgo y se nombra EN EL MOMENTO: el detalle por celda vive
+                            // en el cursor, pero un hallazgo tiene que llegar tambien a quien
+                            // esta mirando la pantalla.
+                            long n95_db = (long)n95_num(n95_r3, @"diffB", -1LL);
+                            if (n95_db > 0L) {
+                                q95_emit([NSString stringWithFormat:
+                                          @"JB95-E3a: HALLAZGO sel %u con outB=%zu: kr=0x%08X y %ld bytes distintos del veneno.",
+                                          (unsigned)n95_s, n95_S15[n95_j], n95_ku, n95_db]);
+                            }
+                        }
+                    }
+                }
+                // Una linea de fila por tamano, solo al cursor: es la unidad que sobrevive si
+                // el aparato muere, y es exactamente la unidad comparable que el orden
+                // forma-mayor existe para preservar.
+                NSMutableArray *n95_fila_txt = [NSMutableArray array];
+                for (NSUInteger n95_i = 0; n95_i < [n95_e3a_sel count]; n95_i++) {
+                    NSMutableArray *n95_col =
+                        (NSMutableArray *)n95_e3a_map[(NSNumber *)n95_e3a_sel[n95_i]];
+                    long long n95_v = [n95_col isKindOfClass:[NSMutableArray class]] ?
+                        [(NSNumber *)n95_col[(NSUInteger)n95_j] longLongValue] : -1LL;
+                    [n95_fila_txt addObject:[NSString stringWithFormat:@"S%@=0x%08X",
+                                             n95_e3a_sel[n95_i], (unsigned int)n95_v]];
+                }
+                q95_cursor([NSString stringWithFormat:@"ROW|%@|G1|E3a|outB=%zu|%@",
+                            q95_tgt_label, n95_S15[n95_j], [n95_fila_txt componentsJoinedByString:@"|"]]);
+            }
+
+            // ---- testigo de aridad por columna: el codigo cambia con outB? ---------------
+            // Un cambio de codigo entre dos celdas del mismo selector que solo difieren en el
+            // tamano de salida dice que ese tamano se compara contra algo, y por tanto que el
+            // tipo del metodo esta en una de las dos familias que miran la salida de struct,
+            // con un tamano EXACTO. Es informacion de aridad obtenida sin abrir ningun punto
+            // de comando nuevo, que es justo lo que esta mitad de la corrida viene a hacer.
+            n95_e3a_wx1 = 0;
+            NSMutableArray *n95_e3a_res = [NSMutableArray array];
+            for (NSUInteger n95_i = 0; n95_i < [n95_e3a_sel count]; n95_i++) {
+                NSMutableArray *n95_col =
+                    (NSMutableArray *)n95_e3a_map[(NSNumber *)n95_e3a_sel[n95_i]];
+                NSMutableSet *n95_set = [NSMutableSet set];
+                long long n95_trans = -1LL;
+                long long n95_prev  = -1LL;
+                int n95_med = 0;
+                if ([n95_col isKindOfClass:[NSMutableArray class]]) {
+                    for (int n95_j = 0; n95_j < Q95_S15_N; n95_j++) {
+                        long long n95_v = [(NSNumber *)n95_col[(NSUInteger)n95_j] longLongValue];
+                        if (n95_v >= 0LL) {
+                            n95_med++;
+                            [n95_set addObject:@((unsigned int)n95_v)];
+                            if (n95_prev >= 0LL && (unsigned int)n95_v != (unsigned int)n95_prev &&
+                                n95_trans < 0LL) {
+                                n95_trans = (long long)n95_S15[n95_j];
+                            }
+                            n95_prev = n95_v;
+                        }
+                    }
+                }
+                if ([n95_set count] > 1) { n95_e3a_wx1++; }
+                [n95_e3a_res addObject:@{ @"sel": n95_e3a_sel[n95_i],
+                                          @"celdas_medidas": @(n95_med),
+                                          @"codigos_distintos": @((int)[n95_set count]),
+                                          @"transicion_outB": @(n95_trans) }];
+                if ([n95_set count] > 1) {
+                    q95_emit([NSString stringWithFormat:
+                              @"JB95-E3a: TESTIGO DE ARIDAD sel %@: el codigo cambia con outB (transicion en %lld). El tamano de salida se compara contra algo EXACTO.",
+                              n95_e3a_sel[n95_i], n95_trans]);
+                }
+            }
+            results[@"vecS2_e3a_resumen"] = [NSArray arrayWithArray:n95_e3a_res];
+
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E3a: llamadas reales=%d de %d planeadas | selectores cuyo codigo cambia con outB=%d",
+                      n95_e3a_llamadas, (int)([n95_e3a_sel count] * (NSUInteger)Q95_S15_N),
+                      n95_e3a_wx1]);
+            q95_emit(@"JB95-E3a: las celdas con outB=4096 REPITEN la forma B de E1: son control de determinismo, NO cobertura nueva.");
+        } else {
+            q95_emit(@"JB95-E3a: NO EVALUADO (motor no listo, halt, parada, o L medido vacio).");
+        }
+        n95_stage_close(@"E3a");
+        if (isr_stopped()) { q95_aborted_by_stop = 1; }
+
+        // =================================================================================
+        // ===== LA FRONTERA DE SEGURIDAD. CERO LLAMADAS. ==================================
+        // =================================================================================
+        //
+        // Aqui termina la parte de la corrida con EXPOSICION MARGINAL DE COMANDO CERO.
+        // Llevamos las 226 llamadas previstas, y con ellas ya estan resueltos: la anomalia del
+        // selector 0, el oraculo en vivo, el camino de despacho, la pregunta de la entrega de
+        // parametros de salida, la familia de captadores de struct con cero escalares de
+        // entrada, y la fila base medida tres veces.
+        //
+        // SI EN ALGUN MOMENTO HAY QUE RECORTAR LA CORRIDA, SE RECORTA AQUI. Lo que queda
+        // medido hasta este punto se defiende con una demostracion sobre el despacho del
+        // kernel, no con una opinion sobre que selectores parecen inofensivos.
+        //
+        // Y ESTA ES TAMBIEN LA FRONTERA DE LA RECOMENDACION DE MAXIMA PRIORIDAD: el propio
+        // kernel imprime los dos contadores REALES de cada metodo en cada rechazo de aridad.
+        // Con el aparato conectado a un Mac y la consola filtrando por esa linea y por el
+        // nombre del objeto, corriendo SOLO hasta aqui, la tabla de los ocho quedaria resuelta
+        // POR LECTURA y las llamadas posteriores sobrarian enteras. Esa salida no es
+        // observable desde dentro de la app por el aislamiento del sistema, asi que se publica
+        // como recomendacion al usuario y no como parte del vector.
+        {
+            long n95_plan_tot = 0L, n95_try_tot = 0L, n95_exec_tot = 0L;
+            long n95_cg_tot = 0L, n95_vn_tot = 0L, n95_ps_tot = 0L, n95_tp_tot = 0L;
+            long n95_ot_tot = 0L, n95_nf_tot = 0L;
+            int  n95_ident_ok = 1;
+            NSMutableArray *n95_tuplas = [NSMutableArray array];
+
+            for (NSUInteger n95_i = 0; n95_i < [n95_stage_list count]; n95_i++) {
+                NSString *n95_st = (NSString *)n95_stage_list[n95_i];
+                NSMutableDictionary *n95_t = (NSMutableDictionary *)n95_tallies[n95_st];
+                if ([n95_t isKindOfClass:[NSMutableDictionary class]]) {
+                    long n95_pl = [(NSNumber *)n95_t[@"plan"]  longValue];
+                    long n95_tr = [(NSNumber *)n95_t[@"try"]   longValue];
+                    long n95_ex = [(NSNumber *)n95_t[@"exec"]  longValue];
+                    long n95_cg = [(NSNumber *)n95_t[@"cong"]  longValue];
+                    long n95_vn = [(NSNumber *)n95_t[@"ven"]   longValue];
+                    long n95_ps = [(NSNumber *)n95_t[@"pres"]  longValue];
+                    long n95_tp = [(NSNumber *)n95_t[@"tope"]  longValue];
+                    long n95_ot = [(NSNumber *)n95_t[@"otro"]  longValue];
+                    long n95_nf = [(NSNumber *)n95_t[@"noofr"] longValue];
+                    n95_plan_tot += n95_pl; n95_try_tot += n95_tr; n95_exec_tot += n95_ex;
+                    n95_cg_tot += n95_cg; n95_vn_tot += n95_vn; n95_ps_tot += n95_ps;
+                    n95_tp_tot += n95_tp; n95_ot_tot += n95_ot;
+                    if (n95_nf > 0L) { n95_nf_tot += n95_nf; }
+                    // La identidad se rompe SOLO si sobran celdas, es decir si se intentaron
+                    // mas de las planeadas. Que falten es una etapa cortada, y eso ya lo dice
+                    // el termino de cierre; que sobren significa que alguien llamo por fuera
+                    // del plan, y entonces la cifra que abre la compuerta deja de ser de fiar.
+                    if (n95_nf < 0L) { n95_ident_ok = 0; }
+                    if (n95_ex > n95_tr) { n95_ident_ok = 0; }
+                    [n95_tuplas addObject:@{ @"etapa": n95_st, @"planeadas": @(n95_pl),
+                                             @"intentadas": @(n95_tr), @"ejecutadas": @(n95_ex),
+                                             @"congelacion": @(n95_cg), @"veneno": @(n95_vn),
+                                             @"presupuesto": @(n95_ps), @"tope": @(n95_tp),
+                                             @"otro": @(n95_ot), @"no_ofrecidas": @(n95_nf) }];
+                }
+            }
+
+            // Las etapas estan COMPLETAS si no quedo ni una celda sin ofrecer y ninguna
+            // cubeta de rechazo se llevo nada. Es una condicion mas fuerte que "se llego a la
+            // frontera" y las dos se publican por separado: llegar es una cuestion de flujo
+            // de control y completar es una cuestion de medida.
+            n95_etapas_ok = (n95_nf_tot == 0L && n95_cg_tot == 0L && n95_vn_tot == 0L &&
+                             n95_ps_tot == 0L && n95_tp_tot == 0L && n95_ot_tot == 0L &&
+                             n95_ident_ok == 1) ? 1 : 0;
+            // ALCANZADA exige ademas que las SEIS etapas se hayan abierto y que se haya
+            // intentado al menos una celda: sin eso, una corrida sin E3a publicaba
+            // frontera_alcanzada = 1 y etapas_completas = 1 sin haber llamado al driver.
+            w95_frontera_alcanzada = (q95_gate_engine == 1 && q95_halt == NO &&
+                                      q95_aborted_by_stop == 0 &&
+                                      [n95_stage_list count] == 6 && n95_try_tot > 0L) ? 1 : 0;
+
+            q95_cursor([NSString stringWithFormat:
+                        @"MARK|FRONTERA_SIN_EXPOSICION|%.1f|calls=%ld|planeadas=%ld|intentadas=%ld|ejecutadas=%ld|no_ofrecidas=%ld|alcanzada=%d|completas=%d|identidad=%d",
+                        q95_elapsed_ms(), q95_calls_made, n95_plan_tot, n95_try_tot,
+                        n95_exec_tot, n95_nf_tot, w95_frontera_alcanzada, n95_etapas_ok,
+                        n95_ident_ok]);
+            q95_cursor([NSString stringWithFormat:
+                        @"MARK|testigos_hasta_la_frontera|%.1f|exitos_W1=%ld|testigos=%ld|notpermitted=%d",
+                        q95_elapsed_ms(), q95_bodies_observed, q95_witness_total,
+                        n95_notperm_local]);
+
+            q95_emit(@"JB95: ===== FRONTERA DE SEGURIDAD =====");
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-FRONTERA: planeadas=%ld intentadas=%ld ejecutadas=%ld no_ofrecidas=%ld | llamadas totales=%ld",
+                      n95_plan_tot, n95_try_tot, n95_exec_tot, n95_nf_tot, q95_calls_made]);
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-FRONTERA: alcanzada=%d etapas_completas=%d identidad_de_suma=%d exitos_W1=%ld (ejecutadas, mas arriba, es la definicion ANCHA: toda celda llamada cuyo codigo no esta en {C2,C7,IPCError,NotPermitted,NotPrivileged}; esta es la ESTRECHA: solo KERN_SUCCESS)",
+                      w95_frontera_alcanzada, n95_etapas_ok, n95_ident_ok, q95_bodies_observed]);
+            q95_emit(@"JB95-FRONTERA: hasta aqui la exposicion marginal de comando es CERO, y eso es una demostracion: las dos familias de comando deciden por (inS,outS) y por (inS,inB), y ninguna consulta outB.");
+            q95_emit(@"JB95-FRONTERA: RECOMENDACION: con el aparato conectado a un Mac y la consola filtrando por el aviso de desajuste de contadores, el kernel imprime los dos contadores REALES en cada rechazo. Parando AQUI, la tabla de los ocho se resuelve POR LECTURA.");
+            if (n95_ident_ok == 0) {
+                q95_emit(@"JB95-FRONTERA: *** LA IDENTIDAD DE SUMA NO CUADRA: se intentaron mas celdas de las planeadas o se ejecutaron mas de las intentadas. SCALER95_HARNESS_BROKEN. ***");
+                q95_cursor(@"HARNESS_BROKEN|FRONTERA|identidad_de_suma");
+            }
+            if (n95_notperm_local > 0) {
+                q95_emit([NSString stringWithFormat:
+                          @"JB95-FRONTERA: SALVEDAD: %d celdas devolvieron 'no permitido', que es AMBIGUO (compuerta de primer plano SIN ejecutar el cuerpo, o el cuerpo mismo) y NO aporta informacion de aridad. Si la app paso a segundo plano, esa informacion se perdio.",
+                          n95_notperm_local]);
+            }
+
+            results[@"vecS2_tuplas_por_etapa"]   = [NSArray arrayWithArray:n95_tuplas];
+            results[@"vecS2_identidad_suma"]     = @(n95_ident_ok);
+            results[@"vecS2_planeadas"]          = @(n95_plan_tot);
+            results[@"vecS2_intentadas"]         = @(n95_try_tot);
+            results[@"vecS2_ejecutadas"]         = @(n95_exec_tot);
+            results[@"vecS2_no_ofrecidas"]       = @(n95_nf_tot);
+            results[@"vecS2_frontera_calls"]     = @(q95_calls_made);
+            // El denominador NOMINAL, firmado en la rejilla del plan, al lado del observado: sin
+            // el, una corrida que no abrio una etapa publica un total mas pequeno y "completo".
+            results[@"vecS2_planeadas_nominal"]  = @((long)(q95_fp_plan[0] + q95_fp_plan[1] +
+                                                            q95_fp_plan[2] + q95_fp_plan[3]));
+            results[@"vecS2_etapas_abiertas"]    = @((int)[n95_stage_list count]);
+        }
+
+        // =================================================================================
+        // ===== PUBLICACION DE LA REGION. SIN CONDICION. =================================
+        // =================================================================================
+        // Fuera de toda compuerta a proposito: si una etapa no llego a correr, sus claves
+        // tienen que existir igualmente con su -1. Publicarlas solo dentro de la compuerta
+        // dejaria el fichero de claves sin ni una cifra de la region, y ese silencio se leeria
+        // como un cero. El espacio de claves de esta region es vecS2_ y ningun otro autor
+        // escribe en el.
+        {
+            NSMutableArray *n95_hexA  = [NSMutableArray array];
+            NSMutableArray *n95_hexB  = [NSMutableArray array];
+            NSMutableArray *n95_hexA2 = [NSMutableArray array];
+            NSMutableArray *n95_selpub = [NSMutableArray array];
+            NSMutableArray *n95_histpub = [NSMutableArray array];
+            for (int n95_i = 0; n95_i < Q95_SEL31_N; n95_i++) {
+                // Los codigos viajan como CADENAS hexadecimales y no como numeros: un codigo
+                // de IOReturn entra en un NSNumber como entero con signo y sale como un
+                // negativo enorme o como un positivo de diez digitos segun quien lo lea, y esa
+                // ambiguedad ya ha costado una comparacion mal hecha en este proyecto.
+                // Una celda no medida se publica como la cadena de -1 en 32 bits, que no
+                // colisiona con ningun codigo real y es reconocible a simple vista.
+                [n95_hexA  addObject:[NSString stringWithFormat:@"0x%08X",
+                                      (unsigned int)[(NSNumber *)n95_row_A[(NSUInteger)n95_i] longLongValue]]];
+                [n95_hexB  addObject:[NSString stringWithFormat:@"0x%08X",
+                                      (unsigned int)[(NSNumber *)n95_row_B[(NSUInteger)n95_i] longLongValue]]];
+                [n95_hexA2 addObject:[NSString stringWithFormat:@"0x%08X",
+                                      (unsigned int)[(NSNumber *)n95_row_A2[(NSUInteger)n95_i] longLongValue]]];
+                [n95_selpub  addObject:@((int)n95_SEL[n95_i])];
+                [n95_histpub addObject:[NSString stringWithFormat:@"0x%08X", (unsigned int)n95_HIST[n95_i]]];
+            }
+            NSMutableArray *n95_oorpub = [NSMutableArray array];
+            for (NSUInteger n95_i = 0; n95_i < [n95_oor_krs count]; n95_i++) {
+                [n95_oorpub addObject:[NSString stringWithFormat:@"0x%08X",
+                                       (unsigned int)[(NSNumber *)n95_oor_krs[n95_i] longLongValue]]];
+            }
+
+            /* ---- V1 ---- */
+            // Las cifras del autotest NO se republican aqui: viven en vecS1_v1_* y son las de
+            // la unica corrida de V1 que existe. Publicar una copia invitaria a compararlas.
+            results[@"vecS2_v1_procedencia"]     = @"V1 corre UNA sola vez, en la region 1. Sus cifras estan en las claves vecS1_v1_*; esta region no las repite para que no existan dos juegos del mismo autotest.";
+            results[@"vecS2_ostype"]             = k95_ostype;
+            results[@"vecS2_osrelease"]          = k95_osrelease;
+            results[@"vecS2_detector_certificado"] = @(k95_detector_certified);
+            results[@"vecS2_publicado"]          = @(k95_published);
+            results[@"vecS2_detector_alcance"]   = @"V1 certifica el DETECTOR via sysctlbyname, que NO es IOKit. No dice NADA sobre si una llamada al user client escribe.";
+
+            /* ---- E1-OOR y el oraculo ---- */
+            results[@"vecS2_oor_codigos"]        = [NSArray arrayWithArray:n95_oorpub];
+            results[@"vecS2_oor_llamadas"]       = @(n95_oor_calls);
+            results[@"vecS2_oraculo"]            = n95_oraculo;
+            results[@"vecS2_ool_kr"]             = [NSString stringWithFormat:@"0x%08X", (unsigned int)n95_ool_kr];
+            results[@"vecS2_ool_esperado"]       = @"0xE00002BF";
+            results[@"vecS2_neg_state_v13"]      = @(k95_neg_state);   /* conexion invalida, del motor */
+            results[@"vecS2_neg_oor"]            = @(n95_neg_oor);     /* cinco celdas fuera de rango */
+            results[@"vecS2_neg_diffB_suma"]     = @(n95_oor_diffB);
+            results[@"vecS2_neg_beyondB_suma"]   = @(n95_oor_beyondB);
+            results[@"vecS2_neg_beyondS_suma"]   = @(n95_oor_beyondS);
+            results[@"vecS2_neg_celdas_sumadas"] = @(n95_oor_calls);
+            results[@"vecS2_neg_canario"]        = @(n95_oor_canary);
+
+            /* ---- la fila base medida ---- */
+            results[@"vecS2_fila_selectores"]    = [NSArray arrayWithArray:n95_selpub];
+            results[@"vecS2_fila_A"]             = [NSArray arrayWithArray:n95_hexA];
+            results[@"vecS2_fila_B"]             = [NSArray arrayWithArray:n95_hexB];
+            results[@"vecS2_fila_A2"]            = [NSArray arrayWithArray:n95_hexA2];
+            results[@"vecS2_fila_historica"]     = [NSArray arrayWithArray:n95_histpub];
+            results[@"vecS2_fila_historica_nota"]= @"DATO CON PROCEDENCIA, publicado al lado y sin alimentar ninguna compuerta: la pertenencia a L se deriva de la fila medida en ESTA corrida.";
+            results[@"vecS2_fila_llamadas"]      = @(n95_fila_llamadas);
+            results[@"vecS2_repaso_llamadas"]    = @(n95_rep_llamadas);
+            results[@"vecS2_difiere_AB"]         = @(n95_difiere_AB_count);
+            results[@"vecS2_difiere_AB_lista"]   = [NSArray arrayWithArray:n95_dif_ab];
+            results[@"vecS2_difiere_hist"]       = @(n95_difiere_hist_count);
+            results[@"vecS2_difiere_hist_lista"] = [NSArray arrayWithArray:n95_dif_h];
+            results[@"vecS2_no_deterministas"]   = @((int)[n95_dif_det count]);
+            results[@"vecS2_no_det_lista"]       = [NSArray arrayWithArray:n95_dif_det];
+            results[@"vecS2_excluido_tocado"]    = @(n95_excluido_hit);
+
+            /* ---- L y los umbrales ---- */
+            results[@"vecS2_L_medido"]           = [NSArray arrayWithArray:n95_L_lista];
+            results[@"vecS2_L_orden"]            = [NSArray arrayWithArray:n95_L_orden];
+            results[@"vecS2_L_count"]            = @(n95_L_count);
+            results[@"vecS2_L_esperado"]         = @[ @0, @4, @5, @6, @7, @8, @9, @10 ];
+            results[@"vecS2_mediana_c7_us"]      = @(n95_mediana_c7_us);
+            results[@"vecS2_mediana_c2_us"]      = @(n95_mediana_c2_us);
+            results[@"vecS2_umbral_us"]          = @(n95_umbral_us);
+            results[@"vecS2_n_c7"]               = @((int)[n95_dur_c7 count]);
+            results[@"vecS2_n_c2"]               = @((int)[n95_dur_c2 count]);
+            // Las medianas de la frontera se publican APARTE y NO reemplazan al umbral: el
+            // umbral se fija con la poblacion de E1 y no se mueve a mitad de corrida, porque
+            // un umbral que cambia mientras se mide no es un umbral, es un sesgo.
+            results[@"vecS2_mediana_c7_frontera_us"] = @(n95_mediana(n95_dur_c7));
+            results[@"vecS2_mediana_c2_frontera_us"] = @(n95_mediana(n95_dur_c2));
+
+            /* ---- el predicado de escritura sobre la forma A ---- */
+            results[@"vecS2_W_filaA_total"]      = @(n95_wfila_total);
+            results[@"vecS2_W_filaA_evaluadas"]  = @(n95_wfila_evals);
+            results[@"vecS2_W_filaA_lista"]      = [NSArray arrayWithArray:n95_w_fila];
+            results[@"vecS2_W_predicado"]        = @"igualdad entre las dos pasadas con venenos distintos; punto ciego declarado: un driver que derive lo escrito de lo que habia.";
+
+            /* ---- E6-C y la entrega ---- */
+            results[@"vecS2_s11_W"]              = @(n95_s11_W);
+            results[@"vecS2_s11_first"]          = @(n95_s11_first);
+            results[@"vecS2_s11_last"]           = @(n95_s11_last);
+            results[@"vecS2_s11_runs"]           = @(n95_s11_runs);
+            results[@"vecS2_control_s11"]        = @(k95_control_s11);
+            results[@"vecS2_s11_kr"]             = [NSString stringWithFormat:@"0x%08X", (unsigned int)n95_s11_kr];
+            results[@"vecS2_s11_retB"]           = @(n95_s11_retB);
+            results[@"vecS2_e6c_llamadas"]       = @(n95_e6c_llamadas);
+            results[@"vecS2_mig_entrega"]        = k95_mig_entrega;
+            results[@"vecS2_mig_exito_retB"]     = @(n95_mig_ok_retB);
+            results[@"vecS2_s11_rep6_retB"]      = @(n95_s11_rep6_retB);
+            results[@"vecS2_mig_exito_kr"]       = [NSString stringWithFormat:@"0x%08X", (unsigned int)n95_mig_ok_kr];
+            results[@"vecS2_s11_rep6_kr"]        = [NSString stringWithFormat:@"0x%08X", (unsigned int)n95_s11_rep6_kr];
+            results[@"vecS2_mig_error_nota"]     = @"La entrega de parametros de salida CON ERROR no es medible dentro de la corrida verde: haria falta una celda cuyo cuerpo corra y devuelva error, y ninguna esta garantizada aqui. Se publica NO EVALUADO y se usa la hipotesis conservadora.";
+
+            /* ---- E2 ---- */
+            results[@"vecS2_e2_celdas"]          = [NSArray arrayWithArray:n95_e2_rows];
+            results[@"vecS2_e2_llamadas"]        = @(n95_e2_llamadas);
+            results[@"vecS2_e2_codigos_distintos"] = @(n95_e2_distintos);
+            results[@"vecS2_e2_umbral_outB"]     = @(n95_sel0_umbral);
+
+            /* ---- E3a ---- */
+            results[@"vecS2_e3a_selectores"]     = [NSArray arrayWithArray:n95_e3a_sel];
+            results[@"vecS2_e3a_llamadas"]       = @(n95_e3a_llamadas);
+            results[@"vecS2_e3a_codigo_cambia_con_outB"] = @(n95_e3a_wx1);
+            // Si la etapa no llego a correr, la clave del resumen por selector no existe. Se
+            // crea aqui VACIA y no con ceros: una lista vacia dice 'no hay resumen porque no
+            // hubo etapa', mientras que una lista de selectores con cero codigos distintos
+            // diria que se les pregunto y contestaron siempre lo mismo.
+            if (results[@"vecS2_e3a_resumen"] == nil) {
+                results[@"vecS2_e3a_resumen"] = @[];
+            }
+
+            /* ---- estado de la region ---- */
+            results[@"vecS2_frontera_alcanzada"] = @(w95_frontera_alcanzada);
+            results[@"vecS2_etapas_completas"]   = @(n95_etapas_ok);
+            results[@"vecS2_notpermitted"]       = @(n95_notperm_local);
+            results[@"vecS2_gate_e1"]            = @(q95_gate_e1);
+            results[@"vecS2_aborted_by_stop"]    = @(q95_aborted_by_stop);
+            results[@"vecS2_halt"]               = @((q95_halt == YES) ? 1 : 0);
+            results[@"vecS2_exposicion_marginal"] = @"CERO en las 226 celdas de esta region, por el invariante de prefijo clavado: con inS=0, inB=0 y outS=0, mover outB no abre ningun punto de aridad nuevo en las dos familias de comando.";
+
+            // Publicacion de media corrida, repetible y barata: una parada, un jetsam o un
+            // reinicio entre esta region y la siguiente deja igualmente un juego de numeros
+            // honesto en el checkpoint, en vez de nada. El pie los sobrescribe con las cifras
+            // finales y los derivados viajan en SUS PROPIAS claves, nunca en estas.
+            // El checkpoint va protegido por la comprobacion de representabilidad que hace la
+            // primitiva compartida, porque la serializacion LANZA excepcion ante un valor que
+            // no puede representar y una excepcion aqui se comeria la entrega del resultado.
+            isr_checkpoint(@"JB95-aridad-checkpoint.json", results);
+        }
+
+        /* ==================== JB95 . FRONTERA R2 -> R3 ==================== */
+
+        // =================================================================================
+        // ===== REGION 3a -- LA BUSQUEDA. AQUI SE ABRE ARIDAD NUEVA. =====================
+        // =================================================================================
+        //
+        // ESTA REGION NO VENIA EN NINGUNA DE LAS TRES PIEZAS ENTREGADAS, Y SIN ELLA JB95 NO
+        // MIDE LO QUE SE LLAMA. El autor de la base y el oraculo dejo escrito que E3b', E4,
+        // E5a, E3c y E7 eran de la region siguiente; el autor de la region siguiente entrego
+        // solo el pie. El hueco es de 589 celdas de las 847 del plan, es decir de todas las
+        // etapas que de verdad buscan aridad: sin ellas el pie cae por el peldano 9,
+        // SCALER95_ARIDAD_NO_EVALUADA, y la corrida publica 226 llamadas de linea base.
+        // Se escribe aqui, con el mismo motor, los mismos topes y el mismo unico sitio de
+        // llamada, y se dice en el informe que la escribio el integrador y no ninguno de los
+        // tres autores.
+        //
+        // QUE CAMBIA RESPECTO DE TODO LO ANTERIOR, Y HAY QUE DECIRLO SIN MAQUILLAJE:
+        // de la frontera para aca, inS deja de estar clavado a cero. Las dos familias de
+        // comando deciden por (inS, outS) y por (inS, inB), de modo que mover inS SI abre
+        // puntos de aridad nuevos, y acertar la aridad ES ejecutar el cuerpo: no existe modo
+        // "solo aridad". La envolvente de seguridad es la de siempre y vive entera en
+        // q95_run_cell: los dieciocho rechazos, los cuatro contadores por selector (doce
+        // cuerpos observados, doce puntos de comando nuevos, noventa y seis celdas, sesenta y
+        // cuatro exitos), la congelacion del selector en cuanto cobra un testigo, el cursor
+        // con fsync antes y despues de cada llamada, y el veneno de reanudacion.
+        //
+        // ORDEN, QUE ES DECISION DE SEGURIDAD Y NO DE ESTILO:
+        //   E3b'  48 celdas   inS = 0, outS en 1..6: la forma MAS SUAVE de romper el prefijo
+        //   E4   120 celdas   pares (k,m) de la familia escalar: AQUI SUBE LA EXPOSICION
+        //   E5a  320 celdas   inS en 1..5 contra los ocho tamanos de salida de struct
+        //   E3c    8 celdas   solo k=6, la mas cara en el contador de puntos de comando
+        //   E7    93 celdas   cierre: tres filas, dos conexiones, A.13
+        // E6 no aparece como bucle porque va INTERCALADA: la ejecuta el gancho del motor en
+        // cuanto una celda cobra un testigo, y por eso su plan es un TECHO y no una igualdad.
+        //
+        // E3c va la ultima de las de busqueda a proposito: k=6 es el punto de comando mas caro
+        // del plan. E7 va detras de todo porque es la unica que no busca nada: repite lo ya
+        // medido sobre otra conexion para responder si la tabla se movio, y si el aparato
+        // muere antes, lo que se pierde es una comprobacion de estabilidad y no una medida.
+        //
+        // EL SELECTOR 1 NO SE LLAMA DESDE NINGUN BUCLE DE AQUI. No esta en ninguna rejilla, el
+        // rechazo R0 del unico sitio de llamada lo para, y ademas cada bucle lleva su propia
+        // guardia como segunda red, que arma las banderas de rejilla corrupta y para la corrida.
+        // =================================================================================
+
+        // ---- ALIAS DE LAS REJILLAS DE BUSQUEDA, NUNCA COPIAS -----------------------------
+        // Un literal de bloque de ObjC no puede capturar un array de C: las rejillas viven a
+        // ambito de fichero, entran en la huella y aqui se leen por alias constante, de modo
+        // que la rejilla EJECUTADA y la rejilla FIRMADA son el mismo objeto.
+        const size_t   *const n95_S8B   = q95_fp_S8;
+        const uint32_t *const n95_PK    = q95_fp_pair_k;
+        const uint32_t *const n95_PM    = q95_fp_pair_m;
+        const uint32_t *const n95_E5K   = q95_fp_e5a_inS;
+        const uint32_t *const n95_E3CK  = q95_fp_e3c_inS;
+        const uint32_t *const n95_NSEL  = q95_fp_busq_sel;
+        const uint32_t *const n95_OUTS6 = q95_fp_outS6;          /* E3b': outS en 1..6 */
+        // LOS PREFIJOS CLAVADOS TAMBIEN POR ALIAS, no como literales locales. Lo que una etapa
+        // CLAVA decide si abre puntos de comando o no, exactamente igual que lo que mueve, y por
+        // tanto tiene que entrar en la huella: ver el item 30 de q95_fp_src.
+        const uint32_t *const n95_P3B   = q95_fp_pref_e3b;       /* inS, inB */
+        const uint32_t *const n95_P4    = q95_fp_pref_e4;        /* inB */
+        const uint32_t *const n95_P5A   = q95_fp_pref_e5a;       /* inB, outS */
+        const uint32_t *const n95_P3C   = q95_fp_pref_e3c;       /* inB, outS */
+
+        // ---- cifras de la region, TODAS EN -1 ANTES DE QUE NADA PUEDA FALLAR -------------
+        int  n95_e3b_llamadas = -1;
+        int  n95_e4_llamadas  = -1;
+        int  n95_e5a_llamadas = -1;
+        int  n95_e3c_llamadas = -1;
+        int  n95_e7_llamadas  = -1;
+        int  n95_busq_excluido_hit = -1;
+        int  n95_e7_sel_comparados = -1;   /* denominador de E7 vs E7a  (instancia de conexion) */
+        int  n95_e7_cmp_t          = -1;   /* denominador de E7a vs E1-FILA(A)  (el tiempo) */
+        int  n95_e7_cmp_b          = -1;   /* denominador de E7b vs E1-B        (la forma B) */
+        int  n95_e7_difiere_t      = -1;   /* discrepancias de la comparacion del tiempo */
+        long n95_busq_cuerpos = -1L;
+        // Topes de emision POR ETAPA. q95_emit tiene tope global (Q95_LOG_CAP) y descarta en
+        // silencio al pasarlo; el emisor del proyecto emite POR FILA Y POR ETAPA, no por celda.
+        // E4 y E5a pueden tener hasta 440 celdas con cuerpo observado si un selector contesta
+        // fuera de la lista de n95_body y no arma testigo (y por tanto no se congela): sin este
+        // tope se comerian el presupuesto de lineas y el pie publicaria su veredicto POR
+        // SELECTOR sobre un emisor ya cerrado. El cursor, que no tiene tope y si sobrevive a un
+        // panico, sigue llevando TODAS las celdas.
+        const int n95_emit_cap = 8;
+        int  n95_emit_e4 = 0, n95_emit_e5a = 0;
+        NSMutableArray *n95_busq_disp = [NSMutableArray array];   /* celdas con cuerpo observado */
+        NSString *n95_estado_origen   = @"NADIE";                 /* quien fijo el estado */
+        NSMutableArray *n95_e7_lista  = [NSMutableArray array];   /* selectores que difieren */
+        NSMutableArray *n95_e7_dentro = [NSMutableArray array];   /* comparados de verdad */
+        NSMutableArray *n95_e7_fuera  = [NSMutableArray array];   /* no medidos en G1 o en G2 */
+        NSMutableArray *n95_e7_rowA1  = [NSMutableArray array];   /* E7a: G1, forma A, veneno A */
+        NSMutableArray *n95_e7_rowA   = [NSMutableArray array];   /* E7 : G2, forma A, veneno A */
+        NSMutableArray *n95_e7_rowB   = [NSMutableArray array];   /* E7b: G2, forma B, veneno B */
+        for (int n95_i = 0; n95_i < Q95_SEL31_N; n95_i++) {
+            [n95_e7_rowA1 addObject:@((long long)-1)];
+            [n95_e7_rowA  addObject:@((long long)-1)];
+            [n95_e7_rowB  addObject:@((long long)-1)];
+        }
+
+        // ---- LA LISTA DE SELECTORES DE BUSQUEDA, DERIVADA Y NO COMPILADA -----------------
+        // n95_L_orden es L MEDIDO EN ESTA CORRIDA reordenado por la rejilla de riesgo, con el 0
+        // el ultimo. Si una constante heredada decidiera a quien se llama, la corrida estaria
+        // midiendo el fichero y no el aparato. Una lista vacia no es un fallo: es que ningun
+        // selector dio C2 en E1, y entonces no hay a quien preguntarle la aridad.
+        NSUInteger n95_nL = [n95_L_orden count];
+
+        // ---- COMPUERTA DE BUSQUEDA -------------------------------------------------------
+        // Exige, ademas del motor: que la frontera se haya alcanzado de verdad, que el oraculo
+        // este VIVO (sin el, un C2 no significa "el selector existe" y toda la aridad medida
+        // aqui seria no atribuible), que el control del canal conocido no haya salido FALLIDO,
+        // y que haya al menos un selector a quien preguntar. Con la compuerta a cero las cinco
+        // etapas se abren igual y se cierran con todas sus celdas en no_ofrecidas: el hueco se
+        // publica, no se esconde.
+        q95_gate_busq = (q95_gate_engine == 1 && q95_halt == NO && !isr_stopped() &&
+                         w95_frontera_alcanzada == 1 &&
+                         [n95_oraculo isEqualToString:@"LIVE"] &&
+                         k95_control_s11 != 0 && n95_nL > 0) ? 1 : 0;
+        q95_emit([NSString stringWithFormat:
+                  @"JB95-BUSQ: compuerta de busqueda=%d (frontera=%d oraculo=%@ control_canal=%d selectores=%d)",
+                  q95_gate_busq, w95_frontera_alcanzada, n95_oraculo,
+                  k95_control_s11, (int)n95_nL]);
+        if (q95_gate_busq == 0) {
+            q95_emit(@"JB95-BUSQ: NO SE ABRE ARIDAD NUEVA. Las cinco etapas se publican con sus celdas como NO OFRECIDAS, que es -1 y no cero.");
+        } else {
+            q95_emit(@"JB95-BUSQ: *** A PARTIR DE AQUI inS DEJA DE ESTAR CLAVADO A CERO Y SE ABRE ARIDAD NUEVA. Acertar la aridad EJECUTA el cuerpo. ***");
+        }
+
+        // =================================================================================
+        // ===== E3b' -- ESPINA DE SALIDA ESCALAR. outS EN 1..6. 48 CELDAS. ================
+        // =================================================================================
+        //
+        // ESTA ETAPA SE REESCRIBIO: la version del integrador recorria SEIS selectores contra
+        // los ocho tamanos de S8 con outS clavado a 0, y como S8 esta contenido entero en S15 y
+        // los seis primeros de L_orden estan contenidos en L7, CADA UNA de sus 48 celdas repetia
+        // exactamente una celda (sel, 0, 0, 0, outB, veneno A, G1, gen 1) que E3a ya habia
+        // ejecutado: 48 llamadas reales al aparato por cero informacion nueva, y ademas bajo la
+        // MISMA clave de familia WX1 que sus gemelas, donde una diferencia de codigo no es
+        // frontera de aridad sino no determinismo, con lo que podia disparar un testigo FALSO,
+        // abrir el gancho de E6 y CONGELAR el selector antes de E4, E5a y E3c.
+        //
+        // Lo que corre ahora es el E3b' de A.8: los ocho selectores de L, inS = 0, inB = 0, outS
+        // recorriendo 1..6 y outB = 4096. ORDEN FORMA-MAYOR: para cada m, los ocho selectores.
+        //
+        // EXPOSICION MARGINAL DE COMANDO: CERO, y no por costumbre sino por el contador: R12
+        // solo cuenta puntos nuevos cuando inS >= 1, y aqui inS = 0. outS >= 1 obliga a que todo
+        // ScalarIScalarO recien abierto tenga count1 >= 1, es decir SEA UN GETTER: es la forma
+        // mas suave de romper el prefijo clavado, y por eso va la primera de las cinco. Si un
+        // selector cobra testigo aqui, la congelacion lo saca de E4, E5a y E3c, que son las
+        // caras: romper el prefijo por este lado AHORRA exposicion mas adelante.
+        //
+        // QUE CIERRA: ScalarIScalarO con count0 = 0 y count1 en 1..6. Junto con la celda
+        // outS = 0 de E1 cubre toda la fila count0 = 0 de ese tipo, que es la mitad que faltaba
+        // del unico enunciado de cierre total que JB95 puede hacer. Y es la unica etapa que
+        // produce CASOS FALSOS del testigo de escritura con inS = 0: con outS = 0 las celdas
+        // daban W3' NO APLICABLE, no FALSO, y un testigo que nunca sale falso no es un testigo.
+        n95_stage_open(@"E3b", (long)(n95_NSEL[0] * (uint32_t)Q95_OUTS6_N));
+        if (q95_gate_busq == 1 && q95_halt == NO && !isr_stopped()) {
+            n95_e3b_llamadas = 0;
+            n95_busq_excluido_hit = (n95_busq_excluido_hit < 0) ? 0 : n95_busq_excluido_hit;
+            n95_busq_cuerpos = (n95_busq_cuerpos < 0L) ? 0L : n95_busq_cuerpos;
+            NSUInteger n95_lim = (n95_nL < (NSUInteger)n95_NSEL[0]) ? n95_nL : (NSUInteger)n95_NSEL[0];
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E3b: ===== %d selectores x outS en 1..6 con outB=4096, forma-mayor. Exposicion de comando CERO (R12 solo cuenta inS>=1). =====",
+                      (int)n95_lim]);
+            for (int n95_j = 0; n95_j < Q95_OUTS6_N && !isr_stopped() && q95_halt == NO; n95_j++) {
+                NSMutableArray *n95_fila3b = [NSMutableArray array];
+                for (NSUInteger n95_i = 0; n95_i < n95_lim && !isr_stopped() && q95_halt == NO; n95_i++) {
+                    @autoreleasepool {
+                        uint32_t n95_s = (uint32_t)[(NSNumber *)n95_L_orden[n95_i] intValue];
+                        if (n95_s == 1u || n95_s == q95_fp_excluido) {
+                            n95_busq_excluido_hit = 1;
+                            w95_excluido_tocado = 1; w95_rejilla_corrupta = 1; q95_halt = YES;
+                            q95_emit(@"JB95-E3b: *** ABORTADA una celda: la lista derivada contiene el selector EXCLUIDO. No se llama. ***");
+                        } else {
+                            NSMutableDictionary *n95_rb3 =
+                                q95_run_cell(@"E3b", q95_tgt_label, 1u, q95_conn_g1, n95_s,
+                                             n95_P3B[0], (size_t)n95_P3B[1], n95_OUTS6[n95_j],
+                                             q95_fp_busq_outB, Q95_POISON_A);
+                            q95_after_cell(n95_rb3, q95_tgt_label, 1u, q95_conn_g1);
+                            n95_tally(@"E3b", n95_rb3);
+                            [n95_fila3b addObject:[NSString stringWithFormat:@"%u:0x%08X",
+                                                   (unsigned)n95_s,
+                                                   (unsigned int)n95_num(n95_rb3, @"kr_raw", -1LL)]];
+                            if (n95_num(n95_rb3, @"called", 0LL) == 1LL) {
+                                n95_e3b_llamadas++;
+                                if (n95_body(n95_rb3) == 1) {
+                                    n95_busq_cuerpos++;
+                                    [n95_busq_disp addObject:n95_txt(n95_rb3, @"key", @"")];
+                                }
+                                long long n95_du = n95_num(n95_rb3, @"dur_us", -1LL);
+                                unsigned int n95_ku = (unsigned int)n95_num(n95_rb3, @"kr_raw", -1LL);
+                                if (n95_du >= 0LL && n95_ku == 0xE00002C7u) { [n95_dur_c7 addObject:@(n95_du)]; }
+                                if (n95_du >= 0LL && n95_ku == 0xE00002C2u) { [n95_dur_c2 addObject:@(n95_du)]; }
+                            }
+                        }
+                    }
+                }
+                // LA FILA ENTERA EN EL CURSOR, como la escribe E3a: si el aparato muere, lo que
+                // sobrevive es una fila comparable y no solo la celda culpable.
+                q95_cursor([NSString stringWithFormat:@"ROW|%@|G1|E3b|outS=%u|%@",
+                            q95_tgt_label, (unsigned)n95_OUTS6[n95_j],
+                            [n95_fila3b componentsJoinedByString:@","]]);
+            }
+            q95_emit([NSString stringWithFormat:@"JB95-E3b: llamadas reales=%d | cuerpos observados acumulados en la busqueda=%ld",
+                      n95_e3b_llamadas, n95_busq_cuerpos]);
+        } else {
+            q95_emit(@"JB95-E3b: NO EVALUADO (compuerta de busqueda cerrada, halt o parada).");
+        }
+        n95_stage_close(@"E3b");
+        if (isr_stopped()) { q95_aborted_by_stop = 1; }
+
+        // =================================================================================
+        // ===== E4 -- LOS QUINCE PARES (k,m) DE LA FAMILIA ESCALAR. 120 CELDAS. ===========
+        // =================================================================================
+        //
+        // AQUI EMPIEZA LA EXPOSICION. Cada celda lleva inS = k >= 1 y outS = m >= 1, que son
+        // las dos dimensiones que comprueba el shim escalar, de modo que acertar el par ejecuta
+        // el cuerpo. Los quince pares cumplen k + m <= 6 uno a uno, que es el techo que impone
+        // el switch del shim (casos 0..6 y un default que responde "Bad method table"): ninguna
+        // celda de esta rejilla puede entrar en la zona de panic, y si una edicion futura lo
+        // intentara, el rechazo R1 del unico sitio de llamada la para y marca rejilla corrupta.
+        //
+        // POR QUE outB = 4096 Y NO CERO: el rechazo R2 solo admite outB == 0 cuando la forma
+        // entera es (0,0,0,0). Una celda con escalares de entrada y sin ninguna salida
+        // observable seria un comando a ciegas: se pediria al driver que hiciera algo y no
+        // habria con que medir si lo hizo. El tamano sale de la rejilla firmada.
+        //
+        // ORDEN PAR-MAYOR: para cada par se recorren los ocho selectores antes de pasar al par
+        // siguiente. Si el aparato muere, lo que queda medido es una FILA COMPLETA de selectores
+        // a un mismo par, que es comparable entre si; selector-mayor dejaria un selector entero
+        // y siete sin empezar, es decir cero poder de comparacion.
+        n95_stage_open(@"E4", (long)(Q95_PAIRS_N * (int)n95_NSEL[1]));
+        if (q95_gate_busq == 1 && q95_halt == NO && !isr_stopped()) {
+            n95_e4_llamadas = 0;
+            NSUInteger n95_lim4 = (n95_nL < (NSUInteger)n95_NSEL[1]) ? n95_nL : (NSUInteger)n95_NSEL[1];
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E4: ===== 15 pares (k,m) x %d selectores, par-mayor. ESTA ETAPA ABRE ARIDAD NUEVA. =====",
+                      (int)n95_lim4]);
+            for (int n95_p = 0; n95_p < Q95_PAIRS_N && !isr_stopped() && q95_halt == NO; n95_p++) {
+                for (NSUInteger n95_i = 0; n95_i < n95_lim4 && !isr_stopped() && q95_halt == NO; n95_i++) {
+                    @autoreleasepool {
+                        uint32_t n95_s = (uint32_t)[(NSNumber *)n95_L_orden[n95_i] intValue];
+                        if (n95_s == 1u || n95_s == q95_fp_excluido) {
+                            n95_busq_excluido_hit = 1;
+                            w95_excluido_tocado = 1; w95_rejilla_corrupta = 1; q95_halt = YES;
+                            q95_emit(@"JB95-E4: *** ABORTADA una celda: la lista derivada contiene el selector EXCLUIDO. No se llama. ***");
+                        } else {
+                            NSMutableDictionary *n95_r4 =
+                                q95_run_cell(@"E4", q95_tgt_label, 1u, q95_conn_g1, n95_s,
+                                             n95_PK[n95_p], (size_t)n95_P4[0], n95_PM[n95_p],
+                                             q95_fp_busq_outB, Q95_POISON_A);
+                            q95_after_cell(n95_r4, q95_tgt_label, 1u, q95_conn_g1);
+                            n95_tally(@"E4", n95_r4);
+                            if (n95_num(n95_r4, @"called", 0LL) == 1LL) {
+                                n95_e4_llamadas++;
+                                if (n95_body(n95_r4) == 1) {
+                                    n95_busq_cuerpos = (n95_busq_cuerpos < 0L) ? 1L : (n95_busq_cuerpos + 1L);
+                                    [n95_busq_disp addObject:n95_txt(n95_r4, @"key", @"")];
+                                    // ACOTADO: el emisor tiene tope global y descarta en
+                                    // silencio. Los primeros ocho cuerpos van al log; TODOS van
+                                    // al cursor y a vecS3_busq_cuerpos_claves, que es lo que
+                                    // sobrevive a un panico.
+                                    if (n95_emit_e4 < n95_emit_cap) {
+                                        n95_emit_e4++;
+                                        q95_emit([NSString stringWithFormat:
+                                              @"JB95-E4: CUERPO OBSERVADO sel %u con (inS=%u, outS=%u): kr=0x%08X. El par acerto la aridad y el cuerpo corrio.",
+                                              (unsigned)n95_s, (unsigned)n95_PK[n95_p], (unsigned)n95_PM[n95_p],
+                                              (unsigned int)n95_num(n95_r4, @"kr_raw", -1LL)]);
+                                    }
+                                }
+                                long long n95_du = n95_num(n95_r4, @"dur_us", -1LL);
+                                unsigned int n95_ku = (unsigned int)n95_num(n95_r4, @"kr_raw", -1LL);
+                                if (n95_du >= 0LL && n95_ku == 0xE00002C7u) { [n95_dur_c7 addObject:@(n95_du)]; }
+                                if (n95_du >= 0LL && n95_ku == 0xE00002C2u) { [n95_dur_c2 addObject:@(n95_du)]; }
+                            }
+                        }
+                    }
+                }
+                q95_cursor([NSString stringWithFormat:@"ROW|%@|G1|E4|par=%u:%u|llamadas=%d",
+                            q95_tgt_label, (unsigned)n95_PK[n95_p], (unsigned)n95_PM[n95_p],
+                            n95_e4_llamadas]);
+            }
+            q95_emit([NSString stringWithFormat:@"JB95-E4: llamadas reales=%d de %d planeadas",
+                      n95_e4_llamadas, Q95_PAIRS_N * (int)n95_lim4]);
+        } else {
+            q95_emit(@"JB95-E4: NO EVALUADO (compuerta de busqueda cerrada, halt o parada).");
+        }
+        n95_stage_close(@"E4");
+        if (isr_stopped()) { q95_aborted_by_stop = 1; }
+
+        // =================================================================================
+        // ===== E5a -- inS EN 1..5 CONTRA LOS OCHO TAMANOS DE SALIDA. 320 CELDAS. =========
+        // =================================================================================
+        //
+        // Recorre los puntos de comando que E4 abrio, pero con salida de STRUCT en vez de
+        // escalares: inS = k, inB = 0, outS = 0, outB en S8. Es la malla de ScalarIStructO, la
+        // unica familia cuyo count1 es un TAMANO DE SALIDA con escape variable: ScalarIStructI
+        // tiene el escape en el tamano de ENTRADA (IOUserClient.cpp:5813) y StructIStructO en
+        // las dos dimensiones; el unico count1 SIN escape es el de ScalarIScalarO
+        // (IOUserClient.cpp:5270). De ahi que un selector cuya firma sea
+        // ScalarIStructO(k, variable) despache en los OCHO tamanos y uno cuya firma sea
+        // ScalarIStructO(k, exacto) despache en UNO: la forma de la columna es la medida.
+        //
+        // k-MAYOR y dentro tamano-mayor: los puntos de comando se abren de uno en uno y en
+        // orden creciente de k, de modo que el contador de puntos nuevos por selector sube
+        // despacio y la congelacion tiene tiempo de actuar antes de llegar al tope.
+        n95_stage_open(@"E5a", (long)(Q95_E5A_K_N * Q95_S8_N * (int)n95_NSEL[2]));
+        if (q95_gate_busq == 1 && q95_halt == NO && !isr_stopped()) {
+            n95_e5a_llamadas = 0;
+            NSUInteger n95_lim5 = (n95_nL < (NSUInteger)n95_NSEL[2]) ? n95_nL : (NSUInteger)n95_NSEL[2];
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E5a: ===== inS en 1..5 x 8 tamanos x %d selectores. ESTA ETAPA ABRE ARIDAD NUEVA. =====",
+                      (int)n95_lim5]);
+            for (int n95_k = 0; n95_k < Q95_E5A_K_N && !isr_stopped() && q95_halt == NO; n95_k++) {
+                for (int n95_j = 0; n95_j < Q95_S8_N && !isr_stopped() && q95_halt == NO; n95_j++) {
+                    for (NSUInteger n95_i = 0; n95_i < n95_lim5 && !isr_stopped() && q95_halt == NO; n95_i++) {
+                        @autoreleasepool {
+                            uint32_t n95_s = (uint32_t)[(NSNumber *)n95_L_orden[n95_i] intValue];
+                            if (n95_s == 1u || n95_s == q95_fp_excluido) {
+                                n95_busq_excluido_hit = 1;
+                                w95_excluido_tocado = 1; w95_rejilla_corrupta = 1; q95_halt = YES;
+                                q95_emit(@"JB95-E5a: *** ABORTADA una celda: la lista derivada contiene el selector EXCLUIDO. No se llama. ***");
+                            } else {
+                                NSMutableDictionary *n95_r5a =
+                                    q95_run_cell(@"E5a", q95_tgt_label, 1u, q95_conn_g1, n95_s,
+                                                 n95_E5K[n95_k], (size_t)n95_P5A[0], n95_P5A[1],
+                                                 n95_S8B[n95_j], Q95_POISON_A);
+                                q95_after_cell(n95_r5a, q95_tgt_label, 1u, q95_conn_g1);
+                                n95_tally(@"E5a", n95_r5a);
+                                if (n95_num(n95_r5a, @"called", 0LL) == 1LL) {
+                                    n95_e5a_llamadas++;
+                                    if (n95_body(n95_r5a) == 1) {
+                                        n95_busq_cuerpos = (n95_busq_cuerpos < 0L) ? 1L : (n95_busq_cuerpos + 1L);
+                                        [n95_busq_disp addObject:n95_txt(n95_r5a, @"key", @"")];
+                                        if (n95_emit_e5a < n95_emit_cap) {   /* mismo tope que E4 */
+                                            n95_emit_e5a++;
+                                            q95_emit([NSString stringWithFormat:
+                                                  @"JB95-E5a: CUERPO OBSERVADO sel %u con (inS=%u, outB=%zu): kr=0x%08X.",
+                                                  (unsigned)n95_s, (unsigned)n95_E5K[n95_k], n95_S8B[n95_j],
+                                                  (unsigned int)n95_num(n95_r5a, @"kr_raw", -1LL)]);
+                                        }
+                                    }
+                                    long long n95_du = n95_num(n95_r5a, @"dur_us", -1LL);
+                                    unsigned int n95_ku = (unsigned int)n95_num(n95_r5a, @"kr_raw", -1LL);
+                                    if (n95_du >= 0LL && n95_ku == 0xE00002C7u) { [n95_dur_c7 addObject:@(n95_du)]; }
+                                    if (n95_du >= 0LL && n95_ku == 0xE00002C2u) { [n95_dur_c2 addObject:@(n95_du)]; }
+                                }
+                            }
+                        }
+                    }
+                }
+                q95_cursor([NSString stringWithFormat:@"ROW|%@|G1|E5a|inS=%u|llamadas=%d",
+                            q95_tgt_label, (unsigned)n95_E5K[n95_k], n95_e5a_llamadas]);
+            }
+            q95_emit([NSString stringWithFormat:@"JB95-E5a: llamadas reales=%d de %d planeadas",
+                      n95_e5a_llamadas, Q95_E5A_K_N * Q95_S8_N * (int)n95_lim5]);
+        } else {
+            q95_emit(@"JB95-E5a: NO EVALUADO (compuerta de busqueda cerrada, halt o parada).");
+        }
+        n95_stage_close(@"E5a");
+        if (isr_stopped()) { q95_aborted_by_stop = 1; }
+
+        // =================================================================================
+        // ===== E3c -- SOLO k = 6. 8 CELDAS. LA MAS CARA DEL PLAN. =======================
+        // =================================================================================
+        //
+        // RECORTADA DE 48 A 8 CELDAS, y el recorte esta demostrado en la especificacion: para
+        // k = 1..5, todos los puntos de aridad que E3c tocaria ya estan cubiertos por la union
+        // de E4 y E5a. Solo k = 6 es privativo suyo. Las 40 celdas que se quitan eran de riesgo
+        // maximo y valor informativo cero, y ese es el motivo por el que el plan del encargo,
+        // 887 llamadas, baja a 847: no se recorta por prudencia difusa sino por redundancia
+        // demostrada.
+        //
+        // k = 6 OBLIGA a outS = 0: con outS >= 1 la celda entraria en la zona de panic
+        // (inS + outS = 7 > 6) y el rechazo R1 pararia la corrida marcando rejilla corrupta.
+        // Esa es la razon por la que E3c es una sola columna y no una malla.
+        //
+        // LO QUE DE VERDAD COMPRA, QUE ES MENOS DE LO QUE SU PRECIO SUGIERE: R12 le carga DOS
+        // puntos de comando por selector (SII:6 y SIO:6), pero solo UNO es alcanzable. El switch
+        // de scalarI_scalarO tiene case 6 (IOUserClient.cpp:5276-5278); los de scalarI_structureI
+        // y scalarI_structureO se quedan en case 5 (IOUserClient.cpp:5823 y :5651) y caen en el
+        // default "Bad method table", que devuelve BadArgument SIN ejecutar el cuerpo. Es decir:
+        // la unica firma que esta celda puede acertar es ScalarIScalarO(6, 0); el outB = 4096 que
+        // lleva esta ahi para satisfacer R2 y no puede dar un acierto de ScalarIStructO.
+        n95_stage_open(@"E3c", (long)n95_NSEL[3]);
+        if (q95_gate_busq == 1 && q95_halt == NO && !isr_stopped()) {
+            n95_e3c_llamadas = 0;
+            NSUInteger n95_lim3c = (n95_nL < (NSUInteger)n95_NSEL[3]) ? n95_nL : (NSUInteger)n95_NSEL[3];
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E3c: ===== k=6 sobre %d selectores. Es el punto de comando mas caro del plan y va el ultimo. =====",
+                      (int)n95_lim3c]);
+            NSMutableArray *n95_fila3c = [NSMutableArray array];
+            for (NSUInteger n95_i = 0; n95_i < n95_lim3c && !isr_stopped() && q95_halt == NO; n95_i++) {
+                @autoreleasepool {
+                    uint32_t n95_s = (uint32_t)[(NSNumber *)n95_L_orden[n95_i] intValue];
+                    if (n95_s == 1u || n95_s == q95_fp_excluido) {
+                        n95_busq_excluido_hit = 1;
+                        w95_excluido_tocado = 1; w95_rejilla_corrupta = 1; q95_halt = YES;
+                        q95_emit(@"JB95-E3c: *** ABORTADA una celda: la lista derivada contiene el selector EXCLUIDO. No se llama. ***");
+                    } else {
+                        NSMutableDictionary *n95_r3c =
+                            q95_run_cell(@"E3c", q95_tgt_label, 1u, q95_conn_g1, n95_s,
+                                         n95_E3CK[0], (size_t)n95_P3C[0], n95_P3C[1],
+                                         q95_fp_busq_outB, Q95_POISON_A);
+                        q95_after_cell(n95_r3c, q95_tgt_label, 1u, q95_conn_g1);
+                        n95_tally(@"E3c", n95_r3c);
+                        [n95_fila3c addObject:[NSString stringWithFormat:@"%u:0x%08X",
+                                               (unsigned)n95_s,
+                                               (unsigned int)n95_num(n95_r3c, @"kr_raw", -1LL)]];
+                        if (n95_num(n95_r3c, @"called", 0LL) == 1LL) {
+                            n95_e3c_llamadas++;
+                            if (n95_body(n95_r3c) == 1) {
+                                n95_busq_cuerpos = (n95_busq_cuerpos < 0L) ? 1L : (n95_busq_cuerpos + 1L);
+                                [n95_busq_disp addObject:n95_txt(n95_r3c, @"key", @"")];
+                            }
+                            long long n95_du = n95_num(n95_r3c, @"dur_us", -1LL);
+                            unsigned int n95_ku = (unsigned int)n95_num(n95_r3c, @"kr_raw", -1LL);
+                            if (n95_du >= 0LL && n95_ku == 0xE00002C7u) { [n95_dur_c7 addObject:@(n95_du)]; }
+                            if (n95_du >= 0LL && n95_ku == 0xE00002C2u) { [n95_dur_c2 addObject:@(n95_du)]; }
+                        }
+                    }
+                }
+            }
+            q95_cursor([NSString stringWithFormat:@"ROW|%@|G1|E3c|inS=%u|%@",
+                        q95_tgt_label, (unsigned)n95_E3CK[0],
+                        [n95_fila3c componentsJoinedByString:@","]]);
+            q95_emit([NSString stringWithFormat:@"JB95-E3c: llamadas reales=%d de %d planeadas",
+                      n95_e3c_llamadas, (int)n95_lim3c]);
+        } else {
+            q95_emit(@"JB95-E3c: NO EVALUADO (compuerta de busqueda cerrada, halt o parada).");
+        }
+        n95_stage_close(@"E3c");
+        if (isr_stopped()) { q95_aborted_by_stop = 1; }
+
+        // =================================================================================
+        // ===== E7 -- CIERRE: TRES FILAS Y DOS CONEXIONES (A.13). 93 CELDAS. =============
+        // =================================================================================
+        //
+        // ESTA ETAPA SE REESCRIBIO. La version del integrador hacia las TRES pasadas sobre la
+        // conexion NUEVA -- (forma A, veneno A), (forma B, veneno A) y (forma A, veneno B) -- y
+        // la tercera se escribia en un array que no se leia NUNCA: 31 llamadas reales al aparato
+        // cuyo resultado no se comparaba ni se publicaba. Ademas faltaba E7a entera, de modo que
+        // la unica comparacion que quedaba (G1 de hace 754 llamadas contra G2 de ahora) movia a
+        // la vez EL TIEMPO y LA INSTANCIA y no podia atribuirse a ninguna de las dos hipotesis.
+        //
+        // Lo que corre ahora son las tres filas de A.13, en su orden, con los mismos 93 cuerpos:
+        //   E7a  31  conexion VIEJA (G1), gen 1, forma A = (0,0,0,0), veneno A
+        //   --   isr_checkpoint, y la generacion pasa a 2
+        //   E7   31  conexion NUEVA (G2), gen 2, forma A = (0,0,0,0), veneno A
+        //   E7b  31  conexion NUEVA (G2), gen 2, forma B = (0,0,0,4096), VENENO B
+        //
+        // E7a y E7 llevan el MISMO veneno a proposito: su pregunta es si el codigo cambia al
+        // cambiar de conexion, asi que la conexion tiene que ser la UNICA variable. E7b lleva
+        // veneno B, y no A como antes, porque su ventana beyondB = [4096, 8192) complementa con
+        // un segundo relleno a la de E1-B; con veneno A esa ventana se perdia.
+        //
+        // LAS TRES COMPARACIONES, CADA UNA CON SU PROPIO DENOMINADOR:
+        //   E7a vs E1-FILA(A)  misma conexion, distinto momento  -> ise movio con el TIEMPO?
+        //   E7  vs E7a         mismo momento, distinta conexion  -> ise movio con la INSTANCIA?
+        //   E7b vs E1-B        lo mismo sobre la forma B
+        // Un denominador por comparacion y no uno solo para las tres: con el contador de la
+        // forma A avalando tambien a la B, bastaba que el presupuesto se agotara tras la primera
+        // celda para publicar "difieren en forma B = 0" sin haber comparado ni una vez.
+        //
+        // EXPOSICION MARGINAL DE COMANDO: CERO. Las tres filas llevan inS = 0 y R12 solo cuenta
+        // puntos nuevos con inS >= 1.
+        //
+        // DESVIACION DECLARADA RESPECTO DE A.13, Y SE DICE AQUI Y EN LAS CLAVES: A.13 pide
+        // CERRAR G1 antes de abrir G2, y aqui G1 se queda abierta hasta el cierre del pie. El
+        // motivo no es comodidad: el pie deriva f95_conn_g1 del HANDLE VIVO (r3.m:26-30) y
+        // publica SCALER95_NO_CONN si vale cero (r3.m:695), de modo que cerrar G1 aqui haria que
+        // una corrida entera y sana se publicase como "no hubo conexion". Consecuencia de la
+        // desviacion, que tambien se declara: durante las 62 celdas de G2 hay DOS user clients
+        // vivos sobre el mismo proveedor, y una diferencia entre E7 y E7a puede venir de eso y no
+        // de la instancia. Se publica en vecS3_busq_e7_desviacion.
+        //
+        // LA SEGUNDA CONEXION SE ABRE AQUI Y NO EN E0: abrirla al principio la tendria viva
+        // durante toda la corrida sin usarla, y un user client abierto es estado del driver.
+        //
+        // LO QUE E7 NO MIDE, Y HAY QUE LEERLO CON LA CIFRA DELANTE: R8 congela un selector en
+        // cuanto cobra un testigo, y E7 corre el ultimo. Todo selector que haya despachado en
+        // E3b, E4, E5a o E3c recibe SKIPPED_FROZEN aqui y queda FUERA de las tres comparaciones.
+        // ESTABLE significa, por tanto, estabilidad sobre los selectores que NO despacharon. Las
+        // listas de quien entro y quien quedo fuera se publican, no solo el cardinal.
+        // LAS TRES FILAS SE ABREN COMO TRES ETAPAS Y SIN CONDICION. Una sola etapa de 93 con
+        // las celdas repartidas en tres etiquetas de celda dejaba a n95_tally sin cubeta para
+        // las de E7a y E7b -- el bloque busca n95_tallies[etapa] y descarta en silencio lo que
+        // no se abrio -- y la linea MARK de E7 habria publicado 62 celdas como NO OFRECIDAS
+        // habiendolas ejecutado. El pie las agrupa igual: las tres casan con hasPrefix "E7" y
+        // suman 93, que es su plan. Fuera de la compuerta, como las cinco de arriba.
+        n95_stage_open(@"E7a", (long)Q95_SEL31_N);
+        n95_stage_open(@"E7",  (long)Q95_SEL31_N);
+        n95_stage_open(@"E7b", (long)Q95_SEL31_N);
+        if (q95_gate_engine == 1 && q95_halt == NO && !isr_stopped()) {
+            // LAS CIFRAS DE E7 PASAN DE -1 A 0 CUANDO HAY ALGO QUE CONTAR, no al cruzar la
+            // compuerta: E7a corre sobre G1, que ya existe, asi que su punto es este; las de G2
+            // esperan a saber si la segunda conexion se abrio.
+            n95_e7_llamadas = 0;
+            n95_e7_cmp_t    = 0;
+            n95_e7_difiere_t = 0;
+            n95_busq_excluido_hit = (n95_busq_excluido_hit < 0) ? 0 : n95_busq_excluido_hit;
+
+            // ---- FILA E7a: LA CONEXION VIEJA, JUSTO ANTES DE CAMBIAR DE GENERACION --------
+            q95_emit(@"JB95-E7a: ===== la fila base sobre la conexion VIEJA (G1), forma A, veneno A. Es el CONTROL del tiempo. =====");
+            for (int n95_i = 0; n95_i < Q95_SEL31_N && !isr_stopped() && q95_halt == NO; n95_i++) {
+                @autoreleasepool {
+                    uint32_t n95_s = n95_SEL[n95_i];
+                    if (n95_s == 1u || n95_s == q95_fp_excluido) {
+                        n95_busq_excluido_hit = 1;
+                        w95_excluido_tocado = 1; w95_rejilla_corrupta = 1; q95_halt = YES;
+                        q95_emit(@"JB95-E7a: *** ABORTADA una celda: la rejilla contiene el selector EXCLUIDO. No se llama. ***");
+                    } else {
+                        NSMutableDictionary *n95_qa =
+                            q95_run_cell(@"E7a", q95_tgt_label, 1u, q95_conn_g1, n95_s,
+                                         n95_FA[0], (size_t)n95_FA[1], n95_FA[2],
+                                         (size_t)n95_FA[3], Q95_POISON_A);
+                        q95_after_cell(n95_qa, q95_tgt_label, 1u, q95_conn_g1);
+                        n95_tally(@"E7a", n95_qa);
+                        if (n95_num(n95_qa, @"called", 0LL) == 1LL) { n95_e7_llamadas++; }
+                        long long n95_wa1 = n95_num(n95_qa, @"kr_raw", -1LL);
+                        n95_e7_rowA1[(NSUInteger)n95_i] = @(n95_wa1);
+                        q95_cursor([NSString stringWithFormat:@"ROW|%@|G1|E7a|%u|A=0x%08X",
+                                    q95_tgt_label, (unsigned)n95_s, (unsigned int)n95_wa1]);
+                    }
+                }
+            }
+            // ---- COMPARACION 1: E7a vs E1-FILA(A). MISMA CONEXION, DISTINTO MOMENTO -------
+            for (int n95_i = 0; n95_i < Q95_SEL31_N; n95_i++) {
+                long long n95_t0 = [(NSNumber *)n95_row_A[(NSUInteger)n95_i] longLongValue];
+                long long n95_t1 = [(NSNumber *)n95_e7_rowA1[(NSUInteger)n95_i] longLongValue];
+                if (n95_t0 >= 0LL && n95_t1 >= 0LL) {
+                    n95_e7_cmp_t++;
+                    if ((unsigned int)n95_t0 != (unsigned int)n95_t1) {
+                        n95_e7_difiere_t++;
+                        [n95_e7_lista addObject:@{ @"sel": @((int)n95_SEL[n95_i]),
+                                                   @"comparacion": @"E7a_vs_E1A_tiempo",
+                                                   @"antes": [NSString stringWithFormat:@"0x%08X", (unsigned int)n95_t0],
+                                                   @"despues": [NSString stringWithFormat:@"0x%08X", (unsigned int)n95_t1] }];
+                    }
+                }
+            }
+            // C9: EL CHECKPOINT VA AQUI, inmediatamente antes de cambiar de generacion. Lo que
+            // viene despues es otra conexion, y si el aparato muere en ella lo medido sobre la
+            // vieja tiene que estar ya en disco.
+            isr_checkpoint(@"JB95-aridad-checkpoint.json", results);
+
+            NSString *n95_cls2 = @"<unknown>";
+            if (q95_conn_g2 == 0) {
+                q95_conn_g2 = q95_open_target(q95_fp_targets[0], q95_fp_uc_type,
+                                              &q95_kr_open_g2, &n95_cls2);
+            }
+            q95_cursor([NSString stringWithFormat:@"E7|conexion_g2|conn=%u|kr=0x%08X|clase=%@",
+                        (unsigned)q95_conn_g2, (unsigned int)q95_kr_open_g2, n95_cls2]);
+            if (q95_conn_g2 == 0) {
+                // q95_gen NO pasa a 2: la generacion que se publica tiene que ser la que de
+                // verdad corrio. Y las cifras de G2 se quedan en -1, que es NO EVALUADO, y no
+                // en cero, que se leeria como "corrio y no comparo nada".
+                q95_emit([NSString stringWithFormat:
+                          @"JB95-E7: NO EVALUADO sobre G2: la segunda conexion no se abrio (kr=0x%08X). El estado de la tabla se decide solo con el control del tiempo.",
+                          (unsigned int)q95_kr_open_g2]);
+            } else {
+                q95_gen = 2u;
+                n95_e7_sel_comparados = 0;
+                n95_e7_cmp_b          = 0;
+                n95_e7_difiere_a = 0;
+                n95_e7_difiere_b = 0;
+                q95_emit(@"JB95-E7: ===== la fila base sobre la conexion NUEVA (G2): forma A con veneno A, y despues forma B con veneno B. =====");
+                // ---- FILA E7: G2, FORMA A, VENENO A -----------------------------------
+                for (int n95_i = 0; n95_i < Q95_SEL31_N && !isr_stopped() && q95_halt == NO; n95_i++) {
+                    @autoreleasepool {
+                        uint32_t n95_s = n95_SEL[n95_i];
+                        if (n95_s == 1u || n95_s == q95_fp_excluido) {
+                            n95_busq_excluido_hit = 1;
+                            w95_excluido_tocado = 1; w95_rejilla_corrupta = 1; q95_halt = YES;
+                            q95_emit(@"JB95-E7: *** ABORTADA una celda: la rejilla contiene el selector EXCLUIDO. No se llama. ***");
+                        } else {
+                            NSMutableDictionary *n95_q1 =
+                                q95_run_cell(@"E7", q95_tgt_label, 2u, q95_conn_g2, n95_s,
+                                             n95_FA[0], (size_t)n95_FA[1], n95_FA[2],
+                                             (size_t)n95_FA[3], Q95_POISON_A);
+                            q95_after_cell(n95_q1, q95_tgt_label, 2u, q95_conn_g2);
+                            n95_tally(@"E7", n95_q1);
+                            if (n95_num(n95_q1, @"called", 0LL) == 1LL) { n95_e7_llamadas++; }
+                            long long n95_wa = n95_num(n95_q1, @"kr_raw", -1LL);
+                            n95_e7_rowA[(NSUInteger)n95_i] = @(n95_wa);
+                            q95_cursor([NSString stringWithFormat:@"ROW|%@|G2|E7|%u|A=0x%08X",
+                                        q95_tgt_label, (unsigned)n95_s, (unsigned int)n95_wa]);
+                        }
+                    }
+                }
+                // ---- FILA E7b: G2, FORMA B, VENENO B ----------------------------------
+                for (int n95_i = 0; n95_i < Q95_SEL31_N && !isr_stopped() && q95_halt == NO; n95_i++) {
+                    @autoreleasepool {
+                        uint32_t n95_s = n95_SEL[n95_i];
+                        if (n95_s == 1u || n95_s == q95_fp_excluido) {
+                            n95_busq_excluido_hit = 1;
+                            w95_excluido_tocado = 1; w95_rejilla_corrupta = 1; q95_halt = YES;
+                            q95_emit(@"JB95-E7b: *** ABORTADA una celda: la rejilla contiene el selector EXCLUIDO. No se llama. ***");
+                        } else {
+                            NSMutableDictionary *n95_q2 =
+                                q95_run_cell(@"E7b", q95_tgt_label, 2u, q95_conn_g2, n95_s,
+                                             n95_FB[0], (size_t)n95_FB[1], n95_FB[2],
+                                             (size_t)n95_FB[3], Q95_POISON_B);
+                            q95_after_cell(n95_q2, q95_tgt_label, 2u, q95_conn_g2);
+                            n95_tally(@"E7b", n95_q2);
+                            if (n95_num(n95_q2, @"called", 0LL) == 1LL) { n95_e7_llamadas++; }
+                            long long n95_wb = n95_num(n95_q2, @"kr_raw", -1LL);
+                            n95_e7_rowB[(NSUInteger)n95_i] = @(n95_wb);
+                            q95_cursor([NSString stringWithFormat:@"ROW|%@|G2|E7b|%u|B=0x%08X",
+                                        q95_tgt_label, (unsigned)n95_s, (unsigned int)n95_wb]);
+                        }
+                    }
+                }
+                // ---- COMPARACIONES 2 y 3, celda a celda -------------------------------
+                // Solo entran los selectores en los que LAS DOS medidas existen: una celda no
+                // medida no puede estar de acuerdo ni en desacuerdo con nada, y contarla como
+                // coincidencia fabricaria estabilidad. Se publica QUIEN entro y QUIEN no.
+                for (int n95_i = 0; n95_i < Q95_SEL31_N; n95_i++) {
+                    long long n95_g1a = [(NSNumber *)n95_e7_rowA1[(NSUInteger)n95_i] longLongValue];
+                    long long n95_g1b = [(NSNumber *)n95_row_B[(NSUInteger)n95_i] longLongValue];
+                    long long n95_g2a = [(NSNumber *)n95_e7_rowA[(NSUInteger)n95_i] longLongValue];
+                    long long n95_g2b = [(NSNumber *)n95_e7_rowB[(NSUInteger)n95_i] longLongValue];
+                    if (n95_g1a >= 0LL && n95_g2a >= 0LL) {
+                        n95_e7_sel_comparados++;
+                        [n95_e7_dentro addObject:@((int)n95_SEL[n95_i])];
+                        if ((unsigned int)n95_g1a != (unsigned int)n95_g2a) {
+                            n95_e7_difiere_a++;
+                            [n95_e7_lista addObject:@{ @"sel": @((int)n95_SEL[n95_i]),
+                                                       @"comparacion": @"E7_vs_E7a_instancia",
+                                                       @"G1": [NSString stringWithFormat:@"0x%08X", (unsigned int)n95_g1a],
+                                                       @"G2": [NSString stringWithFormat:@"0x%08X", (unsigned int)n95_g2a] }];
+                        }
+                    } else {
+                        [n95_e7_fuera addObject:@((int)n95_SEL[n95_i])];
+                    }
+                    if (n95_g1b >= 0LL && n95_g2b >= 0LL) {
+                        n95_e7_cmp_b++;
+                        if ((unsigned int)n95_g1b != (unsigned int)n95_g2b) {
+                            n95_e7_difiere_b++;
+                            [n95_e7_lista addObject:@{ @"sel": @((int)n95_SEL[n95_i]),
+                                                       @"comparacion": @"E7b_vs_E1B_formaB",
+                                                       @"G1": [NSString stringWithFormat:@"0x%08X", (unsigned int)n95_g1b],
+                                                       @"G2": [NSString stringWithFormat:@"0x%08X", (unsigned int)n95_g2b] }];
+                        }
+                    }
+                }
+            }
+            // ---- EL ESTADO DE LA TABLA. MOVIL ES ABSORBENTE Y SE LEE ANTES DE ESCRIBIR ----
+            // n95_estado_tabla NO ES DE ESTA ETAPA: el gancho E6-M de la region 1 ya lo escribe
+            // cuando una misma celda repetida con el veneno contrario contesta distinto, y eso
+            // pasa INTERCALADO dentro de E3b, E4, E5a y E3c, es decir SIEMPRE antes de llegar
+            // aqui. Escribir encima sin leer borraba una movilidad MEDIDA y la publicaba como
+            // ESTABLE, que es una afirmacion POSITIVA de estabilidad sobre algo que si se movio.
+            // Ademas el gancho usa las cadenas largas (ARIDAD95_ESTADO_*) y el pie compara
+            // contra las cortas, de modo que su veredicto tampoco llegaba. Las dos cosas se
+            // arreglan aqui: se lee, MOVIL no se degrada nunca, y el vocabulario se unifica.
+            int n95_ya_movil = ([n95_estado_tabla isKindOfClass:[NSString class]] &&
+                                [(NSString *)n95_estado_tabla hasSuffix:@"MOVIL"]) ? 1 : 0;
+            n95_estado_origen = n95_ya_movil ? @"E6M" : @"E7";
+            if (n95_ya_movil == 1 ||
+                n95_e7_difiere_t > 0 || n95_e7_difiere_a > 0 || n95_e7_difiere_b > 0) {
+                n95_estado_tabla = @"MOVIL";
+                if (n95_ya_movil == 0) { n95_estado_origen = @"E7"; }
+            }
+            // ESTABLE exige haber comparado DE VERDAD y EN LAS TRES: con cero comparados en
+            // cualquiera de ellas, "nadie difirio" es una afirmacion sobre un conjunto vacio y
+            // no una medida de estabilidad.
+            else if (n95_e7_cmp_t > 0 && n95_e7_sel_comparados > 0 && n95_e7_cmp_b > 0) {
+                n95_estado_tabla = @"ESTABLE"; n95_estado_origen = @"E7";
+            } else {
+                n95_estado_tabla = @"NO_EVALUADO"; n95_estado_origen = @"NADIE";
+            }
+            q95_cursor([NSString stringWithFormat:
+                        @"MARK|E7|%.1f|cmp_t=%d|dif_t=%d|cmp_a=%d|dif_a=%d|cmp_b=%d|dif_b=%d|estado=%@|origen=%@",
+                        q95_elapsed_ms(), n95_e7_cmp_t, n95_e7_difiere_t,
+                        n95_e7_sel_comparados, n95_e7_difiere_a, n95_e7_cmp_b,
+                        n95_e7_difiere_b, n95_estado_tabla, n95_estado_origen]);
+            q95_emit([NSString stringWithFormat:
+                      @"JB95-E7: llamadas reales=%d | tiempo %d/%d difieren | instancia %d/%d | forma B %d/%d | estado de la tabla=%@ (lo fijo %@)",
+                      n95_e7_llamadas, n95_e7_difiere_t, n95_e7_cmp_t,
+                      n95_e7_difiere_a, n95_e7_sel_comparados,
+                      n95_e7_difiere_b, n95_e7_cmp_b, n95_estado_tabla, n95_estado_origen]);
+            if ([n95_estado_tabla isEqualToString:@"MOVIL"]) {
+                q95_emit(@"JB95-E7: *** TABLA MOVIL: la misma celda contesta distinto. Toda atribucion de aridad de esta corrida baja a NO ADMISIBLE, y eso es un RESULTADO, no un fallo. ***");
+            }
+        } else {
+            q95_emit(@"JB95-E7: NO EVALUADO (motor no listo, halt o parada). El estado de la tabla queda como lo dejara el gancho E6M, que no es ESTABLE si nadie lo midio.");
+        }
+        n95_stage_close(@"E7a");
+        n95_stage_close(@"E7");
+        n95_stage_close(@"E7b");
+        if (isr_stopped()) { q95_aborted_by_stop = 1; }
+
+        // =================================================================================
+        // ===== PUBLICACION DE LA BUSQUEDA. SIN CONDICION. ===============================
+        // =================================================================================
+        // Fuera de toda compuerta a proposito: si una etapa no llego a correr, sus claves tienen
+        // que existir igualmente con su -1. Publicarlas solo dentro de la compuerta dejaria el
+        // fichero de claves sin ni una cifra de la busqueda, y ese silencio se leeria como un
+        // cero. El espacio de claves de esta region es vecS3_busq_ y ningun otro autor escribe
+        // en el: el pie usa vecS3_pie_ y vec95_.
+        {
+            // NORMALIZACION DEL ESTADO DE LA TABLA, FUERA DE TODA COMPUERTA. Si E7 no llego a
+            // correr (compuerta del motor cerrada, halt o parada), el valor vivo es el que dejo
+            // el gancho E6M con las cadenas LARGAS, y el pie compara contra las CORTAS
+            // (r3.m:719-721): sin esta linea una movilidad MEDIDA por E6M caia en el else
+            // implicito del pie y se publicaba como ARIDAD95_ESTADO_NO_EVALUADO con f95_movil=0,
+            // es decir la atribucion NO bajaba a no admisible. Se traduce, no se decide nada.
+            if ([n95_estado_tabla isKindOfClass:[NSString class]]) {
+                if ([(NSString *)n95_estado_tabla hasSuffix:@"MOVIL"])        { n95_estado_tabla = @"MOVIL"; }
+                else if ([(NSString *)n95_estado_tabla hasSuffix:@"ESTABLE"]) { n95_estado_tabla = @"ESTABLE"; }
+                else                                                          { n95_estado_tabla = @"NO_EVALUADO"; }
+            } else {
+                n95_estado_tabla = @"NO_EVALUADO";
+            }
+            // Si E7 no llego a correr, el valor es del gancho E6M y el origen seguiria diciendo
+            // NADIE: un estado con dueno desconocido se lee como si nadie lo hubiera medido.
+            if ([n95_estado_origen isEqualToString:@"NADIE"] &&
+                ![n95_estado_tabla isEqualToString:@"NO_EVALUADO"]) {
+                n95_estado_origen = @"E6M";
+            }
+            NSMutableArray *n95_e7hexA1 = [NSMutableArray array];
+            NSMutableArray *n95_e7hexA  = [NSMutableArray array];
+            NSMutableArray *n95_e7hexB  = [NSMutableArray array];
+            for (int n95_i = 0; n95_i < Q95_SEL31_N; n95_i++) {
+                [n95_e7hexA1 addObject:[NSString stringWithFormat:@"0x%08X",
+                                       (unsigned int)[(NSNumber *)n95_e7_rowA1[(NSUInteger)n95_i] longLongValue]]];
+                [n95_e7hexA addObject:[NSString stringWithFormat:@"0x%08X",
+                                       (unsigned int)[(NSNumber *)n95_e7_rowA[(NSUInteger)n95_i] longLongValue]]];
+                [n95_e7hexB addObject:[NSString stringWithFormat:@"0x%08X",
+                                       (unsigned int)[(NSNumber *)n95_e7_rowB[(NSUInteger)n95_i] longLongValue]]];
+            }
+            results[@"vecS3_busq_gate"]          = @(q95_gate_busq);
+            results[@"vecS3_busq_selectores"]    = [NSArray arrayWithArray:n95_L_orden];
+            results[@"vecS3_busq_e3b_llamadas"]  = @(n95_e3b_llamadas);
+            results[@"vecS3_busq_e4_llamadas"]   = @(n95_e4_llamadas);
+            results[@"vecS3_busq_e5a_llamadas"]  = @(n95_e5a_llamadas);
+            results[@"vecS3_busq_e3c_llamadas"]  = @(n95_e3c_llamadas);
+            results[@"vecS3_busq_e7_llamadas"]   = @(n95_e7_llamadas);
+            results[@"vecS3_busq_cuerpos"]       = @(n95_busq_cuerpos);
+            results[@"vecS3_busq_cuerpos_claves"]= [NSArray arrayWithArray:n95_busq_disp];
+            results[@"vecS3_busq_excluido_tocado"] = @(n95_busq_excluido_hit);
+            results[@"vecS3_busq_outB"]          = @((long long)q95_fp_busq_outB);
+            results[@"vecS3_busq_e3c_recorte"]   = @"E3c va recortada de 48 a 8 celdas, solo k=6: para k=1..5 todos sus puntos de aridad ya estan cubiertos por la union de E4 y E5a. Las 40 celdas que se quitan eran de riesgo maximo y valor informativo cero, y por eso el plan del encargo (887) baja a 847.";
+            results[@"vecS3_busq_exposicion"]    = @"E3b y las tres filas de E7 llevan inS=0 e inB=0, de modo que su exposicion marginal de comando es CERO: R12 solo cuenta puntos nuevos cuando inS>=1. E3b mueve outS en 1..6, que es la forma mas suave de romper el prefijo clavado (outS>=1 con inS=0 obliga a que el metodo sea un getter) y ademas va la primera, de modo que un selector que cobre testigo ahi se congela y NO llega a E4, E5a ni E3c. E4, E5a y E3c mueven inS y por tanto SI abren puntos de aridad nuevos: ahi acertar la aridad EJECUTA el cuerpo, y lo unico que lo acota son los cuatro contadores por selector y la congelacion tras el primer testigo. vecS3_busq_cuerpos cuenta los cuerpos de E3b, E4, E5a y E3c; E7 no entra porque sus tres filas son linea base y un cuerpo ahi seria una violacion del invariante, no una medida de esta cifra.";
+            results[@"vecS3_busq_e7_filaA1"]     = [NSArray arrayWithArray:n95_e7hexA1];
+            results[@"vecS3_busq_e7_filaA"]      = [NSArray arrayWithArray:n95_e7hexA];
+            results[@"vecS3_busq_e7_filaB"]      = [NSArray arrayWithArray:n95_e7hexB];
+            results[@"vecS3_busq_e7_comparados"] = @(n95_e7_sel_comparados);
+            results[@"vecS3_busq_e7_comparados_T"] = @(n95_e7_cmp_t);
+            results[@"vecS3_busq_e7_comparados_B"] = @(n95_e7_cmp_b);
+            results[@"vecS3_busq_e7_difiere_T"]  = @(n95_e7_difiere_t);
+            results[@"vecS3_busq_e7_difiere_A"]  = @(n95_e7_difiere_a);
+            results[@"vecS3_busq_e7_difiere_B"]  = @(n95_e7_difiere_b);
+            results[@"vecS3_busq_e7_lista"]      = [NSArray arrayWithArray:n95_e7_lista];
+            results[@"vecS3_busq_e7_nota"]       = @"Tres filas de A.13 y TRES comparaciones, cada una con su denominador: T = E7a (G1, forma A, veneno A) contra la fila A de E1 -- misma conexion, distinto momento; A = E7 (G2, forma A, veneno A) contra E7a -- mismo momento, distinta conexion; B = E7b (G2, forma B, VENENO B) contra la fila B de E1. ESTABLE exige los TRES denominadores > 0 y cero discrepancias en las tres. R8 congela todo selector que haya despachado antes, de modo que ESTABLE es estabilidad sobre los selectores que NO despacharon: vecS3_busq_e7_comparados_lista dice cuales entraron y vecS3_busq_e7_fuera_lista cuales no.";
+            results[@"vecS3_busq_e7_desviacion"] = @"DESVIACION DECLARADA respecto de A.13: la conexion vieja (G1) NO se cierra antes de abrir la segunda. A.13 pide checkpoint, cierre y apertura; aqui se hace el checkpoint y la apertura, pero no el cierre, porque el pie deriva f95_conn_g1 del handle VIVO y publicaria SCALER95_NO_CONN sobre una corrida sana. Consecuencia que hay que leer con la cifra delante: durante las 62 celdas de G2 hay DOS user clients vivos sobre el mismo proveedor, de modo que una discrepancia entre E7 y E7a puede venir de eso y no solo de la instancia de conexion.";
+            results[@"vecS3_busq_estado_tabla"]  = n95_estado_tabla;
+            results[@"vecS3_busq_estado_tabla_origen"] = n95_estado_origen;
+            results[@"vecS3_busq_e7_comparados_lista"] = [NSArray arrayWithArray:n95_e7_dentro];
+            results[@"vecS3_busq_e7_fuera_lista"]      = [NSArray arrayWithArray:n95_e7_fuera];
+            /* EL PLAN FIJO PRESUPONE |L| = 8 Y L SE DERIVA EN TIEMPO DE EJECUCION. Si el
+               selector 0 no da C2 en E1 -- que es lo que dice la fila historica y es una de las
+               dos preguntas que la corrida existe para contestar -- L sale con 7 y las cuatro
+               etapas de busqueda ofrecen 7 columnas en vez de 8. Eso NO es una corrida cortada:
+               es que no habia a quien mas preguntar. Se publica la cifra para que el hueco entre
+               lo planeado y lo ofrecido se lea como lo que es. */
+            results[@"vecS3_busq_L_longitud"]    = @[@((int)n95_nL), @((int)n95_NSEL[0]),
+                                                     @((int)n95_NSEL[1]), @((int)n95_NSEL[2]),
+                                                     @((int)n95_NSEL[3])];
+            results[@"vecS3_busq_L_nota"]        = @"[selectores que L trajo de verdad, y los que cada etapa de busqueda habria tomado]. Si el primero es menor que los otros, las etapas ofrecieron MENOS celdas que su plan y el hueco aparece como no_ofrecidas en las lineas MARK del cursor. El pie descuenta esas celdas del plan fijo antes de decidir si la corrida esta incompleta: una L mas corta no es una corrida cortada.";
+            results[@"vecS3_busq_e3b_rejilla"]   = @"E3b' corre la rejilla de A.8: los selectores de L con inS=0, inB=0, outS recorriendo 1..6 y outB=4096, en orden forma-mayor. La version anterior barria outB sobre S8 con outS clavado a 0, y como S8 esta contenido en S15 y los selectores que tomaba estaban contenidos en los de E3a, sus 48 celdas eran DUPLICADOS EXACTOS de celdas que E3a ya habia ejecutado: 48 llamadas reales al aparato por cero informacion nueva, y bajo la misma clave de familia WX1 que sus gemelas, donde una diferencia de codigo no es frontera de aridad sino no determinismo.";
+            results[@"vecS3_busq_autoria"]       = @"Region escrita por el integrador y no por ninguno de los tres autores: las tres piezas entregadas dejaban un hueco de 589 celdas entre la frontera y el pie. Usa el mismo motor, el mismo unico sitio de llamada y los mismos topes; no define ningun macro ni ninguna rejilla nueva fuera de las que entran en la huella. Refutada despues por una cuarta pasada, que corrigio E3b (era un duplicado de E3a), E7 (le faltaba la fila E7a y tiraba 31 medidas sin leerlas), el estado de la tabla (pisaba sin leer lo que E6M habia medido, y con otro vocabulario del que el pie entiende), los denominadores de E7 y los prefijos de etapa, que estaban fuera de la huella.";
+            isr_checkpoint(@"JB95-aridad-checkpoint.json", results);
+        }
+
+        /* ==================== JB95 . FRONTERA R3a -> R3b (el pie) ==================== */
+        /* ================== JB95 . EL PIE. CORRE SIN CONDICION. ======================
+         * Corre tambien con la compuerta a cero y si el usuario paro en el primer segundo:
+         * donde falte una medida encuentra el -1 inicial y publica NO EVALUADO, nunca un 0.
+         * NINGUNA salida anticipada (ni retorno ni salto): estamos dentro del bloque de
+         * dispatch_async y una salida aqui se come la entrega final y deja la interfaz con
+         * running == true y sin boton que la rescate. Toda rama va con if/else.
+         * No hay isr_stopped() en estos bucles y es correcto: protege bucles que llaman al
+         * kernel, y aqui las conexiones ya estan cerradas.
+         * Vivos = q95_*, derivados = f95_*, y LA ESCALERA LEE SOLO LOS f95_*: en la entrega
+         * de JB93 el vivo y el derivado escribian la misma clave y ganaba el ultimo
+         * publicador, de modo que reordenar cambiaba en silencio la cifra de la compuerta.
+         * Superficie de integracion estrecha a proposito: de todo el estado vivo el pie solo
+         * toca q95_ledger, q95_cands y q95_window_hashes; lo demas se DERIVA del libro.
+         */
+
+        /* ---- paso 0: INSTANTANEA, ANTES DE LIBERAR Y CERRAR -------------------------
+         * q95_close_conns es idempotente y aqui eso significa que PONE EL HANDLE A CERO.
+         * Leerlo despues da 0 SIEMPRE: la rama NO_CONN se disparara en toda corrida posible
+         * y las ramas 6..10 serian INALCANZABLES POR CONSTRUCCION; una corrida que acabara
+         * de medir la tabla en 847 llamadas se publicaria como "el sandbox nego el scaler:
+         * ni se midio ni fallo nada". Esto ya mato una entrega anterior de esta familia.
+         * Son DOS conexiones y se fotografian las dos: una sola variable reproduce el fallo
+         * con otro nombre. Y el estado NO se deduce de un contador: handle no nulo con kr
+         * distinto de cero, o kr cero con handle nulo, son las dos formas en que una
+         * apertura fallida pasa por buena; de ahi la conjuncion. */
+        int f95_conn_g1 = ((q95_conn_g1 != 0) && (q95_kr_open_g1 == KERN_SUCCESS)) ? 1 : 0;
+        int f95_conn_g2 = ((q95_conn_g2 != 0) && (q95_kr_open_g2 == KERN_SUCCESS)) ? 1 : 0;
+        /* La escalera usa la generacion 1: sostiene las 754 celdas. La 2 solo da E7/E7b y su
+           ausencia degrada el peldano transversal, no la medida de aridad. */
+        int  f95_conn_state  = f95_conn_g1;
+        long f95_calls_made  = (long)q95_calls_made;
+        long f95_notperm_live= (long)w95_notpermitted_cells;
+        long f95_fsync_lin   = (long)q95_fsync_lines;
+        unsigned long long f95_fsync_ns = (unsigned long long)q95_fsync_ns;
+        int  f95_canary = (int)q95_canary_broken, f95_halt = (q95_halt ? 1 : 0);
+        int  f95_stop = (int)q95_aborted_by_stop, f95_budget = (int)q95_budget_exhausted;
+        int  f95_exclu = (int)w95_excluido_tocado, f95_rejcor = (int)w95_rejilla_corrupta;
+        int  f95_sym = (int)q95_symbols_ok, f95_bufs = (int)q95_bufs_ok;
+        int  f95_cands_drop = (int)q95_cands_dropped;
+        long f95_elapsed_ms = (long)q95_elapsed_ms();
+        /* Va al cursor y no a un isr_checkpoint porque isr_checkpoint usa
+           writeToFile:atomically: SIN fsync (:163) y no sobrevive a un panico; isr_append_log
+           hace open+write+fsync+close por linea (:170-188) y si. Un .json es comodidad. */
+        q95_cursor([NSString stringWithFormat:
+            @"FOOT|instantanea|g1=%u|kr1=0x%08X|g2=%u|kr2=0x%08X|calls=%ld|halt=%d|stop=%d|presup=%d|canario=%d",
+            (unsigned int)q95_conn_g1, (unsigned int)q95_kr_open_g1,
+            (unsigned int)q95_conn_g2, (unsigned int)q95_kr_open_g2,
+            f95_calls_made, f95_halt, f95_stop, f95_budget, f95_canary]);
+
+        /* ---- pasos 1 y 2: liberar y cerrar, EN ESE ORDEN ---------------------------
+         * Se LLAMAN los bloques del motor en vez de guardar una segunda copia de la lista de
+         * punteros: esa duplicacion fue una fuga real de 4160 bytes por pulsacion en este
+         * mismo fichero (:86081-86094). Buferes antes que conexiones porque el canario vive
+         * en el bufer: si cerrar un puerto provocara una escritura tardia, mejor un fallo
+         * atribuible que un canario leido fuera de tiempo. */
+        q95_free_bufs();
+        q95_close_conns();
+        /* Dos unos que son LLAMADAS HECHAS, no conteos: la lista tiene SEIS reservas y dos
+           conexiones, y leer el 1 como conteo seria leer "se libero uno de seis". */
+        int w95_bufs_freed = 1, w95_conns_closed = 1;
+        q95_emit([NSString stringWithFormat:
+            @"JB95-PIE: buferes liberados=%d conexiones cerradas=%d (gen1=%d gen2=%d). Son LLAMADAS HECHAS, no conteos.",
+            w95_bufs_freed, w95_conns_closed, f95_conn_g1, f95_conn_g2]);
+
+        /* ---- paso 3: derivar los f95_* recorriendo el libro mayor -------------------
+         * Lectores tipados que distinguen AUSENTE de CERO: sin ellos una celda cuyo kr_raw
+         * llegara como cadena pasaria el filtro de aceptacion y la corrida publicaria celdas
+         * aceptadas sin una sola llamada detras. Prefijo f95_ y no w95_ porque w95_ es
+         * espacio del motor y estas definiciones no pueden chocar con el. */
+        int (^f95_num)(NSDictionary *, NSString *, int) =
+            ^int(NSDictionary *d, NSString *k, int def) {
+                if (![d isKindOfClass:[NSDictionary class]]) { return def; }
+                id v = d[k];
+                if (![v isKindOfClass:[NSNumber class]]) { return def; }
+                return [(NSNumber *)v intValue];
+            };
+        long long (^f95_n64)(NSDictionary *, NSString *, long long) =
+            ^long long(NSDictionary *d, NSString *k, long long def) {
+                if (![d isKindOfClass:[NSDictionary class]]) { return def; }
+                id v = d[k];
+                if (![v isKindOfClass:[NSNumber class]]) { return def; }
+                return [(NSNumber *)v longLongValue];
+            };
+        NSString *(^f95_str)(NSDictionary *, NSString *, NSString *) =
+            ^NSString *(NSDictionary *d, NSString *k, NSString *def) {
+                if (![d isKindOfClass:[NSDictionary class]]) { return def; }
+                id v = d[k];
+                if (![v isKindOfClass:[NSString class]]) { return def; }
+                return (NSString *)v;
+            };
+        BOOL (^f95_hasn)(NSDictionary *, NSString *) = ^BOOL(NSDictionary *d, NSString *k) {
+            if (![d isKindOfClass:[NSDictionary class]]) { return NO; }
+            return [d[k] isKindOfClass:[NSNumber class]];
+        };
+        /* W3' se llama W3 en la tabla de campos y W3p en la linea POST: se leen los dos y no
+           se inventa un tercero. */
+        int (^f95_w3p)(NSDictionary *) = ^int(NSDictionary *d) {
+            if (f95_hasn(d, @"W3"))  { return f95_num(d, @"W3", -1); }
+            if (f95_hasn(d, @"W3p")) { return f95_num(d, @"W3p", -1); }
+            return -1;
+        };
+        /* LLAMADA REAL = el campo `called`, que es un BOOLEANO DEL CONTRATO, no el prefijo de
+           kr_name: hay dieciocho rechazos y si manana uno se bautiza "STOPPED" ese registro
+           pasaria el filtro, el libro descuadraria y una parada del usuario se publicaria
+           como HARNESS_BROKEN, el veredicto mas severo, por una convencion de nombres. */
+        BOOL (^f95_call)(NSDictionary *) = ^BOOL(NSDictionary *d) {
+            if (f95_hasn(d, @"called")) { return (f95_num(d, @"called", 0) == 1); }
+            NSString *n = f95_str(d, @"kr_name", @"");
+            return (![n hasPrefix:@"SKIPPED"] && ![n hasPrefix:@"ABORT"]);
+        };
+        /* Acumulador que NO suma los -1 y lleva su propio denominador: todo campo medido del
+           libro nace en -1, y una suma ingenua restaria uno por celda no evaluada. Sin el
+           denominador, un cero medido es indistinguible de un cero por omision. */
+        void (^f95_acc)(long *, long *, long long) = ^(long *s, long *n, long long v) {
+            if (v >= 0LL) { *s += (long)v; *n += 1L; }
+        };
+        long long (^f95_med)(NSArray *) = ^long long(NSArray *a) {
+            if (![a isKindOfClass:[NSArray class]] || [a count] == 0) { return -1LL; }
+            NSArray *o = [a sortedArrayUsingComparator:^NSComparisonResult(id x, id y) {
+                long long p = [(NSNumber *)x longLongValue], q = [(NSNumber *)y longLongValue];
+                if (p < q) { return NSOrderedAscending; }
+                if (p > q) { return NSOrderedDescending; }
+                return NSOrderedSame;
+            }];
+            return [(NSNumber *)[o objectAtIndex:([o count] / 2)] longLongValue];
+        };
+
+        /* ALIAS, NUNCA COPIAS: un bloque de ObjC no puede capturar un array de C, asi que las
+           rejillas viven a ambito de fichero y aqui se leen por alias, y ningun bloque de
+           arriba toca estos alias ni los arrays locales: todo su uso es codigo recto. */
+        const uint32_t *const f95_sel31 = q95_fp_sel31;
+        /* LOS 31 SELECTORES MEDIDOS, no los 8 del orden de riesgo: la rejilla de riesgo es
+           para decidir a quien se le abre aridad, no para decidir a quien se le publica
+           veredicto. Con 8, los otros 23 selectores de la fila base no entraban en ningun
+           cubo por selector, no recibian veredicto y su f95_si salia -1. */
+        const uint32_t *const f95_Lord  = q95_fp_sel31;
+        const uint32_t *const f95_hist  = q95_fp_hist_base;
+
+        /* Grupos de etapa POR PREFIJO y no por literal exacto: las etapas las escriben tres
+           autores y un "E3b" donde otro puso "E3b'" dejaria una etapa entera fuera de la
+           contabilidad sin que nadie lo viera. Con prefijos lo peor que pasa es que la fila
+           caiga en OTRAS, que se publica. Un hueco visible vale mas que una cifra falsa.
+           El orden importa: "E6-C" antes que "E6". */
+        NSArray *f95_gn = @[@"V1",@"E1",@"E6-C",@"E2",@"E3a",@"E3b",@"E4",@"E5a",@"E3c",@"E6",@"E7",@"OTRAS"];
+        /* Plan por grupo (A.14): las mismas diez cifras que entraron en la huella de rejilla.
+           El de E6 es un TECHO, no una igualdad: va intercalada y solo corre donde hubo
+           testigo. enum y no const int: en C un const int no es expresion constante y los
+           arrays de abajo serian VLAs. */
+        /* LOS MISMOS NUMEROS QUE LA HUELLA, LEIDOS DE LA HUELLA. Eran un literal paralelo a
+           q95_fp_plan: dos fuentes para la misma cifra, y la que entra en la huella no es esta.
+           El orden de q95_fp_plan es {E1,E6C,E2,E3a,E3b,E4,E5a,E3c,E6,E7,TOTAL}. */
+        NSArray *f95_gp = @[@0, @(q95_fp_plan[0]), @(q95_fp_plan[1]), @(q95_fp_plan[2]),
+                            @(q95_fp_plan[3]), @(q95_fp_plan[4]), @(q95_fp_plan[5]),
+                            @(q95_fp_plan[6]), @(q95_fp_plan[7]), @(q95_fp_plan[8]),
+                            @(q95_fp_plan[9]), @0];
+        enum { F95_NG = 12, F95_G_E6 = 9, F95_G_OTR = 11 };
+        const long F95_PLAN_FIJAS = 815L, F95_PLAN_TOTAL = 847L;
+        long f95_gr[F95_NG], f95_gc[F95_NG], f95_gpo[F95_NG], f95_gf[F95_NG], f95_gpr[F95_NG], f95_gt[F95_NG], f95_go[F95_NG];
+        for (int i = 0; i < F95_NG; i++) {
+            f95_gr[i]=0L; f95_gc[i]=0L; f95_gpo[i]=0L; f95_gf[i]=0L; f95_gpr[i]=0L; f95_gt[i]=0L; f95_go[i]=0L;
+        }
+        /* Por selector, SOLO los ocho de L: los unicos que pueden despachar y los unicos con
+           sub-escalera. q95_fp_L es el ORDEN de ejecucion, no la pertenencia; la pertenencia
+           la deriva E1 en tiempo de ejecucion y se publica aparte. */
+        long f95_sc[Q95_SEL31_N], f95_scl[Q95_SEL31_N], f95_sc2[Q95_SEL31_N], f95_sc7[Q95_SEL31_N];
+        long f95_sx[Q95_SEL31_N], f95_ss[Q95_SEL31_N], f95_snp[Q95_SEL31_N], f95_sw[Q95_SEL31_N];
+        long f95_swx[Q95_SEL31_N], f95_spo[Q95_SEL31_N], f95_sf[Q95_SEL31_N], f95_spr[Q95_SEL31_N], f95_st[Q95_SEL31_N];
+        unsigned long long f95_pts[Q95_SEL31_N], f95_ptsc2[Q95_SEL31_N];
+        for (int i = 0; i < Q95_SEL31_N; i++) {
+            f95_sc[i]=0L; f95_scl[i]=0L; f95_sc2[i]=0L; f95_sc7[i]=0L; f95_sx[i]=0L;
+            f95_ss[i]=0L; f95_snp[i]=0L; f95_sw[i]=0L; f95_swx[i]=0L; f95_spo[i]=0L;
+            f95_sf[i]=0L; f95_spr[i]=0L; f95_st[i]=0L; f95_pts[i]=0ULL; f95_ptsc2[i]=0ULL;
+        }
+        /* Mascara de los 28 puntos BIEN FORMADOS de la familia escalar: (inS,outS) con
+           inS+outS <= 6. El techo no es nuestro: el switch del shim escalar solo tiene casos
+           0..6 y un default que responde "Bad method table". 7+6+5+4+3+2+1 = 28. */
+        unsigned long long f95_m28 = 0ULL;
+        for (unsigned int a = 0u; a <= 6u; a++) {
+            for (unsigned int b = 0u; (a + b) <= 6u; b++) { f95_m28 |= (1ULL << (a * 7u + b)); }
+        }
+        /* EL DENOMINADOR ALCANZABLE. f95_m28 son las 28 celdas (k,m) con k+m<=6 de la familia
+           escalar: es la clausura TEORICA. f95_m22 es lo que el plan verde PIDE de verdad:
+           (0,0) en la fila base, (k,0) para k=1..5 en E5a, (6,0) en E3c, los 15 pares (k,m) con
+           k>=1 y m>=1 de E4, y los 6 de la forma (0,m) con m en 1..6 que pide E3b'. Con la
+           rejilla de A.8 restituida en E3b' los dos conjuntos COINCIDEN y el cierre total que
+           la especificacion define vuelve a ser alcanzable; el nombre f95_m22 se conserva por
+           no tocar los consumidores, pero su cardinal se publica y es el que manda. Mientras
+           E3b' barria outB con outS clavado a 0, esas 6 celdas no las pedia ninguna etapa y
+           CERRADO_ESCALAR se decidia contra un denominador recortado. Se publican las DOS
+           cifras, para que quien lea sepa contra que se cerro. */
+        unsigned long long f95_m22 = 1ULL;                       /* (0,0), la fila base */
+        for (unsigned int a = 1u; a <= 6u; a++) { f95_m22 |= (1ULL << (a * 7u)); }   /* (k,0) */
+        for (int p = 0; p < Q95_PAIRS_N; p++) {
+            f95_m22 |= (1ULL << (q95_fp_pair_k[p] * 7u + q95_fp_pair_m[p]));
+        }
+        for (int q = 0; q < Q95_OUTS6_N; q++) {                  /* (0,m) de E3b' */
+            f95_m22 |= (1ULL << (unsigned int)q95_fp_outS6[q]);
+        }
+        NSMutableArray *f95_wkey = [NSMutableArray array], *f95_fkey = [NSMutableArray array];
+        NSMutableArray *f95_e6r  = [NSMutableArray array], *f95_obs  = [NSMutableArray array];
+        for (int i = 0; i < Q95_SEL31_N; i++) {
+            [f95_wkey addObject:@""]; [f95_fkey addObject:@""];
+            [f95_e6r addObject:@"NINGUNA"]; [f95_obs addObject:[NSMutableArray array]];
+        }
+        /* Denominadores por tipo de shim: cada uno mira DOS dimensiones e ignora las otras
+           dos, asi que lo probado es un conjunto de PARES y no un numero de llamadas. */
+        NSMutableSet *f95_pss=[NSMutableSet set], *f95_pso=[NSMutableSet set];
+        NSMutableSet *f95_psi=[NSMutableSet set], *f95_pbb=[NSMutableSet set];
+        NSMutableDictionary *f95_filaE1 = [NSMutableDictionary dictionary];
+        NSMutableSet *f95_Lmed = [NSMutableSet set];
+
+        long f95_cells=0L, f95_calls=0L, f95_mal=0L, f95_acep=0L, f95_acep_cap=0L;
+        long f95_c7=0L, f95_c2=0L, f95_ok=0L, f95_np=0L, f95_ipc=0L, f95_otros=0L;
+        long f95_base=0L, f95_can_cells=0L, f95_skip=0L, f95_oor=0L;
+        long f95_r0=0L, f95_r1=0L, f95_r2=0L, f95_r3=0L, f95_r4=0L;
+        long f95_pois=0L, f95_poisE1=0L, f95_froz=0L, f95_pres=0L, f95_tope=0L, f95_stoprow=0L, f95_nocon=0L;
+        long f95_cuerpo_tot = 0L;      /* celdas con cuerpo observado, UNA sola definicion */
+        long f95_notpriv = 0L;         /* 0xE00002C1: su propio cubo, no el saco de "otros" */
+        long f95_wxdim[4] = { 0L, 0L, 0L, 0L };   /* WX1 inS, WX2 outS, WX3 inB, WX4 outB */
+        long f95_W1=0L,f95_W2=0L,f95_W3=0L,f95_W4=0L,f95_WB=0L,f95_WT=0L,f95_WX=0L;
+        long f95_W1n=0L,f95_W2n=0L,f95_W3n=0L,f95_W4n=0L,f95_WBn=0L,f95_WTn=0L,f95_WXn=0L;
+        long f95_dB=0L,f95_dBn=0L,f95_dS=0L,f95_dSn=0L,f95_bB=0L,f95_bBn=0L,f95_bS=0L,f95_bSn=0L;
+        long f95_b1=0L,f95_b1n=0L,f95_b2=0L,f95_b2n=0L,f95_cl3=0L,f95_cl3n=0L;
+        long f95_cl4=0L,f95_cl4n=0L,f95_cl5=0L,f95_cl5n=0L,f95_pa1=0L,f95_pa1n=0L,f95_pa2=0L,f95_pa2n=0L;
+        long f95_win=0L,f95_winn=0L,f95_winw=0L,f95_winwn=0L,f95_tail=0L,f95_tailn=0L;
+        long f95_hx=0L,f95_hxn=0L;
+        long long f95_dmax = -1LL;
+        NSMutableArray *f95_dall=[NSMutableArray array], *f95_dc7=[NSMutableArray array];
+        NSMutableArray *f95_dc2=[NSMutableArray array], *f95_ddisp=[NSMutableArray array];
+
+        if ([q95_ledger isKindOfClass:[NSArray class]]) {
+        for (id f95_row in (NSArray *)q95_ledger) {
+            if (![f95_row isKindOfClass:[NSDictionary class]]) { f95_mal++; continue; }
+            NSDictionary *f95_rec = (NSDictionary *)f95_row;
+            f95_cells++;
+            NSString *f95_stg = f95_str(f95_rec, @"stage", @"");
+            NSString *f95_krn = f95_str(f95_rec, @"kr_name", @"");
+            NSString *f95_key = f95_str(f95_rec, @"key", @"");
+            int f95_g = F95_G_OTR;
+            if      ([f95_stg hasPrefix:@"V1"])  { f95_g = 0; }
+            else if ([f95_stg hasPrefix:@"E1"])  { f95_g = 1; }
+            else if ([f95_stg hasPrefix:@"E6-C"] || [f95_stg hasPrefix:@"E6C"]) { f95_g = 2; }
+            else if ([f95_stg hasPrefix:@"E2"])  { f95_g = 3; }
+            else if ([f95_stg hasPrefix:@"E3a"]) { f95_g = 4; }
+            else if ([f95_stg hasPrefix:@"E3b"]) { f95_g = 5; }
+            else if ([f95_stg hasPrefix:@"E4"])  { f95_g = 6; }
+            else if ([f95_stg hasPrefix:@"E5a"]) { f95_g = 7; }
+            else if ([f95_stg hasPrefix:@"E3c"]) { f95_g = 8; }
+            else if ([f95_stg hasPrefix:@"E6"])  { f95_g = F95_G_E6; }
+            else if ([f95_stg hasPrefix:@"E7"])  { f95_g = 10; }
+            f95_gr[f95_g]++;
+            /* Malformada: la fila dejo de ser interpretable, asi que no puede contarse ni
+               como aceptada ni como rechazada. Es sintoma de arnes roto y la escalera cae
+               por esa via, no por una suma que cuadre de casualidad. */
+            if (!f95_hasn(f95_rec, @"sel") || !f95_hasn(f95_rec, @"kr_raw")) { f95_mal++; continue; }
+            long long f95_sel=f95_n64(f95_rec,@"sel",-1LL), f95_krr=f95_n64(f95_rec,@"kr_raw",-1LL);
+            long long f95_iS=f95_n64(f95_rec,@"inS",-1LL),  f95_iB=f95_n64(f95_rec,@"inB",-1LL);
+            long long f95_oS=f95_n64(f95_rec,@"outS",-1LL), f95_oB=f95_n64(f95_rec,@"outB",-1LL);
+            int f95_si = -1;
+            for (int i = 0; i < Q95_SEL31_N; i++) { if ((long long)f95_Lord[i] == f95_sel) { f95_si = i; break; } }
+            if (f95_si >= 0) { f95_sc[f95_si]++; }
+
+            if (!f95_call(f95_rec)) {
+                f95_skip++;
+                if      ([f95_krn hasSuffix:@"SELECTOR_EXCLUIDO"]) { f95_r0++; }
+                else if ([f95_krn hasSuffix:@"ARITY_INVARIANT"])   { f95_r1++; }
+                else if ([f95_krn hasSuffix:@"VERDE_INVARIANT"])   { f95_r2++; }
+                else if ([f95_krn hasSuffix:@"ENTRADA_STRUCT"])    { f95_r3++; }
+                else if ([f95_krn hasSuffix:@"CAP"])               { f95_r4++; }
+                if ([f95_krn hasSuffix:@"POISONED"]) {
+                    f95_pois++; f95_gpo[f95_g]++;
+                    /* E1 (grupo 1) Y TAMBIEN E6-C (grupo 2): el canal conocido es lo que
+                       valida el predicado de escritura de toda la corrida, y E1-OOR, que valida
+                       el oraculo, vive dentro del grupo 1 por prefijo. Vigilar solo E1 dejaba el
+                       control del canal fuera del peldano de reanudacion bloqueada. */
+                    if (f95_g == 1 || f95_g == 2) { f95_poisE1++; }
+                    if (f95_si >= 0) { f95_spo[f95_si]++; }
+                } else if ([f95_krn hasSuffix:@"FROZEN"]) {
+                    f95_froz++; f95_gf[f95_g]++;
+                    if (f95_si >= 0) {
+                        f95_sf[f95_si]++;
+                        if ([(NSString *)[f95_fkey objectAtIndex:(NSUInteger)f95_si] length] == 0) {
+                            [f95_fkey replaceObjectAtIndex:(NSUInteger)f95_si withObject:f95_key];
+                        }
+                    }
+                } else if ([f95_krn hasSuffix:@"BUDGET"] || [f95_krn hasSuffix:@"MAX_CALLS"]) {
+                    f95_pres++; f95_gpr[f95_g]++; if (f95_si >= 0) { f95_spr[f95_si]++; }
+                } else if ([f95_krn hasSuffix:@"EXEC_MAX"] || [f95_krn hasSuffix:@"CMD_MAX"] ||
+                           [f95_krn hasSuffix:@"CELLS_MAX"] || [f95_krn hasSuffix:@"REPEAT_MAX"] ||
+                           [f95_krn hasSuffix:@"INVOKE_GUARD"]) {
+                    f95_tope++; f95_gt[f95_g]++; if (f95_si >= 0) { f95_st[f95_si]++; }
+                } else if ([f95_krn hasSuffix:@"STOP"])    { f95_stoprow++; f95_go[f95_g]++; }
+                else if   ([f95_krn hasSuffix:@"NO_CONN"]) { f95_nocon++;   f95_go[f95_g]++; }
+                else                                       { f95_go[f95_g]++; }
+                continue;
+            }
+
+            f95_calls++; f95_gc[f95_g]++;
+            if (f95_si >= 0) { f95_scl[f95_si]++; }
+            /* EL CAST A (unsigned int) NO ES OPCIONAL: kern_return_t es int y segun como
+               entrara en el NSNumber el mismo codigo llega como -536870206 o como 3758097090;
+               los dos truncan a 0xE00002C2 en 32 bits y comparar el long long fallaria en uno
+               de los dos casos. */
+            unsigned int f95_kru = (unsigned int)f95_krr;
+            if (f95_sel > 255LL) { f95_oor++; }
+            if      (f95_kru==0xE00002C7u) { f95_c7++;    if (f95_si>=0) { f95_sc7[f95_si]++; } }
+            else if (f95_kru==0xE00002C2u) { f95_c2++;    if (f95_si>=0) { f95_sc2[f95_si]++; } }
+            else if (f95_kru==0x00000000u) { f95_ok++;    if (f95_si>=0) { f95_ss[f95_si]++;  } }
+            else if (f95_kru==0xE00002E2u) { f95_np++;    if (f95_si>=0) { f95_snp[f95_si]++; } }
+            else if (f95_kru==0xE00002BFu) { f95_ipc++; }
+            /* SU PROPIO CUBO. NotPrivileged lo produce el camino ANTES del cuerpo, igual que
+               NotPermitted, y el predicado de cuerpo ya lo excluye; dejarlo caer en "otros"
+               hacia que la suma f95_ok + f95_otros lo contara como cuerpo ejecutado y que la
+               escalera saliera de la rama FILA_MEDIDA_SIN_DESPACHO por una denegacion de
+               privilegio. Publicarlo aparte es ademas la unica forma de ver una corrida en la
+               que el driver contesta que no, que es informacion de primer orden. */
+            else if (f95_kru==0xE00002C1u) { f95_notpriv++; }
+            else                           { f95_otros++; }
+            /* ACEPTADA = pasaron las comprobaciones previas al despacho. En el camino LEGADO,
+               que es el de este user client, "no existe" es C7 y no C2: contar C7 como
+               aceptada publicaria los selectores inexistentes como superficie (54 en vez de
+               31, un 74% de inflacion) y dejaria sin causa la rama de fila sin despacho. El
+               filtro sel<=255 excluye los controles fuera de rango POR CONSTRUCCION. */
+            /* IPCError (0xE00002BF) SE EXCLUYE: es un fallo del transporte Mach, no una
+               respuesta del driver. Contarlo como aceptada publicaba como superficie del user
+               client celdas en las que la peticion ni siquiera llego entera al kernel, y el
+               propio fichero ya lo trata como sintoma de arnes en el cubo f95_ipc. */
+            if (f95_sel>=0LL && f95_sel<=255LL && f95_kru!=0xE00002C2u &&
+                f95_kru!=0xE00002C7u && f95_kru!=0xE00002BFu) {
+                f95_acep++;
+                /* NO se copia la afirmacion de la entrega anterior de que aceptadas y
+                   aceptadas-con-capacidad coinciden por construccion: alli toda celda
+                   declaraba outB=4096; aqui la forma A es (0,0,0,0) y son DOS MEDIDAS. */
+                if (f95_oB > 0LL || f95_oS > 0LL) { f95_acep_cap++; }
+            }
+            /* CUERPO OBSERVADO: los cinco codigos excluidos son los que el camino puede
+               producir ANTES de (object->*func)(...). Cualquier otro, KERN_SUCCESS incluido,
+               solo puede venir del cuerpo. */
+            int f95_cuerpo = (f95_kru!=0xE00002C2u && f95_kru!=0xE00002C7u && f95_kru!=0xE00002BFu &&
+                              f95_kru!=0xE00002E2u && f95_kru!=0xE00002C1u) ? 1 : 0;
+            if (f95_cuerpo) { f95_cuerpo_tot++; }
+            if (f95_cuerpo && f95_si >= 0) { f95_sx[f95_si]++; }
+            if (f95_num(f95_rec,@"bajo_linea_base",-1) == 1) { f95_base++; }
+            /* > 0 Y NO != 0: el motor publica el canario como -1 cuando la celda NO llego a
+               comprobarlo, de modo que con != 0 TODAS las celdas saltadas contarian como
+               canario tocado y la corrida se declararia con el monton pisado. */
+            if (f95_num(f95_rec,@"canary",-1) > 0)            { f95_can_cells++; }
+
+            int f95_v1=f95_num(f95_rec,@"W1",-1), f95_v2=f95_num(f95_rec,@"W2",-1);
+            int f95_v3=f95_w3p(f95_rec),          f95_v4=f95_num(f95_rec,@"W4",-1);
+            int f95_vb=f95_num(f95_rec,@"WB",-1), f95_vt=f95_num(f95_rec,@"WT",-1);
+            /* WX SE NORMALIZA A BOOLEANO. El motor publica en WX el ORDINAL de la familia que
+               detecto el cambio (1, 2 o 3), y el acumulador suma el valor: un WX=3 contaba como
+               TRES aciertos sobre UNA evaluada, de modo que el par aciertos/evaluadas que el
+               propio fichero introdujo para que 3 de 800 y 3 de 3 no se leyeran igual podia
+               publicar 3 de 1. Se guarda ademas la dimension, que es informacion que se estaba
+               tirando: que WX dispare por inS y no por outB dice cual mira el driver. */
+            int f95_vxr=f95_num(f95_rec,@"WX",-1);
+            int f95_vx = (f95_vxr < 0) ? -1 : ((f95_vxr > 0) ? 1 : 0);
+            if (f95_vxr >= 1 && f95_vxr <= 4) { f95_wxdim[f95_vxr - 1]++; }
+            f95_acc(&f95_W1,&f95_W1n,(long long)f95_v1); f95_acc(&f95_W2,&f95_W2n,(long long)f95_v2);
+            f95_acc(&f95_W3,&f95_W3n,(long long)f95_v3); f95_acc(&f95_W4,&f95_W4n,(long long)f95_v4);
+            f95_acc(&f95_WB,&f95_WBn,(long long)f95_vb); f95_acc(&f95_WT,&f95_WTn,(long long)f95_vt);
+            f95_acc(&f95_WX,&f95_WXn,(long long)f95_vx);
+            /* Independientes: W1, WT, WX y WB. W2/W3'/W4 son CUALIFICADORES de W1 mientras el
+               control de entrega MIG no diga lo contrario (si MIG no entrega parametros de
+               salida con RetCode != KERN_SUCCESS, los tres son funcion de W1). */
+            if ((f95_v1==1 || f95_vt==1 || f95_vx==1 || f95_vb==1) && f95_si >= 0) {
+                f95_sw[f95_si]++;
+                if ([(NSString *)[f95_wkey objectAtIndex:(NSUInteger)f95_si] length] == 0) {
+                    [f95_wkey replaceObjectAtIndex:(NSUInteger)f95_si withObject:f95_key];
+                }
+            }
+            if (f95_vx == 1 && f95_si >= 0) { f95_swx[f95_si]++; }
+
+            f95_acc(&f95_dB,&f95_dBn,f95_n64(f95_rec,@"diffB",-1LL));
+            f95_acc(&f95_dS,&f95_dSn,f95_n64(f95_rec,@"diffS",-1LL));
+            f95_acc(&f95_bB,&f95_bBn,f95_n64(f95_rec,@"beyondB",-1LL));
+            f95_acc(&f95_bS,&f95_bSn,f95_n64(f95_rec,@"beyondS",-1LL));
+            f95_acc(&f95_b1,&f95_b1n,(long long)f95_num(f95_rec,@"band1",-1));
+            f95_acc(&f95_b2,&f95_b2n,(long long)f95_num(f95_rec,@"band2",-1));
+            f95_acc(&f95_cl3,&f95_cl3n,(long long)f95_num(f95_rec,@"cls3",-1));
+            f95_acc(&f95_cl4,&f95_cl4n,(long long)f95_num(f95_rec,@"cls4",-1));
+            f95_acc(&f95_cl5,&f95_cl5n,(long long)f95_num(f95_rec,@"cls5",-1));
+            f95_acc(&f95_pa1,&f95_pa1n,(long long)f95_num(f95_rec,@"pac1",-1));
+            f95_acc(&f95_pa2,&f95_pa2n,(long long)f95_num(f95_rec,@"pac2",-1));
+            f95_acc(&f95_win,&f95_winn,(long long)f95_num(f95_rec,@"windows",-1));
+            f95_acc(&f95_winw,&f95_winwn,(long long)f95_num(f95_rec,@"windows_written",-1));
+            f95_acc(&f95_tail,&f95_tailn,(long long)f95_num(f95_rec,@"tail",-1));
+            f95_acc(&f95_hx,&f95_hxn,f95_n64(f95_rec,@"hex_cov",-1LL));
+
+            long long f95_dur = f95_n64(f95_rec,@"dur_us",-1LL);
+            if (f95_dur >= 0LL) {
+                [f95_dall addObject:@(f95_dur)];
+                if (f95_dur > f95_dmax) { f95_dmax = f95_dur; }
+                if      (f95_kru==0xE00002C7u) { [f95_dc7 addObject:@(f95_dur)]; }
+                else if (f95_kru==0xE00002C2u) { [f95_dc2 addObject:@(f95_dur)]; }
+                else if (f95_cuerpo)           { [f95_ddisp addObject:@(f95_dur)]; }
+            }
+            if (f95_sel >= 0LL && f95_sel <= 255LL) {
+                [f95_pss addObject:[NSString stringWithFormat:@"%lld:%lld:%lld",f95_sel,f95_iS,f95_oS]];
+                [f95_pso addObject:[NSString stringWithFormat:@"%lld:%lld:%lld",f95_sel,f95_iS,f95_oB]];
+                [f95_psi addObject:[NSString stringWithFormat:@"%lld:%lld:%lld",f95_sel,f95_iS,f95_iB]];
+                [f95_pbb addObject:[NSString stringWithFormat:@"%lld:%lld:%lld",f95_sel,f95_iB,f95_oB]];
+            }
+            if (f95_si>=0 && f95_iS>=0LL && f95_iS<=6LL && f95_oS>=0LL && f95_oS<=6LL && (f95_iS+f95_oS)<=6LL) {
+                unsigned long long f95_bit = 1ULL << (unsigned int)(f95_iS*7LL + f95_oS);
+                f95_pts[f95_si] |= f95_bit;
+                if (f95_kru==0xE00002C2u) { f95_ptsc2[f95_si] |= f95_bit; }
+            }
+            /* Observacion empaquetada para la inferencia de firma: despacho<<60 | inS<<52 |
+               outS<<44 | inB<<22 | outB. Solo celdas con las cuatro dimensiones presentes: un
+               -1 no es un cero y meterlo aqui fabricaria una firma que nadie probo. */
+            if (f95_si>=0 && f95_iS>=0LL && f95_iS<=63LL && f95_oS>=0LL && f95_oS<=63LL &&
+                f95_iB>=0LL && f95_iB<=4194303LL && f95_oB>=0LL && f95_oB<=4194303LL) {
+                /* EL MISMO PREDICADO DE CINCO CODIGOS QUE f95_cuerpo, y no uno de dos: con dos
+                   codigos, una celda NotPermitted o IPCError entraba en la inferencia como
+                   DESPACHO y podia por si sola eliminar tres de las cuatro familias de un
+                   selector. Dos definiciones de "despacho" en el mismo fichero, y la mas
+                   permisiva alimentando justamente la compuerta que decide la firma. */
+                long long f95_d = (f95_kru!=0xE00002C2u && f95_kru!=0xE00002C7u &&
+                                   f95_kru!=0xE00002BFu && f95_kru!=0xE00002E2u &&
+                                   f95_kru!=0xE00002C1u) ? 1LL : 0LL;
+                [(NSMutableArray *)[f95_obs objectAtIndex:(NSUInteger)f95_si]
+                    addObject:@((f95_d<<60)|(f95_iS<<52)|(f95_oS<<44)|(f95_iB<<22)|f95_oB)];
+            }
+            /* Fila medida de E1 para la huella de corrida, y derivacion de L: L son los
+               selectores que dieron C2 en E1 bajo cualquiera de las dos formas, sin el 1. La
+               fila historica NO interviene: es dato de contraste, no compuerta. */
+            if (f95_g == 1) {
+                NSString *f95_prev = f95_filaE1[@(f95_sel)];
+                if (![f95_prev isKindOfClass:[NSString class]]) { f95_prev = @""; }
+                f95_filaE1[@(f95_sel)] = [f95_prev stringByAppendingFormat:@"%08X,", f95_kru];
+                if (f95_kru==0xE00002C2u && f95_sel!=(long long)q95_fp_excluido && f95_sel<=255LL) {
+                    [f95_Lmed addObject:@(f95_sel)];
+                }
+            }
+            if (f95_g == F95_G_E6 && f95_si >= 0) {
+                [f95_e6r replaceObjectAtIndex:(NSUInteger)f95_si withObject:
+                    [NSString stringWithFormat:@"%@(%@)",
+                     (f95_n64(f95_rec,@"diffB",-1LL) > 0LL) ? @"LECTORA" : @"MUDA", f95_key]];
+            }
+        }   /* cierra el bucle sobre el libro mayor */
+        } else {
+            /* El libro no es un array: no hay nada que derivar y la escalera tiene que caer
+               por arnes roto con causa publicada, no con un silencio. */
+            f95_mal++;
+        }
+
+        /* RECONCILIACION: si el libro y el contador vivo no cuadran, o se abrio un SEGUNDO
+           sitio de llamada al kernel, o el filtro de llamadas reales dejo de discriminar; en
+           los dos casos la cifra que abre la compuerta deja de ser de fiar. */
+        int f95_desc = (f95_calls != f95_calls_made) ? 1 : 0;
+        /* Identidad de suma por etapa (A.14). Como TODA celda deja fila, incluidas las
+           rechazadas, se comprueba contra el numero de filas del grupo. Hay que separar dos
+           resultados: filas < plan es etapa INCOMPLETA (se corto la corrida) y filas > plan
+           es DESCUADRE (se ejecutaron celdas que el plan no tiene). Solo el segundo es arnes
+           roto. */
+        NSMutableArray *f95_tup = [NSMutableArray array];
+        int f95_incom = 0, f95_exced = 0, f95_idrot = 0;
+        long f95_noreco = f95_gr[F95_G_OTR];
+        /* EL PLAN FIJO PRESUPONE |L| = 8, Y L SE DERIVA EN TIEMPO DE EJECUCION. Las cuatro
+           etapas de busqueda toman min(|L|, 8) columnas: si el selector 0 no da C2 en E1 -- que
+           es lo que dice la fila historica, y es una de las dos preguntas que la corrida existe
+           para contestar -- L sale con 7 y esas etapas ofrecen 62 celdas menos SIN QUE NADA
+           HAYA FALLADO. Comparar contra el plan de |L| = 8 marcaba f95_incom y f95_incompleta y
+           la escalera publicaba SCALER95_ARIDAD_NO_EVALUADA sobre una corrida que habia medido
+           cientos de celdas y observado cuerpos: una L mas corta NO es una corrida cortada. Se
+           descuenta lo que no se pudo ofrecer, y se publican las dos cifras. El descuento solo
+           puede BAJAR el plan: un exceso de filas sobre el plan nominal sigue siendo descuadre. */
+        long f95_nL = ([n95_L_orden isKindOfClass:[NSArray class]])
+                      ? (long)[(NSArray *)n95_L_orden count] : (long)Q95_L_N;
+        const long f95_cps[4] = { (long)Q95_OUTS6_N, (long)Q95_PAIRS_N,
+                                  (long)(Q95_E5A_K_N * Q95_S8_N), 1L };   /* celdas por columna */
+        long f95_desc_busq[4] = { 0L, 0L, 0L, 0L };
+        long f95_plan_fijas_real = F95_PLAN_FIJAS;
+        for (int i = 0; i < 4; i++) {
+            long f95_nom = (long)q95_fp_busq_sel[i];
+            long f95_ofr = (f95_nL < f95_nom) ? f95_nL : f95_nom;
+            if (f95_ofr < 0L) { f95_ofr = 0L; }
+            f95_desc_busq[i] = (f95_nom - f95_ofr) * f95_cps[i];
+            f95_plan_fijas_real -= f95_desc_busq[i];
+        }
+        /* Los grupos 5..8 son E3b, E4, E5a y E3c, en ese orden (ver el reparto por prefijo). */
+        for (int i = 0; i < F95_NG; i++) {
+            long f95_plan = (long)[(NSNumber *)[f95_gp objectAtIndex:(NSUInteger)i] longValue];
+            if (i >= 5 && i <= 8) { f95_plan -= f95_desc_busq[i - 5]; }
+            long f95_sum  = f95_gc[i]+f95_gpo[i]+f95_gf[i]+f95_gpr[i]+f95_gt[i]+f95_go[i];
+            int  f95_idok = (f95_sum == f95_gr[i]) ? 1 : 0;
+            if (i != F95_G_OTR && f95_plan > 0L) {
+                if (i == F95_G_E6) { if (f95_gr[i] > f95_plan) { f95_exced++; } }
+                else {
+                    if (f95_gr[i] < f95_plan) { f95_incom++; }
+                    if (f95_gr[i] > f95_plan) { f95_exced++; }
+                }
+            }
+            /* SU PROPIO CONTADOR. Una identidad de suma rota (las filas de la etapa no cuadran
+               con la suma de sus causas) es un ARNES ROTO: el pie no sabe clasificar sus propias
+               filas. Un exceso de celdas sobre el plan es un DESCUADRE DE PLAN. Sumar los dos en
+               f95_exced hacia que las dos cosas dieran el mismo veredicto y que el log publicara
+               un exceso de celdas que nunca ocurrio. */
+            if (!f95_idok) { f95_idrot++; }
+            [f95_tup addObject:[NSString stringWithFormat:
+                @"%@:plan=%ld,filas=%ld,llamadas=%ld,veneno=%ld,congel=%ld,presup=%ld,tope=%ld,otras=%ld,identidad=%d",
+                (NSString *)[f95_gn objectAtIndex:(NSUInteger)i], f95_plan, f95_gr[i],
+                f95_gc[i], f95_gpo[i], f95_gf[i], f95_gpr[i], f95_gt[i], f95_go[i], f95_idok]];
+            q95_cursor([NSString stringWithFormat:@"FOOT|etapa|%@", (NSString *)[f95_tup lastObject]]);
+        }
+        /* Si alguna fila cayo en OTRAS, el pie no reconocio un literal de etapa: las cifras
+           POR GRUPO dejan de ser fiables pero las GLOBALES no. Por eso el recorte por etapa
+           solo se cree con OTRAS vacio; en otro caso manda el total global, inmune al nombre.
+           Declarar NO EVALUADA una corrida entera por una cadena de texto seria peor que el
+           hueco que se intenta cerrar. */
+        int f95_tupfia = (f95_noreco == 0L) ? 1 : 0;
+        int f95_incompleta = ((f95_tupfia == 1 && f95_incom > 0) || (f95_cells < f95_plan_fijas_real)) ? 1 : 0;
+
+        long long f95_mall=f95_med(f95_dall), f95_mc7=f95_med(f95_dc7);
+        long long f95_mc2=f95_med(f95_dc2),   f95_mdisp=f95_med(f95_ddisp);
+        long long f95_fms = (f95_fsync_ns>0ull) ? (long long)(f95_fsync_ns/1000000ull) : -1LL;
+        long long f95_ful = (f95_fsync_lin>0L && f95_fsync_ns>0ull)
+                            ? (long long)((f95_fsync_ns/1000ull)/(unsigned long long)f95_fsync_lin) : -1LL;
+        q95_cursor([NSString stringWithFormat:@"FSYNC|total_ms=%lld|lineas=%ld|us_por_linea=%lld",
+                    f95_fms, f95_fsync_lin, f95_ful]);
+        q95_emit([NSString stringWithFormat:
+            @"JB95-PIE: libro celdas=%ld llamadas=%ld (vivas=%ld) descuadre=%d malformadas=%ld saltadas=%ld",
+            f95_cells, f95_calls, f95_calls_made, f95_desc, f95_mal, f95_skip]);
+        q95_emit([NSString stringWithFormat:
+            @"JB95-PIE: rechazos R0=%ld R1=%ld R2=%ld R3=%ld R4=%ld | veneno=%ld congelacion=%ld presupuesto=%ld tope=%ld stop=%ld sin_conexion=%ld",
+            f95_r0,f95_r1,f95_r2,f95_r3,f95_r4,f95_pois,f95_froz,f95_pres,f95_tope,f95_stoprow,f95_nocon]);
+        q95_emit([NSString stringWithFormat:
+            @"JB95-PIE: aceptadas=%ld (C7 inexistentes excluidas=%ld, C2=%ld) con capacidad=%ld exito=%ld notpermitted=%ld notprivileged=%ld ipcerror=%ld otros=%ld",
+            f95_acep,f95_c7,f95_c2,f95_acep_cap,f95_ok,f95_np,f95_notpriv,f95_ipc,f95_otros]);
+        q95_emit([NSString stringWithFormat:
+            @"JB95-PIE: celdas bajo LINEA BASE (inS=inB=outS=0)=%ld de %ld llamadas: su exposicion marginal de comando es CERO. Etapas incompletas=%d excedidas=%d identidad_rota=%d filas sin etapa reconocida=%ld (tuplas fiables=%d)",
+            f95_base, f95_calls, f95_incom, f95_exced, f95_idrot, f95_noreco, f95_tupfia]);
+        q95_emit([NSString stringWithFormat:
+            @"JB95-PIE: testigos W1=%ld/%ld WT=%ld/%ld WX=%ld/%ld WB=%ld/%ld (independientes) | W2=%ld/%ld W3p=%ld/%ld W4=%ld/%ld (cualificadores de W1, aciertos/evaluadas). Entrega MIG medida=%@",
+            f95_W1,f95_W1n,f95_WT,f95_WTn,f95_WX,f95_WXn,f95_WB,f95_WBn,
+            f95_W2,f95_W2n,f95_W3,f95_W3n,f95_W4,f95_W4n,
+            (k95_mig_entrega != nil) ? k95_mig_entrega : @"NO_EVALUADO"]);
+        q95_emit([NSString stringWithFormat:
+            @"JB95-PIE: tiempo us mediana=%lld maximo=%lld | C7=%lld C2=%lld despachadas=%lld | umbral=%lld. Van SEPARADAS porque una celda rechazada paga un IOLog y una despachada sobre un getter trivial no: 'lenta luego despachada' es falso y puede estar invertido.",
+            f95_mall,f95_dmax,f95_mc7,f95_mc2,f95_mdisp,(long long)n95_umbral_us]);
+
+        /* ---- paso 4a: SUB-ESCALERA POR SELECTOR, uno por cada uno de los ocho ---------
+         * Un punto NO determina una firma de dos dimensiones, asi que el pie no publica
+         * "tipo" a partir de un despacho suelto. Lo que si decide es QUE DIMENSIONES CONSULTA
+         * el metodo, y eso se deriva del libro sin suponer nada: si dos celdas llamadas de un
+         * mismo selector difieren en EXACTAMENTE UNA dimension y una despacho y la otra no,
+         * esa dimension ES consultada. Con las dimensiones consultadas, las cuatro familias
+         * (cada una mira dos e ignora las otras dos) se filtran:
+         *   outS consultada -> solo ScalarIScalarO
+         *   inB  consultada -> ScalarIStructI o StructIStructO
+         *   outB consultada -> ScalarIStructO o StructIStructO
+         *   inS  consultada -> ScalarIScalarO, ScalarIStructO o ScalarIStructI (no StructIStructO)
+         * Una familia viva es FIRMA_IDENTIFICADA; varias, CLASE_DE_AMBIGUEDAD con las vivas
+         * enumeradas; ninguna, MODELO_INCOHERENTE, que es el falsador que la especificacion
+         * exige que sea ALCANZABLE: ninguna de las cuatro explica lo medido, o sea que o el
+         * cliente no va por los cuatro shims, o C2 no significa desajuste de aridad.
+         * PREMISA PEGADA: C2 tiene TRES origenes indistinguibles, asi que "no despacho" puede
+         * no ser un rechazo de aridad. La direccion segura es la otra: lo que despacho, la
+         * firma tiene que aceptarlo. */
+        NSArray *f95_tn = @[@"ScalarIScalarO",@"ScalarIStructO",@"ScalarIStructI",@"StructIStructO"];
+        NSMutableArray *f95_ver = [NSMutableArray array], *f95_hip = [NSMutableArray array];
+        int f95_nver=0, f95_ninc=0, f95_nid=0, f95_ncer=0, f95_ncong=0;
+
+        for (int f95_i = 0; f95_i < Q95_SEL31_N; f95_i++) {
+            unsigned int f95_sn = f95_Lord[f95_i];
+            NSMutableArray *f95_o = (NSMutableArray *)[f95_obs objectAtIndex:(NSUInteger)f95_i];
+            NSUInteger f95_no = [f95_o count];
+            /* TRI-ESTADO -1/0/1 y no binario: con cero parejas comparables (un selector que no
+               despacho nunca, o que despacho siempre) los cuatro salian 0, que se lee
+               "comprobada y no la mira", y las cuatro familias quedaban vivas como si fuera
+               ambiguedad medida. -1 es NO EVALUADA. Una dimension pasa a 0 en cuanto existe al
+               menos una pareja que difiere solo en ella y coincide en despacho. */
+            int f95_cons[4]; for (int d = 0; d < 4; d++) { f95_cons[d] = -1; }  /* inS,outS,inB,outB */
+            for (NSUInteger a = 0; a < f95_no; a++) {
+                long long f95_pa = [(NSNumber *)[f95_o objectAtIndex:a] longLongValue];
+                for (NSUInteger b = a + 1; b < f95_no; b++) {
+                    long long f95_pb = [(NSNumber *)[f95_o objectAtIndex:b] longLongValue];
+                    if (((f95_pa >> 60) & 1LL) == ((f95_pb >> 60) & 1LL)) { continue; }
+                    int f95_dif[4];
+                    f95_dif[0] = (((f95_pa>>52)&0xFFLL)     != ((f95_pb>>52)&0xFFLL)) ? 1 : 0;
+                    f95_dif[1] = (((f95_pa>>44)&0xFFLL)     != ((f95_pb>>44)&0xFFLL)) ? 1 : 0;
+                    f95_dif[2] = (((f95_pa>>22)&0x3FFFFFLL) != ((f95_pb>>22)&0x3FFFFFLL)) ? 1 : 0;
+                    f95_dif[3] = ((f95_pa & 0x3FFFFFLL)     != (f95_pb & 0x3FFFFFLL)) ? 1 : 0;
+                    int f95_nd = f95_dif[0]+f95_dif[1]+f95_dif[2]+f95_dif[3];
+                    if (f95_nd == 1) {
+                        for (int d = 0; d < 4; d++) { if (f95_dif[d]) { f95_cons[d] = 1; } }
+                    }
+                }
+            }
+            /* Una dimension que SI se comparo y no cambio el despacho pasa de -1 a 0. Solo las
+               parejas con despacho DISTINTO llegan hasta aqui, asi que el barrido de arriba
+               marca los 1; este marca los 0 recorriendo las parejas que coinciden en despacho. */
+            for (NSUInteger a = 0; a < f95_no; a++) {
+                long long f95_qa = [(NSNumber *)[f95_o objectAtIndex:a] longLongValue];
+                for (NSUInteger b = a + 1; b < f95_no; b++) {
+                    long long f95_qb = [(NSNumber *)[f95_o objectAtIndex:b] longLongValue];
+                    if (((f95_qa >> 60) & 1LL) != ((f95_qb >> 60) & 1LL)) { continue; }
+                    int f95_eq[4];
+                    f95_eq[0] = (((f95_qa>>52)&0xFFLL)     != ((f95_qb>>52)&0xFFLL)) ? 1 : 0;
+                    f95_eq[1] = (((f95_qa>>44)&0xFFLL)     != ((f95_qb>>44)&0xFFLL)) ? 1 : 0;
+                    f95_eq[2] = (((f95_qa>>22)&0x3FFFFFLL) != ((f95_qb>>22)&0x3FFFFFLL)) ? 1 : 0;
+                    f95_eq[3] = ((f95_qa & 0x3FFFFFLL)     != (f95_qb & 0x3FFFFFLL)) ? 1 : 0;
+                    if ((f95_eq[0]+f95_eq[1]+f95_eq[2]+f95_eq[3]) == 1) {
+                        for (int d = 0; d < 4; d++) {
+                            if (f95_eq[d] && f95_cons[d] < 0) { f95_cons[d] = 0; }
+                        }
+                    }
+                }
+            }
+            /* SOLO UN 1 ELIMINA FAMILIAS. Un -1 no elimina nada, que es la diferencia entre
+               "medi que no la mira" y "no pude medirlo". */
+            int f95_fam[4] = { 1, 1, 1, 1 };
+            if (f95_cons[1]==1) { f95_fam[1]=0; f95_fam[2]=0; f95_fam[3]=0; }   /* outS */
+            if (f95_cons[2]==1) { f95_fam[0]=0; f95_fam[1]=0; }                 /* inB  */
+            if (f95_cons[3]==1) { f95_fam[0]=0; f95_fam[2]=0; }                 /* outB */
+            if (f95_cons[0]==1) { f95_fam[3]=0; }                               /* inS  */
+            /* Forma de la PRIMERA celda que despacho: es la que instancia los count0/count1
+               de cada familia viva. Sin ella la familia no es una firma, solo un tipo. */
+            long long f95_wS=-1LL, f95_wB=-1LL, f95_woS=-1LL, f95_woB=-1LL;
+            for (NSUInteger a = 0; a < f95_no; a++) {
+                long long f95_p = [(NSNumber *)[f95_o objectAtIndex:a] longLongValue];
+                if (((f95_p >> 60) & 1LL) == 1LL) {
+                    f95_wS=(f95_p>>52)&0xFFLL; f95_woS=(f95_p>>44)&0xFFLL;
+                    f95_wB=(f95_p>>22)&0x3FFFFFLL; f95_woB=f95_p & 0x3FFFFFLL;
+                    break;
+                }
+            }
+            NSMutableString *f95_ls = [NSMutableString string];
+            int f95_nf = 0;
+            for (int t = 0; t < 4; t++) {
+                if (!f95_fam[t]) { continue; }
+                f95_nf++;
+                if ([f95_ls length] > 0) { [f95_ls appendString:@","]; }
+                long long f95_c0 = (t==3) ? f95_wB : f95_wS;
+                long long f95_c1 = (t==0) ? f95_woS : ((t==2) ? f95_wB : f95_woB);
+                [f95_ls appendFormat:@"%@(%lld,%lld)", (NSString *)[f95_tn objectAtIndex:(NSUInteger)t], f95_c0, f95_c1];
+            }
+            NSString *f95_fk = (NSString *)[f95_fkey objectAtIndex:(NSUInteger)f95_i];
+            int f95_cerr = (((f95_pts[f95_i]   & f95_m22) == f95_m22) &&
+                            ((f95_ptsc2[f95_i] & f95_m22) == f95_m22)) ? 1 : 0;
+            NSString *f95_vd = nil;
+            if (f95_scl[f95_i] == 0L) {
+                if      (f95_spo[f95_i] > 0L) { f95_vd = @"ENVENENADO (celda heredada del conjunto de veneno)"; }
+                else if (f95_spr[f95_i] > 0L) { f95_vd = @"CORTADO_POR_PRESUPUESTO"; }
+                else if (f95_sf[f95_i]  > 0L) { f95_vd = [NSString stringWithFormat:@"CONGELADO_EN(%@)", f95_fk]; }
+                else if (f95_st[f95_i]  > 0L) { f95_vd = @"CORTADO_POR_TOPE"; }
+                else                          { f95_vd = @"NO_EVALUADO"; }
+            } else if (f95_sx[f95_i] > 0L && f95_nf == 0) {
+                f95_vd = @"MODELO_INCOHERENTE: despacho, pero ninguna de las cuatro familias es compatible con las dimensiones que resultaron consultadas";
+                f95_ninc++;
+            } else if (f95_sw[f95_i] > 0L && f95_wS >= 0LL) {
+                /* La desambiguacion corre inmediatamente despues del testigo y ANTES de
+                   congelar: con la congelacion delante, un singleton es siempre una malla 1x1
+                   y este falsador seria inalcanzable por construccion. */
+                if (f95_nf == 1) { f95_vd = [NSString stringWithFormat:@"FIRMA_IDENTIFICADA(%@)", f95_ls]; f95_nid++; }
+                else { f95_vd = [NSString stringWithFormat:@"CLASE_DE_AMBIGUEDAD[%@] (dimensiones consultadas inS=%d outS=%d inB=%d outB=%d)",
+                                 f95_ls, f95_cons[0], f95_cons[1], f95_cons[2], f95_cons[3]]; }
+            } else if (f95_cerr) {
+                f95_vd = @"CERRADO_ESCALAR sobre las 22 celdas (k,m) que el plan verde pide de las 28 de la clausura k+m<=6 (faltan las 6 de la forma (0,m) con m>=1, que ninguna etapa visita), y bajo la premisa de tabla bien formada y de tipo dentro de los cuatro despachables";
+                f95_ncer++;
+            } else if (f95_sf[f95_i] > 0L)  { f95_vd = [NSString stringWithFormat:@"CONGELADO_EN(%@)", f95_fk]; }
+            else if   (f95_spr[f95_i] > 0L) { f95_vd = @"CORTADO_POR_PRESUPUESTO"; }
+            else if   (f95_st[f95_i]  > 0L) { f95_vd = @"CORTADO_POR_TOPE"; }
+            else if   (f95_spo[f95_i] > 0L) { f95_vd = @"ENVENENADO"; }
+            else { f95_vd = [NSString stringWithFormat:
+                     @"CLASE_DE_AMBIGUEDAD[ninguna celda despacho; firmas vivas=%d; dimensiones consultadas inS=%d outS=%d inB=%d outB=%d]",
+                     f95_nf, f95_cons[0], f95_cons[1], f95_cons[2], f95_cons[3]]; }
+            if (f95_sf[f95_i] > 0L) { f95_ncong++; }
+            if (![f95_vd isEqualToString:@"NO_EVALUADO"]) { f95_nver++; }
+            /* HIPOTESIS, no veredicto: cuesta cero y evita que una corrida roja se justifique
+               sobre la premisa falsa de que "todavia no hemos encontrado la aridad". */
+            NSString *f95_hp = (f95_scl[f95_i]>0L && f95_sc2[f95_i]==f95_scl[f95_i] && f95_swx[f95_i]==0L)
+                ? @"TIPO_FUERA_DE_LOS_CUATRO (hipotesis publicada, no veredicto)" : @"";
+            [f95_ver addObject:f95_vd]; [f95_hip addObject:f95_hp];
+            results[[NSString stringWithFormat:@"vec95_aridad_sel_%u", f95_sn]]    = f95_vd;
+            results[[NSString stringWithFormat:@"vec95_hipotesis_sel_%u", f95_sn]] = f95_hp;
+            results[[NSString stringWithFormat:@"vec95_celdas_sel_%u", f95_sn]] =
+                @[@(f95_sc[f95_i]),@(f95_scl[f95_i]),@(f95_sc2[f95_i]),@(f95_sc7[f95_i]),
+                  @(f95_sx[f95_i]),@(f95_ss[f95_i]),@(f95_sw[f95_i]),@(f95_snp[f95_i])];
+            results[[NSString stringWithFormat:@"vec95_escalar_sel_%u", f95_sn]] =
+                [NSString stringWithFormat:@"%d/28 puntos probados, %d/28 con C2",
+                 __builtin_popcountll(f95_pts[f95_i] & f95_m22), __builtin_popcountll(f95_ptsc2[f95_i] & f95_m22)];
+            q95_cursor([NSString stringWithFormat:
+                @"FOOT|selector|S%u|celdas=%ld|llamadas=%ld|C2=%ld|C7=%ld|cuerpos=%ld|testigos=%ld|%@",
+                f95_sn,f95_sc[f95_i],f95_scl[f95_i],f95_sc2[f95_i],f95_sc7[f95_i],f95_sx[f95_i],f95_sw[f95_i],f95_vd]);
+            q95_emit([NSString stringWithFormat:@"JB95-PIE: selector %u -> %@", f95_sn, f95_vd]);
+        }
+
+        /* ---- paso 4b: LA ESCALERA GLOBAL. Diez ramas, if/else if sin huecos ------------
+         * Nueve ponen admisible = 0 y cada una dice QUE MEDICION la hace verdadera. Lee solo
+         * los f95_* derivados y las banderas del arnes, nunca los contadores vivos.
+         * Cuerpos DERIVADOS y no copiados: un cuerpo es toda celda llamada cuyo codigo no
+         * esta en {C2,C7,IPCError,NotPermitted,NotPrivileged}, o sea los cubos exito y otros. */
+        /* DERIVADO DEL MISMO PREDICADO QUE YA SE APLICO CELDA A CELDA, y no reconstruido con
+           f95_ok + f95_otros: esa suma mete en "cuerpos" las celdas fuera de rango, que no son
+           del user client, y es ademas una tercera definicion del mismo concepto. */
+        long f95_cuerpos  = f95_cuerpo_tot;
+        long f95_testigos = f95_W1 + f95_WT + f95_WX + f95_WB;
+        NSString *f95_orac = (n95_oraculo != nil) ? n95_oraculo : @"NO_EVALUADO";
+        int f95_live = [f95_orac isEqualToString:@"LIVE"] ? 1 : 0;
+        int f95_roto = (f95_canary==1 || f95_exclu==1 || f95_rejcor==1 || f95_desc==1 ||
+                        f95_mal>0L || f95_exced>0 || f95_idrot>0 ||
+                        f95_r0>0L || f95_r1>0L || f95_r2>0L ||
+                        f95_r3>0L || f95_sym==0 || f95_bufs==0 || (int)k95_control_s11==0) ? 1 : 0;
+        NSString *f95_adm = nil;
+        int f95_admisible = 0;
+        if (f95_roto == 1) {                      f95_adm = @"SCALER95_HARNESS_BROKEN"; }
+        /* LA PARADA DEL USUARIO, INMEDIATAMENTE DETRAS DEL ARNES. Iba la octava, por detras de
+           seis peldanos que leen cifras que una corrida cortada a mano no llego a producir: el
+           usuario pulsaba Detener en el primer segundo y la corrida publicaba DETECTOR_UNKNOWN
+           o NEG_CONTROLS_NOT_RUN, que se leen como un fallo del aparato y no como lo que fue,
+           una decision suya. Solo el arnes roto va por delante, porque una rejilla corrupta hay
+           que decirla aunque el usuario haya parado. */
+        else if (f95_stop == 1) {                 f95_adm = @"SCALER95_PARADA_DEL_USUARIO"; }
+        else if ((int)k95_published == 0) {       f95_adm = @"SCALER95_DETECTOR_UNKNOWN"; }
+        else if ((int)k95_neg_state < 0) {        f95_adm = @"SCALER95_NEG_CONTROLS_NOT_RUN"; }
+        /* El control del canal conocido NO EVALUADO (-1) no es un fallo del predicado, pero
+           tampoco es un aval: sin el, ningun conteo de escritura de la corrida esta validado y
+           los testigos de datos no se pueden leer. El 0 ya cae por arnes roto mas arriba. */
+        else if ((int)k95_control_s11 < 0) {      f95_adm = @"SCALER95_CONTROL_CANAL_NO_EVALUADO"; }
+        else if ((int)k95_detector_certified==0) {f95_adm = @"SCALER95_DETECTOR_FAILED"; }
+        else if (f95_conn_state != 1) {           f95_adm = @"SCALER95_NO_CONN"; }
+        /* El veneno heredado alcanzo la fila base o el oraculo: sin ellos nada de lo medido
+           despues es atribuible, y la celda que mato al aparato no se reintenta sola. */
+        else if (f95_poisE1 > 0L) {               f95_adm = @"SCALER95_REANUDACION_BLOQUEADA"; }
+        /* El plan de la busqueda tiene que estar en la huella de rejilla, no en este literal:
+           si una edicion futura cambia una y no la otra, las tuplas por etapa mienten en
+           silencio. Se compara aqui y una discrepancia es arnes roto. */
+        /* Sin oraculo LIVE, C2 no significa "existe": es la diferencia exacta entre este
+           objetivo y IOSurfaceRoot, donde el propio fuera de rango contesta C2. */
+        else if (f95_live == 0) {                 f95_adm = @"SCALER95_ORACULO_NO_EVALUADO"; }
+        /* ES UNA MEDIDA, NO UN VACIO: todo contesto y nada despacho. */
+        else if (f95_cuerpos==0L && f95_testigos==0L && f95_incompleta==0) {
+                                                  f95_adm = @"SCALER95_FILA_MEDIDA_SIN_DESPACHO"; }
+        else if (f95_budget==1 || f95_halt==1 || f95_incompleta==1) {
+                                                  f95_adm = @"SCALER95_ARIDAD_NO_EVALUADA"; }
+        else { f95_adm = @"SCALER95_ARIDAD_MEDIDA"; f95_admisible = 1; }
+
+        /* PELDANO TRANSVERSAL, ortogonal a los diez. Si la tabla se movio, TODO enunciado de
+           atribucion baja a admisible = 0 aunque la rama 10 se haya alcanzado: una tabla
+           movil convierte cada C2 de la corrida en no atribuible. Se publica la combinacion
+           entera, no se esconde la rama. */
+        NSString *f95_trans = @"ARIDAD95_ESTADO_NO_EVALUADO";
+        if ([n95_estado_tabla isKindOfClass:[NSString class]]) {
+            NSString *f95_et = (NSString *)n95_estado_tabla;
+            if ([f95_et isEqualToString:@"ESTABLE"])    { f95_trans = @"ARIDAD95_ESTADO_ESTABLE"; }
+            else if ([f95_et isEqualToString:@"MOVIL"]) { f95_trans = @"ARIDAD95_ESTADO_MOVIL"; }
+        }
+        int f95_movil = [f95_trans isEqualToString:@"ARIDAD95_ESTADO_MOVIL"] ? 1 : 0;
+        if (f95_movil == 1 && f95_admisible == 1) {
+            f95_admisible = 0;
+            q95_emit(@"JB95-PIE: *** TABLA MOVIL *** la rama 10 se alcanzo pero la atribucion NO es admisible: una misma celda cambio de veredicto entre filas. Es, por si solo, el resultado mas interesante que puede dar esta corrida.");
+        }
+        /* LA CAUSA, UNA SOLA VEZ Y EN TRES SITIOS. El veredicto HARNESS_BROKEN es el mas
+           severo de la escalera y su causa vivia solo en una linea del log de la interfaz, que
+           es lo primero que se pierde con un watchdog o un jetsam; el cursor y el fichero de
+           claves, que son los que sobreviven, se quedaban con el nombre pelado. */
+        NSString *f95_causa = [NSString stringWithFormat:
+            @"canario=%d excluido=%d rejilla=%d descuadre=%d malformadas=%ld exceso=%d identidad_rota=%d R0=%ld R1=%ld R2=%ld R3=%ld simbolos=%d bufers=%d control_canal=%d",
+            f95_canary,f95_exclu,f95_rejcor,f95_desc,f95_mal,f95_exced,f95_idrot,
+            f95_r0,f95_r1,f95_r2,f95_r3,f95_sym,f95_bufs,(int)k95_control_s11];
+        if ([f95_adm isEqualToString:@"SCALER95_HARNESS_BROKEN"]) {
+            q95_cursor([NSString stringWithFormat:@"FOOT|HARNESS_BROKEN|%@", f95_causa]);
+            /* Se dicen las cifras que distinguen CUAL condicion disparo la rama: sin ellas el
+               veredicto mas severo que hay no es diagnosticable. */
+            q95_emit([NSString stringWithFormat:@"JB95-PIE: *** ARNES ROTO *** %@", f95_causa]);
+        }
+
+        /* ---- paso 5: LA CADENA DE VEREDICTO -------------------------------------------
+         * Cada especificador casa con el tipo DECLARADO: en arm64 los variadicos van por la
+         * PILA, y un %d contra un long lee basura.
+         *   %d  -> int   detector, neg, conn_g1, conn_g2, live, Lcount, congelados, tstate
+         *   %ld -> long  cuerpos, testigos, aceptadas, llamadas */
+        int f95_det = (int)k95_detector_certified, f95_neg = (int)k95_neg_state;
+        int f95_Lc  = (int)[f95_Lmed count];
+        int f95_ts  = (f95_movil==1) ? 0 : ([f95_trans isEqualToString:@"ARIDAD95_ESTADO_ESTABLE"] ? 1 : -1);
+        NSString *f95_verdict = [NSString stringWithFormat:
+            @"SCALER95_D%d_N%d_C%d%d_O%d_L%d_B%ld_W%ld_A%ld_F%d_T%d_K%ld",
+            f95_det, f95_neg, f95_conn_g1, f95_conn_g2, f95_live, f95_Lc,
+            f95_cuerpos, f95_testigos, f95_acep, f95_ncong, f95_ts, f95_calls_made];
+
+        /* ---- HUELLA DE CORRIDA (H.2) ---------------------------------------------------
+         * Son dos huellas y no una: la fila medida de E1 no existe cuando hay que escribir la
+         * cabecera del cursor, que tiene que estar en disco ANTES de la primera llamada;
+         * fundirlas dejaria el fichero sin ninguna si un panico cae a mitad. Dos informes con
+         * huellas distintas no son comparables, y eso se dice en el propio informe. */
+        NSMutableString *f95_fr = [NSMutableString string];
+        [f95_fr appendFormat:@"JB95|v1|corrida|%@|", (q95_fp_grid_hex!=nil)?q95_fp_grid_hex:@"0000000000000000"];
+        for (int i = 0; i < Q95_SEL31_N; i++) {
+            NSString *f95_cd = f95_filaE1[@((long long)f95_sel31[i])];
+            [f95_fr appendFormat:@"%u=%@;", f95_sel31[i], ([f95_cd isKindOfClass:[NSString class]])?f95_cd:@"-"];
+        }
+        [f95_fr appendFormat:@"|or=%@;ool=%lld|L=", f95_orac, (long long)n95_ool_kr];
+        for (int i = 0; i < Q95_SEL31_N; i++) {
+            if ([f95_Lmed containsObject:@((long long)f95_sel31[i])]) { [f95_fr appendFormat:@"%u,", f95_sel31[i]]; }
+        }
+        [f95_fr appendFormat:@"|mig=%@|t=%lld,%lld,%lld|cong=",
+            (k95_mig_entrega!=nil)?k95_mig_entrega:@"NO_EVALUADO",
+            (long long)n95_mediana_c7_us,(long long)n95_mediana_c2_us,(long long)n95_umbral_us];
+        for (int i = 0; i < Q95_SEL31_N; i++) {
+            if (f95_sf[i] > 0L) { [f95_fr appendFormat:@"%u:%@;", f95_Lord[i], (NSString *)[f95_fkey objectAtIndex:(NSUInteger)i]]; }
+        }
+        [f95_fr appendFormat:@"|ven=%ld|e6=", f95_pois];
+        for (int i = 0; i < Q95_SEL31_N; i++) { [f95_fr appendFormat:@"%u:%@;", f95_Lord[i], (NSString *)[f95_e6r objectAtIndex:(NSUInteger)i]]; }
+        [f95_fr appendString:@"|et="];
+        for (NSString *f95_s in f95_tup) { [f95_fr appendFormat:@"%@;", f95_s]; }
+        [f95_fr appendFormat:@"|tr=%@|esc=%@|uc=%@|g=%d,%d,%u,%u", f95_trans, f95_adm,
+            (q95_cls_userclient!=nil)?q95_cls_userclient:@"NOT_EVALUATED",
+            f95_conn_g1, f95_conn_g2, (unsigned int)q95_kr_open_g1, (unsigned int)q95_kr_open_g2];
+        /* Centinela obligatorio: si UTF8String devolviera NULL la huella es el literal de
+           ceros y NUNCA la cadena vacia, porque una cadena vacia en los dos lados de una
+           comparacion futura haria pasar la cuarentena POR CONSTRUCCION. */
+        const char *f95_fru = [f95_fr UTF8String];
+        NSString *f95_fpc = (f95_fru != NULL)
+            ? q95_fnv1a((const unsigned char *)f95_fru, strlen(f95_fru)) : @"0000000000000000";
+        q95_cursor([NSString stringWithFormat:@"FOOT|fp|rejilla=%@|corrida=%@",
+            (q95_fp_grid_hex!=nil)?q95_fp_grid_hex:@"0000000000000000", f95_fpc]);
+
+        /* ---- LO QUE JB95 NO VA A PODER DECIR, y va escrito en el pie ------------------
+         * No son disculpas: son los limites de la lectura, y si no van aqui el informe se lee
+         * como si no existieran. */
+        NSMutableArray *f95_sal = [NSMutableArray array];
+        [f95_sal addObject:@"CUERPO_MUDO_INDETECTABLE: un cuerpo que se ejecuta, rechaza y devuelve siempre C2 en el mismo orden de magnitud de tiempo que un rechazo es INDISTINGUIBLE de un rechazo. No lo caza W1, ni W2/W3p/W4, ni WX; WT solo si es lento."];
+        [f95_sal addObject:@"C2 TIENE TRES ORIGENES INDISTINGUIBLES: desajuste de aridad, tipo fuera de los cuatro despachables, y count0 fuera del rango del switch ('Bad method table'). Todo cierre escalar se publica con esa premisa en la misma frase."];
+        [f95_sal addObject:@"La clase del user client probablemente NO es identificable desde el espacio de usuario: UNKNOWN_BY_MEASUREMENT es el resultado ESPERADO y no se colapsa con NOT_EVALUATED."];
+        [f95_sal addObject:@"La asignacion numero a numero de los 18 exports IOSurfaceAccelerator* a los selectores NO es derivable de nada disponible y no alimenta ninguna compuerta. Lo que si tiene confianza util es la distribucion: unos cinco exports no cruzan nunca externalMethod y los siete de sumision colapsan en 1-3 selectores, como indican los 26 simbolos CFString de clave de diccionario de la .tbd del propio aparato. Esperado: 1 o 2 getters y 6 o 7 comandos."];
+        [f95_sal addObject:@"'TABLA CONSTANTE' NO esta probado sobre los 664 bytes del selector 11: lo probado es 'tabla que en esta configuracion OCIOSA contiene solo constantes'. Las 33 ranuras de 8 bytes a cero (264 B, 39,8%) son la hipotesis alternativa viva, y un campo de puntero a NULL es invisible por construccion para el clasificador."];
+        [f95_sal addObject:@"Las bandas PAC son un SUBPRODUCTO; el titular es la aridad. Se publican ventanas totales Y distintas: con pocas distintas y P(banda) del orden de 6,3e-08 el experimento da cero con probabilidad 99,999% hiciera lo que hiciera el driver."];
+        [f95_sal addObject:@"El peor caso de ejecuciones por selector NO es 12: es 83 para una firma StructIStructO(0|var, variable) muda, de las que las de count0=0 son LINEA BASE. EXPOSICION NUEVA MAXIMA: 13, y 8 para ScalarIScalarO(k,0)."];
+        [f95_sal addObject:@"0xE00002E2 (NotPermitted) no aporta informacion de aridad: puede ser la compuerta kIOUCForegroundOnly con el cuerpo SIN ejecutar, o el propio cuerpo."];
+        [f95_sal addObject:@"El cursor puede perder sus ultimas lineas tras un PANICO: en Darwin fsync() empuja al dispositivo pero no vacia su cache de escritura (eso es F_FULLFSYNC). Contra jetsam o watchdog es fiable; contra un panico queda una incertidumbre de cola de unas pocas lineas que se cruza con el informe panic-full-*.ips."];
+        if (f95_np > 0L) { [f95_sal addObject:[NSString stringWithFormat:@"EN ESTA CORRIDA hubo %ld celdas NotPermitted: su informacion de aridad se perdio.", f95_np]]; }
+        if (f95_noreco > 0L) { [f95_sal addObject:[NSString stringWithFormat:@"EN ESTA CORRIDA hubo %ld filas cuya etapa el pie no reconocio: las cifras POR ETAPA no son fiables; las GLOBALES si.", f95_noreco]]; }
+        for (NSString *f95_s in f95_sal) { q95_emit([NSString stringWithFormat:@"JB95-SALVEDAD: %@", f95_s]); }
+
+        /* ---- paso 6: PUBLICAR. vec95_* lo escribe SOLO el pie; vecS3_pie_* es su espacio.
+         * Ninguna clave lleva NSData ni objetos no representables: blobs y mascaras NO entran
+         * en results ni en ningun checkpoint, porque results es COMPARTIDO con vectores
+         * hermanos y un solo NSData perdido ahi tira el fichero entero.
+         * REGLA QUE GOBIERNA LA SECCION: una cifra NO EVALUADA se publica como -1, JAMAS como
+         * 0. Un cero es "medido y salio cero"; un -1 es "no se midio". Confundirlos es la via
+         * por la que un informe miente sin que nadie mienta.
+         * Las cifras van agrupadas en arrays con su orden documentado en vez de una clave por
+         * numero: results es compartido y cuantas menos claves ocupe este vector, menos
+         * superficie de colision con sus hermanos. */
+        results[@"probe"] = @"JB95_aridad";
+        NSMutableArray *f95_Lpub = [NSMutableArray array], *f95_hpub = [NSMutableArray array];
+        for (int i = 0; i < Q95_SEL31_N; i++) {
+            if ([f95_Lmed containsObject:@((long long)f95_sel31[i])]) { [f95_Lpub addObject:@((int)f95_sel31[i])]; }
+            [f95_hpub addObject:[NSString stringWithFormat:@"S%u=0x%08X", f95_sel31[i], f95_hist[i]]];
+        }
+        long f95_vdis = -1L;
+        if ([q95_window_hashes isKindOfClass:[NSSet class]]) { f95_vdis = (long)[(NSSet *)q95_window_hashes count]; }
+        else if ([q95_window_hashes isKindOfClass:[NSDictionary class]]) { f95_vdis = (long)[(NSDictionary *)q95_window_hashes count]; }
+        long f95_nc = 0L;
+        if ([q95_cands isKindOfClass:[NSArray class]]) { f95_nc = (long)[(NSArray *)q95_cands count]; }
+
+        results[@"vec95_fp_rejilla"] = (q95_fp_grid_hex!=nil)?q95_fp_grid_hex:@"0000000000000000";
+        results[@"vec95_fp_corrida"] = f95_fpc;
+        results[@"vec95_llamadas"]   = @(f95_calls_made);
+        results[@"vec95_admisible"]  = @(f95_admisible);
+        results[@"vec95_oraculo"]    = f95_orac;
+        results[@"vec95_estado_tabla"] = f95_trans;
+        results[@"vec95_L_medido"]   = f95_Lpub;
+        results[@"vec95_L_esperado"] = @[@0,@4,@5,@6,@7,@8,@9,@10];
+        results[@"vec95_fila_historica"] = f95_hpub;
+        results[@"vec95_salvedades"] = f95_sal;
+        /* [celdas_libro, llamadas_libro, saltadas, malformadas, descuadre, plan_fijas, plan_total] */
+        results[@"vec95_libro"] = @[@(f95_cells),@(f95_calls),@(f95_skip),@(f95_mal),@(f95_desc),
+                                    @(F95_PLAN_FIJAS),@(F95_PLAN_TOTAL)];
+        /* [aceptadas, con_capacidad, C7, C2, exito, notpermitted, ipcerror, otros, fuera_de_rango] */
+        results[@"vec95_codigos"] = @[@(f95_acep),@(f95_acep_cap),@(f95_c7),@(f95_c2),@(f95_ok),
+                                      @(f95_np),@(f95_ipc),@(f95_otros),@(f95_oor)];
+        /* [cuerpos_observados, testigos_independientes, bajo_linea_base, canario_roto, canario_celdas] */
+        results[@"vec95_despacho"] = @[@(f95_cuerpos),@(f95_testigos),@(f95_base),@(f95_canary),@(f95_can_cells)];
+        /* [W1,W1_eval, WT,WT_eval, WX,WX_eval, WB,WB_eval, W2,W2_eval, W3p,W3p_eval, W4,W4_eval] */
+        results[@"vec95_testigos"] = @[@(f95_W1),@(f95_W1n),@(f95_WT),@(f95_WTn),@(f95_WX),@(f95_WXn),
+            @(f95_WB),@(f95_WBn),@(f95_W2),@(f95_W2n),@(f95_W3),@(f95_W3n),@(f95_W4),@(f95_W4n)];
+        results[@"vec95_testigos_nota"] = @"Pares (aciertos, evaluadas): sin el denominador, 3 sobre 800 y 3 sobre 3 se leen igual. W3 (la region cambio respecto al veneno) esta RETIRADO: con un solo veneno no puede salir falso, y un testigo que no puede salir falso no es un testigo; lo sustituyen W3' (escalar de salida no nulo) y el predicado escrito(i) <=> leidoA[i]==leidoB[i]. Independientes: W1, WT, WX, WB. Cualificadores de W1 mientras el control de entrega MIG no diga lo contrario: W2, W3', W4.";
+        /* [mediana, maximo, mediana_C7, mediana_C2, mediana_despachadas, umbral_efectivo] en us */
+        results[@"vec95_tiempos_us"] = @[@(f95_mall),@(f95_dmax),@(f95_mc7),@(f95_mc2),@(f95_mdisp),
+                                         @((long long)n95_umbral_us)];
+        /* [fsync_total_ms, fsync_lineas, fsync_us_por_linea, elapsed_ms] */
+        results[@"vec95_coste"] = @[@(f95_fms),@(f95_fsync_lin),@(f95_ful),@(f95_elapsed_ms)];
+        /* [suma, celdas_que_la_alimentaron] para diffB, diffS, beyondB, beyondS y hex_cov */
+        results[@"vec95_diffB"]=@[@(f95_dB),@(f95_dBn)];   results[@"vec95_diffS"]=@[@(f95_dS),@(f95_dSn)];
+        results[@"vec95_beyondB"]=@[@(f95_bB),@(f95_bBn)]; results[@"vec95_beyondS"]=@[@(f95_bS),@(f95_bSn)];
+        results[@"vec95_hexcov"]=@[@(f95_hx),@(f95_hxn)];
+        results[@"vec95_diff_nota"] = @"La suma de diffB es UNA SUMA DE PREFIJOS ANIDADOS sobre celdas que se solapan, NO una longitud escrita. Cada suma lleva su denominador porque sin el un cero medido no se distingue de un cero por omision.";
+        /* [band1, band2, cls3, cls4, cls5, pac1, pac2, ventanas, ventanas_escritas, ventanas_distintas, cola, candidatos, descartados] */
+        results[@"vec95_bandas"] = @[@(f95_b1),@(f95_b2),@(f95_cl3),@(f95_cl4),@(f95_cl5),@(f95_pa1),
+            @(f95_pa2),@(f95_win),@(f95_winw),@(f95_vdis),@(f95_tail),@(f95_nc),@(f95_cands_drop)];
+        results[@"vec95_pac_nota"] = @"LOS CANDIDATOS PAC NO SON ACIERTOS, no alimentan ninguna compuerta y se publican con valor crudo, valor tras el strip, offset, rama y clave de celda en JB95-sig.json. La mascara es | 0xFFFF800000000000 porque en A15/T8110 con paginas de 16 KB la VA de TTBR1 es de 47 bits (TCR_EL1.T1SZ=17) y el bit 47 ES PAC. No existen bestPtr, bestKernPtr ni kaslrSlide, y no se infiere ningun deslizamiento. Las bandas son un SUBPRODUCTO: la pregunta es la aridad.";
+        /* [difiere_AB, difiere_historica, control_s11, e7_difiere_A, e7_difiere_B, ool_kr, sel0_umbral_outB] */
+        results[@"vec95_anomalia"] = @[@((int)n95_difiere_AB_count),@((int)n95_difiere_hist_count),
+            @((int)k95_control_s11),@((int)n95_e7_difiere_a),@((int)n95_e7_difiere_b),
+            @((long long)n95_ool_kr),@((long long)n95_sel0_umbral)];
+        results[@"vec95_ool_kr_nombre"] = ((long long)n95_ool_kr >= 0LL) ? q95_decode((unsigned int)n95_ool_kr) : @"NO_EVALUADO";
+        results[@"vec95_entrega_mig"]   = (k95_mig_entrega!=nil)?k95_mig_entrega:@"NO_EVALUADO";
+        results[@"vec95_fila_historica_procedencia"] = @"devdata/ext/JB90-E.json, registro AppleM2ScalerCSCDriver:t0, 256 selectores por cada uno de los seis tipos. ES DATO DE CONTRASTE Y NO ALIMENTA NINGUNA COMPUERTA: L se deriva de la fila medida en E1 de ESTA corrida.";
+        results[@"vec95_peor_caso_cuerpo_mudo"] = @"Tope de cuerpos OBSERVADOS por selector: 12. Peor caso de un cuerpo MUDO con firma permisiva StructIStructO(0|var, variable): 83 ejecuciones, de las que las de inS=0 son LINEA BASE por el invariante de prefijo clavado. EXPOSICION NUEVA MAXIMA: 13.";
+        results[@"vec95_cobertura_escalar"] = @"28/119 = 23,5% del espacio detectable de ScalarIScalarO (count0 en 0..6 por 'Bad method table', count1 en 0..16 por las ranuras de io_scalar_inband64_t). El 100% solo vale bajo la premisa de tablas con count0+count1 <= 6, y esa premisa va en la misma frase.";
+        results[@"vec95_selector_excluido"] = @((int)q95_fp_excluido);
+        results[@"vec95_selector_excluido_motivo"] = @"El selector 1 quedo excluido por decision explicita del usuario y ninguna etapa lo llama; el rechazo R0 del unico sitio de llamada existe para que un error de edicion futuro no lo cuele. AVISO HONESTO: la razon tecnica heredada es de OTRA CLASE y la clase de este user client no es observable desde el espacio de usuario, asi que el metodo que arranca DMA y bloquea puede ser cualquiera de los ocho. La seguridad de esta corrida no descansa en una lista de numeros prohibidos, que seria teatro, sino en la forma de la llamada y en los topes por selector.";
+
+        /* [bufs_liberados, conns_cerradas] son LLAMADAS HECHAS, no conteos: la lista del motor
+           tiene seis reservas y dos conexiones, y el pie no la duplica porque esa duplicacion
+           ya fue una fuga real de 4160 bytes por pulsacion en este fichero (:86081-86094). */
+        results[@"vecS3_pie_llamadas_hechas"] = @[@(w95_bufs_freed), @(w95_conns_closed)];
+        /* [conn_g1, conn_g2, kr_open_g1, kr_open_g2] */
+        results[@"vecS3_pie_conexiones"] = @[@(f95_conn_g1),@(f95_conn_g2),
+            @((long long)(unsigned int)q95_kr_open_g1),@((long long)(unsigned int)q95_kr_open_g2)];
+        results[@"vecS3_pie_identidad"] = @[(q95_tgt_label!=nil)?q95_tgt_label:@"UNKNOWN",
+            (q95_cls_provider!=nil)?q95_cls_provider:@"<unknown>",
+            (q95_cls_userclient!=nil)?q95_cls_userclient:@"NOT_EVALUATED",
+            (k95_ostype!=nil)?k95_ostype:@"UNKNOWN", (k95_osrelease!=nil)?k95_osrelease:@"UNKNOWN",
+            (k95_panic_dir!=nil)?k95_panic_dir:@"NOT_READABLE",
+            @((int)getpid()), @((long long)q95_boottime_sec)];
+        results[@"vecS3_pie_tuplas_etapa"] = f95_tup;
+        /* [incompletas, excedidas, filas_sin_etapa, corrida_incompleta, tuplas_fiables, frontera] */
+        /* ---- CONTRASTE ENTRE LOS CONTADORES VIVOS Y LOS DERIVADOS DEL LIBRO MAYOR ------
+           El pie deriva TODAS sus cifras releyendo el libro; el motor las cuenta ademas al
+           vuelo. Son dos caminos independientes hasta el mismo numero, y publicar solo uno
+           tira el unico falsador que existe para "el libro perdio filas" y para "el pie
+           clasifica mal". Donde no cuadran, cuadra_* sale 0 y hay que mirar el libro. */
+        long f95_skip_vivo   = (long)q95_skipped_cells;
+        long f95_acep_vivo   = (long)q95_accepted_live_cells;
+        long f95_cap_vivo    = (long)q95_accepted_live_capacity;
+        long f95_diffb_vivo  = (long)q95_ledger_diff_bytes;
+        results[@"vecS3_pie_vivos"]  = @[@(f95_skip_vivo),@(f95_acep_vivo),@(f95_cap_vivo),
+                                         @(f95_diffb_vivo),@(f95_notperm_live)];
+        results[@"vecS3_pie_vivos_nota"] = @"[saltadas, aceptadas_vivas, aceptadas_con_capacidad_vivas, bytes_movidos_en_el_libro, notpermitted_vivas] contados por el MOTOR celda a celda. El pie deriva los suyos releyendo el libro mayor; son dos caminos independientes y una discrepancia dice que el libro perdio filas o que el pie las clasifica mal.";
+        results[@"vecS3_pie_cuadra"] = @[@((f95_skip_vivo == f95_skip) ? 1 : 0),
+                                         @((f95_acep_vivo == f95_acep) ? 1 : 0),
+                                         @((f95_cap_vivo  == f95_acep_cap) ? 1 : 0),
+                                         @((f95_notperm_live == f95_np) ? 1 : 0)];
+        results[@"vecS3_pie_estado_final"] = @[(q95_stage != nil) ? q95_stage : @"NO_EVALUADO",
+                                               @((int)q95_gen)];
+        /* LOS DOS DENOMINADORES, el alcanzable y el teorico, uno al lado del otro: sin el
+           segundo, quien lea 22 de 22 no sabe que la clausura escalar completa son 28. */
+        results[@"vecS3_pie_denominadores"] = @[@(__builtin_popcountll(f95_m22)),
+                                                @(__builtin_popcountll(f95_m28))];
+        results[@"vecS3_pie_denom_nota"] = @"[celdas (k,m) que el plan verde pide, celdas de la clausura teorica k+m<=6]. CERRADO_ESCALAR se decide contra la primera. Con la rejilla de A.8 en E3b' (inS=0, outS en 1..6) las dos cifras COINCIDEN en 28 y el cierre total de la familia escalar vuelve a ser alcanzable; si alguna vez vuelven a separarse es que una etapa dejo de pedir celdas que la clausura si tiene, y entonces el cierre es sobre lo PEDIDO y no sobre la familia.";
+        /* CLAVE PROPIA Y NO vecS3_pie_arnes: esa la pisa diez lineas mas abajo el array de
+           compuertas, y la causa diagnostica de HARNESS_BROKEN -- que es justo lo que este
+           bloque existe para que sobreviva -- desaparecia del fichero de claves. */
+        results[@"vecS3_pie_arnes_causa"]  = f95_causa;
+        results[@"vecS3_pie_plan_fijas"]   = @[@(F95_PLAN_FIJAS), @(f95_plan_fijas_real), @(f95_nL)];
+        results[@"vecS3_pie_plan_nota"]    = @"[plan fijo con |L|=8, plan fijo realizable con la L medida, longitud de L]. Las cuatro etapas de busqueda toman min(|L|,8) columnas: si L sale mas corta ofrecen menos celdas sin que nada haya fallado, y la corrida no es incompleta por eso. f95_incompleta se decide contra la segunda cifra.";
+        results[@"vecS3_pie_wx_dim"] = @[@(f95_wxdim[0]),@(f95_wxdim[1]),@(f95_wxdim[2]),@(f95_wxdim[3])];
+        results[@"vecS3_pie_wx_nota"]= @"Reparto de WX por dimension: [inS, outS, inB, outB]. WX se cuenta como booleano en el par aciertos/evaluadas; aqui esta la familia que lo disparo, que dice CUAL dimension mira el driver. En la corrida verde inB no varia en ninguna celda, de modo que un cero en la tercera posicion no es una medida de que no la mire.";
+        results[@"vecS3_pie_notpriv"] = @(f95_notpriv);
+        results[@"vecS3_pie_etapas"] = @[@(f95_incom),@(f95_exced),@(f95_noreco),@(f95_incompleta),
+            @(f95_tupfia),@((int)w95_frontera_alcanzada)];
+        /* [gate_engine, gate_e1, gate_busq, simbolos, buferes, stop, presupuesto, halt] */
+        results[@"vecS3_pie_arnes"] = @[@((int)q95_gate_engine),@((int)q95_gate_e1),@((int)q95_gate_busq),
+            @(f95_sym),@(f95_bufs),@(f95_stop),@(f95_budget),@(f95_halt)];
+        results[@"vecS3_pie_rechazos"] = @{ @"R0":@(f95_r0), @"R1":@(f95_r1), @"R2":@(f95_r2),
+            @"R3":@(f95_r3), @"R4":@(f95_r4), @"veneno":@(f95_pois), @"veneno_en_base_y_oraculo":@(f95_poisE1),
+            @"congelacion":@(f95_froz), @"presupuesto":@(f95_pres), @"tope":@(f95_tope),
+            @"stop":@(f95_stoprow), @"sin_conexion":@(f95_nocon) };
+        results[@"vecS3_pie_saltadas_vivas"] = @[@((long)w95_saltadas_por_veneno),
+            @((long)w95_saltadas_por_congelacion), @((long)w95_saltadas_por_presupuesto),
+            @((long)w95_saltadas_por_tope)];
+        results[@"vecS3_pie_veredicto_selector"] = f95_ver;
+        results[@"vecS3_pie_hipotesis_selector"] = f95_hip;
+        /* [con_veredicto, identificados, cerrados, congelados, incoherentes] sobre los ocho */
+        results[@"vecS3_pie_sel_resumen"] = @[@(f95_nver),@(f95_nid),@(f95_ncer),@(f95_ncong),@(f95_ninc)];
+        /* Ternas (selector, dim1, dim2) DISTINTAS realmente llamadas, por tipo de shim. "Cero
+           sobre 847 llamadas" seria un denominador que no corresponde a ninguna pregunta: cada
+           shim mira DOS dimensiones e ignora las otras dos, y en la verde inB vale 0 en todas
+           las celdas, asi que ScalarIStructI y StructIStructO quedan poco separados POR
+           CONSTRUCCION. [ScalarIScalarO, ScalarIStructO, ScalarIStructI, StructIStructO] */
+        results[@"vecS3_pie_denominadores"] = @[@((int)[f95_pss count]),@((int)[f95_pso count]),
+            @((int)[f95_psi count]),@((int)[f95_pbb count])];
+        /* [W, W_A, W_B, W_inter, W_solo_A, W_solo_B, first, last, runs, det_A, det_B, det_cruzado] */
+        results[@"vecS3_pie_W"] = @[@((long long)m95_W),@((long long)m95_W_A),@((long long)m95_W_B),
+            @((long long)m95_W_inter),@((long long)m95_W_only_A),@((long long)m95_W_only_B),
+            @((long long)m95_first_off),@((long long)m95_last_off),@((long long)m95_runs),
+            @((int)m95_det_A),@((int)m95_det_B),@((int)m95_det_cross)];
+        /* [lectoras, mudas, desambiguaciones, truncada] */
+        results[@"vecS3_pie_e6"] = @[@((int)m95_lectoras),@((int)m95_mudas),@((int)m95_desamb),@((int)w95_e6_truncada)];
+        results[@"vecS3_pie_e6_rama_selector"] = f95_e6r;
+
+        /* Cada cifra NO EVALUADA lleva SU PROPIA linea y por separado: una linea generica
+           dejaria al lector sin saber CUAL no se midio, que es la diferencia entre un informe
+           y un adorno. */
+        if ((long long)m95_W < 0LL) { q95_emit(@"JB95-PIE: W = -1 NO EVALUADO: la longitud escrita bajo doble veneno no se midio; no es un cero."); }
+        if ((int)m95_det_cross < 0) { q95_emit(@"JB95-PIE: determinismo cruzado = -1 NO EVALUADO: no hubo interseccion que comparar."); }
+        if ((long long)n95_umbral_us < 0LL) { q95_emit(@"JB95-PIE: umbral de tiempo = -1 NO EVALUADO: sin las medianas de E1, WT no pudo evaluarse contra nada."); }
+        if ((int)n95_difiere_AB_count < 0) { q95_emit(@"JB95-PIE: diferencia A/B = -1 NO EVALUADO: la fila base entrelazada no se completo y la anomalia viva del selector 0 sigue sin resolverse."); }
+        if (f95_Lc == 0) { q95_emit(@"JB95-PIE: L medido = conjunto VACIO. Ningun selector dio C2 en E1: o la tabla cambio, o el oraculo no es el que creiamos. No se confunde con NO EVALUADO, porque E1 corrio."); }
+        if ([f95_orac isEqualToString:@"NO_EVALUADO"]) { q95_emit(@"JB95-PIE: oraculo NO EVALUADO: sin el, C2 no significa 'existe' y ninguna cifra de aridad de esta corrida es atribuible."); }
+        if (f95_stop == 1) { q95_emit(@"JB95-PIE: el usuario pulso Detener: las celdas que faltan son NO EVALUADO, no ceros."); }
+        else if (f95_budget == 1) { q95_emit(@"JB95-PIE: presupuesto de reloj agotado: las celdas que faltan son NO EVALUADO, no ceros."); }
+        if (f95_pois > 0L) {
+            q95_emit([NSString stringWithFormat:@"JB95-PIE: %ld celdas saltadas por VENENO HEREDADO (una corrida anterior murio en ellas). No se reintentan solas: desenvenenarlas es decision del usuario, y es la unica forma de que 847 llamadas con riesgo de reinicio sean un experimento y no una apuesta.", f95_pois]);
+        }
+        q95_emit(@"JB95-PIE: para saber en que celda murio el aparato, abre JB95-cursor.log, ve al final y busca la ultima linea PRE que no tenga inmediatamente despues una POST con la misma clave. Si la ultima linea es POST, el aparato no murio en una llamada.");
+
+        results[@"verdict"]       = f95_verdict;
+        results[@"admissibility"] = f95_adm;
+        /* Lo lee la interfaz. Es el numero de selectores cuyo codigo DIFIERE entre la forma A
+           y la forma B en la fila base, que es exactamente la anomalia viva del proyecto: el
+           selector 0 contesto C7 con (0,0,0,0) y C2 con (0,0,0,4096) en dos corridas, y bajo
+           el modelo legado esa diferencia es imposible. -1 es NO EVALUADO y nunca cero. */
+        results[@"anomalies"]     = @((int)n95_difiere_AB_count);
+        q95_emit([NSString stringWithFormat:@"JB95: VEREDICTO %@", f95_verdict]);
+        q95_emit([NSString stringWithFormat:@"JB95: ADMISIBILIDAD %@ (admisible=%d) | %@", f95_adm, f95_admisible, f95_trans]);
+        q95_emit([NSString stringWithFormat:@"JB95: selectores con veredicto=%d de %d (identificados=%d cerrados=%d congelados=%d incoherentes=%d)",
+                  f95_nver, (int)Q95_SEL31_N, f95_nid, f95_ncer, f95_ncong, f95_ninc]);
+        q95_emit(@"JB95: -1 significa NO EVALUADO, nunca cero.");
+        q95_cursor([NSString stringWithFormat:@"FOOT|veredicto|%@|%@|admisible=%d|%@", f95_verdict, f95_adm, f95_admisible, f95_trans]);
+
+        /* ---- JB95-sig.json -------------------------------------------------------------
+         * Se escribe SIEMPRE, aunque no se midiera nada: su ausencia dejaria a la corrida
+         * siguiente arrancando en ABSENT. DOS PASADAS Y EN ESTE ORDEN: pasada 0 los CONTROLES,
+         * filtrados por SELECTOR FUERA DE RANGO, que es un DATO, y no por el prefijo de
+         * `stage`, que es una convencion que una edicion futura puede romper sin darse cuenta;
+         * pasada 1 las que movieron algo. Al reves, una corrida con muchas celdas con
+         * diferencias expulsaria del fichero justo los controles, que son la unica referencia
+         * que garantiza que la proxima corrida tenga contra que comparar.
+         * CAMPO A CAMPO, nunca el registro entero: `ent` es un double y un NaN haria que
+         * +dataWithJSONObject: LANZARA; copiando campo a campo el JSON es representable POR
+         * CONSTRUCCION. El hex solo viaja con diffB > 0: con 847 celdas a 2048 caracteres el
+         * fichero rondaria 1,8 MB escritos de una vez; asi baja a unos 200 KB y el hash FNV
+         * sobre [0,outB) entero, que si va siempre, conserva la comparabilidad. */
+        NSString *f95_sigp = isr_docs_path(@"JB95-sig.json");
+        NSMutableArray *f95_sc_arr = [NSMutableArray array];
+        NSMutableSet *f95_seen = [NSMutableSet set];
+        if ([q95_ledger isKindOfClass:[NSArray class]]) {
+            for (int f95_pass = 0; f95_pass < 2; f95_pass++) {
+                for (id f95_r in (NSArray *)q95_ledger) {
+                    if ([f95_sc_arr count] >= (NSUInteger)Q95_SIG_MAX_CELLS) { break; }
+                    if (![f95_r isKindOfClass:[NSDictionary class]]) { continue; }
+                    NSDictionary *f95_d = (NSDictionary *)f95_r;
+                    if (!f95_call(f95_d)) { continue; }
+                    long long f95_s = f95_n64(f95_d, @"sel", -1LL);
+                    long long f95_db = f95_n64(f95_d, @"diffB", -1LL);
+                    int f95_w1c = f95_num(f95_d, @"W1", -1);
+                    BOOL f95_ctl = (f95_s > 255LL);
+                    BOOL f95_mov = (f95_db > 0LL || f95_n64(f95_d,@"diffS",-1LL) > 0LL || f95_w1c == 1);
+                    if (f95_pass == 0 && !f95_ctl) { continue; }
+                    if (f95_pass == 1 && (f95_ctl || !f95_mov)) { continue; }
+                    NSString *f95_k = f95_str(f95_d, @"key", @"");
+                    if ([f95_k length] == 0 || [f95_seen containsObject:f95_k]) { continue; }
+                    [f95_seen addObject:f95_k];
+                    NSString *f95_krs = f95_str(f95_d, @"kr", @"");
+                    if ([f95_krs length] == 0 && f95_hasn(f95_d, @"kr_raw")) {
+                        f95_krs = [NSString stringWithFormat:@"0x%08X", (unsigned int)f95_n64(f95_d,@"kr_raw",0LL)];
+                    }
+                    [f95_sc_arr addObject:@{
+                        @"target":f95_str(f95_d,@"target",@"UNKNOWN"), @"stage":f95_str(f95_d,@"stage",@""),
+                        @"gen":@(f95_num(f95_d,@"gen",-1)), @"key":f95_k, @"kr":f95_krs,
+                        @"kr_name":f95_str(f95_d,@"kr_name",@""), @"sel":@(f95_s),
+                        @"inS":@(f95_n64(f95_d,@"inS",-1LL)),   @"inB":@(f95_n64(f95_d,@"inB",-1LL)),
+                        @"outS":@(f95_n64(f95_d,@"outS",-1LL)), @"outB":@(f95_n64(f95_d,@"outB",-1LL)),
+                        @"poison":@(f95_num(f95_d,@"poison",-1)),
+                        @"retS":@(f95_n64(f95_d,@"retS",-1LL)), @"retB":@(f95_n64(f95_d,@"retB",-1LL)),
+                        @"dur_us":@(f95_n64(f95_d,@"dur_us",-1LL)), @"diffB":@(f95_db),
+                        @"diffS":@(f95_n64(f95_d,@"diffS",-1LL)),
+                        @"beyondB":@(f95_n64(f95_d,@"beyondB",-1LL)), @"beyondS":@(f95_n64(f95_d,@"beyondS",-1LL)),
+                        @"first":@(f95_n64(f95_d,@"first_off",-1LL)), @"last":@(f95_n64(f95_d,@"last_off",-1LL)),
+                        @"runs":@(f95_n64(f95_d,@"runs",-1LL)), @"hash":f95_str(f95_d,@"hash",@""),
+                        @"hex":(f95_db > 0LL) ? f95_str(f95_d,@"hex",@"") : @"",
+                        @"hex_cov":@(f95_n64(f95_d,@"hex_cov",-1LL)), @"canary":@(f95_num(f95_d,@"canary",0)),
+                        @"base":@(f95_num(f95_d,@"bajo_linea_base",-1)), @"W1":@(f95_w1c),
+                        @"W2":@(f95_num(f95_d,@"W2",-1)), @"W3p":@(f95_w3p(f95_d)),
+                        @"W4":@(f95_num(f95_d,@"W4",-1)), @"WB":@(f95_num(f95_d,@"WB",-1)),
+                        @"WT":@(f95_num(f95_d,@"WT",-1)), @"WX":@(f95_num(f95_d,@"WX",-1)) }];
+                }
+            }
+        }
+        /* Los candidatos PAC se persisten AQUI y no en results: un candidato sin offset, sin
+           valor crudo y sin rama no es atribuible a nada. Los u64 van como CADENAS hex porque
+           por encima de 2^53 no sobreviven un viaje por JSON. */
+        NSMutableArray *f95_cpub = [NSMutableArray array];
+        if ([q95_cands isKindOfClass:[NSArray class]]) {
+            for (id f95_c in (NSArray *)q95_cands) {
+                if (![f95_c isKindOfClass:[NSDictionary class]]) { continue; }
+                if ([f95_cpub count] >= (NSUInteger)Q95_CAND_MAX) { break; }
+                NSDictionary *f95_cd = (NSDictionary *)f95_c;
+                [f95_cpub addObject:@{ @"key":f95_str(f95_cd,@"key",@""), @"off":@(f95_num(f95_cd,@"off",-1)),
+                    @"raw":f95_str(f95_cd,@"raw",@""), @"stripped":f95_str(f95_cd,@"stripped",@""),
+                    @"branch":@(f95_num(f95_cd,@"branch",-1)) }];
+            }
+        }
+        NSDictionary *f95_sig = @{
+            @"schema":@1, @"vector":@"JB95_aridad", @"fp_literal":@"JB95|v1",
+            @"fp_rejilla":(q95_fp_grid_hex!=nil)?q95_fp_grid_hex:@"0000000000000000",
+            @"fp_corrida":f95_fpc, @"pid":@((int)getpid()),
+            @"boottime_sec":@((long long)q95_boottime_sec),
+            @"ostype":(k95_ostype!=nil)?k95_ostype:@"UNKNOWN",
+            @"osrelease":(k95_osrelease!=nil)?k95_osrelease:@"UNKNOWN",
+            @"target":(q95_tgt_label!=nil)?q95_tgt_label:@"UNKNOWN",
+            @"provider":(q95_cls_provider!=nil)?q95_cls_provider:@"<unknown>",
+            @"userclient":(q95_cls_userclient!=nil)?q95_cls_userclient:@"NOT_EVALUATED",
+            @"selector_excluido":@((int)q95_fp_excluido), @"oraculo":f95_orac, @"L_medido":f95_Lpub,
+            @"entrega_mig":(k95_mig_entrega!=nil)?k95_mig_entrega:@"NO_EVALUADO",
+            @"estado_tabla":f95_trans, @"verdict":f95_verdict, @"admissibility":f95_adm,
+            @"admisible":@(f95_admisible), @"llamadas":@(f95_calls_made), @"celdas_libro":@(f95_cells),
+            @"aceptadas":@(f95_acep), @"inexistentes_c7":@(f95_c7), @"cuerpos":@(f95_cuerpos),
+            @"testigos":@(f95_testigos), @"veredicto_por_selector":f95_ver,
+            @"tuplas_etapa":f95_tup, @"salvedades":f95_sal,
+            @"cells":f95_sc_arr, @"pac_candidates":f95_cpub };
+        /* Los tres pasos en este orden: isr_checkpoint tira el BOOL de writeToFile: y ni
+           escribe si la serializacion devolvio nil, asi que un fileExistsAtPath: a secas
+           certificaria con un 1 el fichero de la corrida ANTERIOR. Borrar primero convierte la
+           comprobacion en lo que dice ser. El riesgo de borrar y no poder escribir es el
+           correcto: deja a la corrida siguiente en ABSENT, que es NO EVALUADO. */
+        int f95_sigw = 0;
+        if ([NSJSONSerialization isValidJSONObject:f95_sig]) {
+            [[NSFileManager defaultManager] removeItemAtPath:f95_sigp error:nil];
+            isr_checkpoint(@"JB95-sig.json", f95_sig);
+            f95_sigw = [[NSFileManager defaultManager] fileExistsAtPath:f95_sigp] ? 1 : 0;
+        } else {
+            isr_append_log(@"JB95-aridad.log", @"SIG SALTADA: el diccionario de firmas no es JSON-representable");
+        }
+        results[@"vecS3_pie_sig"] = @[@(f95_sigw), @((int)[f95_sc_arr count]), @((int)[f95_cpub count])];
+        q95_emit([NSString stringWithFormat:@"JB95: JB95-sig.json escrita=%d celdas=%d candidatos=%d",
+                  f95_sigw, (int)[f95_sc_arr count], (int)[f95_cpub count]]);
+
+        /* ---- JB95-keys.json: checkpoint filtrado por prefijo ---------------------------
+         * isr_checkpoint serializa lo que se le da, y un solo valor no representable dejado en
+         * el diccionario COMPARTIDO por cualquier vector hermano perderia el fichero entero,
+         * que es justo el registro que un panico dejaria. Este filtra por los cuatro prefijos
+         * del reparto y sobrevive a eso. */
+        NSMutableDictionary *f95_keys = [NSMutableDictionary dictionary];
+        for (NSString *f95_k in [results allKeys]) {
+            if (![f95_k isKindOfClass:[NSString class]]) { continue; }
+            if ([f95_k hasPrefix:@"vec95_"] || [f95_k hasPrefix:@"vecS1_"] ||
+                [f95_k hasPrefix:@"vecS2_"] || [f95_k hasPrefix:@"vecS3_"]) { f95_keys[f95_k] = results[f95_k]; }
+        }
+        f95_keys[@"probe"] = @"JB95_aridad";
+        f95_keys[@"verdict"] = f95_verdict;
+        f95_keys[@"admissibility"] = f95_adm;
+        isr_checkpoint(@"JB95-keys.json", f95_keys);
+
+        isr_append_log(@"JB95-aridad.log", [NSString stringWithFormat:
+            @"VEREDICTO: %@ | %@ | admisible=%d | %@", f95_verdict, f95_adm, f95_admisible, f95_trans]);
+        isr_append_log(@"JB95-aridad.log", [NSString stringWithFormat:
+            @"CIERRE: llamadas=%ld celdas=%ld aceptadas=%ld cuerpos=%ld testigos=%ld oraculo=%@ L=%d fp_corrida=%@",
+            f95_calls_made, f95_cells, f95_acep, f95_cuerpos, f95_testigos, f95_orac, f95_Lc, f95_fpc]);
+        isr_append_log(@"JB95-aridad.log", @"===== JB95 aridad: fin =====");
+        isr_checkpoint(@"JB95-aridad-checkpoint.json", results);
+        q95_cursor(@"FOOT|fin|cursor cerrado por el pie");
+
+        /* Esta linea va por log() y NO por el emisor a proposito: el emisor se calla al llegar
+           a su tope, y la marca de cierre que la interfaz espera no puede depender de cuantas
+           lineas se emitieron antes. */
+        log(@"JB95: [OK] Completado.");
+        done(results);
+    });
+}

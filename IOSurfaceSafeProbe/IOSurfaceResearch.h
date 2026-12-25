@@ -666,5 +666,23 @@ void iosurface_kaslr_bytes(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done)
 /// selector asincrono, ningun mapeo. Un hilo. Compilado arm64, no arm64e.
 void iosurface_scaler_bytes(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB95 - Aridad95: la tabla de despacho de AppleM2ScalerCSCDriver tipo 0 no es un producto de
+/// cuatro dimensiones sino la UNION DE CUATRO MALLAS 2-D: cada uno de los cuatro shims de
+/// IOUserClient::externalMethod comprueba EXACTAMENTE DOS dimensiones e ignora las otras dos.
+/// Mide esa union sobre los 31 selectores de la fila base SIN EL 1 (CVE-2025-43510:
+/// user_transform_surface arranca el hardware y BLOQUEA esperando la interrupcion de fin de
+/// DMA), y responde a la anomalia viva del proyecto: el selector 0 contesto 0xE00002C7 con
+/// forma (0,0,0,0) y 0xE00002C2 con forma (0,0,0,4096).
+/// NO EXISTE UN MODO "SOLO ARIDAD": acertar la aridad ES ejecutar el cuerpo del metodo, porque
+/// el shim hace func = method->func y despacha. Las 226 primeras celdas llevan inS, inB y outS
+/// clavados a cero y por tanto no abren ni un punto de aridad nuevo (las dos familias de
+/// comando deciden por (inS,outS) y por (inS,inB), y ninguna consulta outB); de la frontera en
+/// adelante, E4, E5a y E3c SI abren aridad y ejecutan cuerpos. La envolvente es un unico sitio
+/// de llamada con dieciocho rechazos, cuatro topes por selector, congelacion tras el primer
+/// testigo y cursor con fsync antes y despues de cada llamada.
+/// Solo lectura en el sentido de IOKit: ninguna IOConnectSetCFProperty, ningun IOConnectMapMemory,
+/// ninguna llamada asincrona, ningun mapeo. UN SOLO HILO. Compilado arm64, no arm64e.
+void iosurface_scaler_arity(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
