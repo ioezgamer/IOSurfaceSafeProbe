@@ -600,6 +600,8 @@ struct ResearchView: View {
          { log, done in iosurface_kaslr_surface({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("recover91", "Rec91", "tray.and.arrow.down", "JB91: Recuperacion — escaner publicado + releer lo ya medido + blob entitlements + hojas sysctl con contenido + identidad por registro + controles sandbox",
          { log, done in iosurface_kaslr_recover({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("bytes93", "Bytes93", "doc.text.magnifyingglass", "JB93: Bytes - veneno y diferencia sobre IOSurfaceRoot: rejilla de aridad, determinismo con doble veneno, comparacion entre procesos, control positivo fuera de IOKit",
+         { log, done in iosurface_kaslr_bytes({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {

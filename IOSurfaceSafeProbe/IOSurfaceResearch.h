@@ -647,5 +647,13 @@ void iosurface_kaslr_surface(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
 /// IOConnectCallMethod, ningun AGX/AppleCLCD2, ninguna escritura.
 void iosurface_kaslr_recover(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB93 - Bytes: primer vector del proyecto que compara BYTES y no codigos de retorno.
+/// Envenena cada bufer de salida antes de cada llamada, barre la TRIPLETA de aridad sobre
+/// IOSurfaceRoot tipo 0, repite en el mismo proceso con dos venenos distintos, y compara
+/// las firmas contra la corrida anterior. Control positivo FUERA de IOKit (sysctlbyname):
+/// certifica el detector, no el canal. Solo lectura: ninguna escritura, ningun set_value,
+/// ningun selector asincrono. Un hilo. Compilado arm64, no arm64e.
+void iosurface_kaslr_bytes(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
