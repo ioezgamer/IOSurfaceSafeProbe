@@ -602,6 +602,8 @@ struct ResearchView: View {
          { log, done in iosurface_kaslr_recover({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("bytes93", "Bytes93", "doc.text.magnifyingglass", "JB93: Bytes - veneno y diferencia sobre IOSurfaceRoot: rejilla de aridad, determinismo con doble veneno, comparacion entre procesos, control positivo fuera de IOKit",
          { log, done in iosurface_kaslr_bytes({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("scaler94", "Scaler94", "ruler", "JB94: Scaler - doble veneno sobre el unico canal con bytes (AppleM2ScalerCSCDriver sel 11): W por union de 0xAA y 0x55, determinismo cruzado, sonda de existencia 0..31 sin el selector 1",
+         { log, done in iosurface_scaler_bytes({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {

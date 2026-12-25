@@ -655,5 +655,16 @@ void iosurface_kaslr_recover(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull don
 /// ningun selector asincrono. Un hilo. Compilado arm64, no arm64e.
 void iosurface_kaslr_bytes(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB94 - Scaler: doble veneno sobre el UNICO canal del proyecto que ha movido bytes,
+/// AppleM2ScalerCSCDriver tipo 0 selector 11. Mide la longitud escrita W por UNION de las
+/// mascaras de 0xAA y de 0x55, que es lo que JB93 no pudo hacer: midio solo con 0xAA, asi
+/// que su 664 es una COTA INFERIOR y no una longitud. Responde ademas si el contenido es
+/// determinista bajo los dos venenos, y barre los selectores 0..31 SIN EL 1 (CVE-2025-43510:
+/// user_transform_surface construye un IODMACommand, arranca el hardware y BLOQUEA esperando
+/// la interrupcion de fin de DMA). Control positivo FUERA de IOKit (sysctlbyname): certifica
+/// el detector, no el canal. Solo lectura: ninguna escritura, ninguna propiedad, ningun
+/// selector asincrono, ningun mapeo. Un hilo. Compilado arm64, no arm64e.
+void iosurface_scaler_bytes(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
