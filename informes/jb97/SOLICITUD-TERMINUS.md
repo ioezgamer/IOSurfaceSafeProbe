@@ -190,11 +190,14 @@ Checks I ran on the result:
 - 87:14 = 6.21:1 against the `v1 >= 2*v2` criterion, and 87 >= `MIN_VOTES`
 - `static_kernel_base` matches the value read independently from the IPSW load commands
 
-### One correction to `kaslr_slide.c`
+### Note: an earlier draft claimed a defect here. It was wrong.
 
-The comment around `kaslr_slide.c:258-260` assumes `kern.uuid` cannot be read from an iOS app,
-which is why the `kern.version` fallback exists. **On iOS 27.0 / A15 it reads fine** — the run
-above printed the UUID and validation took the strong path; the fallback was not used.
+A previous version said `kern.uuid` reads fine on iOS 27.0 / A15, contradicting the comment at
+`kaslr_slide.c:258-260`. That was our misreading: the UUID printed by the run is `kc_uuid` at
+line 788, parsed from com.apple.kernel's `LC_UUID` inside the kernelcache file, not from the
+sysctl. Reading `sysctlbyname("kern.uuid", ...)` directly from an app on this device and build
+fails, exactly as the comment says. The run validated through the `kern.version` fallback, as
+designed. No correction is needed.
 
 ### The LZFSE disclosure is still open on 27.0 / A15
 

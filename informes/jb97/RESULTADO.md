@@ -28,15 +28,26 @@ barre.
 **El voto gano con holgura.** 87 apoyos contra 14 del segundo, razon 6,21 a 1, cuando el
 criterio exige 2 a 1 y un minimo de 12 palabras distintas. No fue un empate resuelto por poco.
 
-**El kernelcache era el del kernel en ejecucion, por el camino fuerte.** `kern.uuid` devolvio
-`DC15DBFE-CEAA-3968-BF5F-C5B5C3587577`, identico al UUID leido del IPSW.
+**El kernelcache era el del kernel en ejecucion, validado por el respaldo de kern.version.**
+La corrida imprimio `DC15DBFE-CEAA-3968-BF5F-C5B5C3587577`, identico al UUID leido del IPSW.
 
-## Un detalle que corrige al propio Terminus
+## CORRECCION: aqui se afirmo algo falso
 
-`kaslr_slide.c:258-260` dice que `kern.uuid` no se puede leer desde una app de iOS, y por eso
-lleva un respaldo que busca la cadena de `kern.version` dentro del cache. En iOS 27.0 sobre
-A15 **si se lee**: la corrida imprimio el UUID. La validacion uso el camino fuerte y el respaldo
-no hizo falta.
+La version anterior de este documento decia que `kern.uuid` si se lee desde una app en iOS 27.0
+sobre A15, y que eso corregia el comentario de `kaslr_slide.c:258-260`. **Es falso.**
+
+La linea que imprimio el UUID es `kaslr_slide.c:788`, y lo que imprime es `kc_uuid`, que sale de
+parsear el `LC_UUID` de com.apple.kernel DENTRO DEL FICHERO del kernelcache (linea ~237). El
+`(kern.uuid)` de ese printf es una etiqueta que explica a que valor corresponde, como aclara el
+comentario de la linea 119: "The UUID taken is com.apple.kernel's own LC_UUID, which is what
+kern.uuid reports". La lectura real del sysctl es la linea 283, en `want`, y esa no se imprime.
+
+La pestana Kernel de la app lee `sysctlbyname("kern.uuid", ...)` directamente, en este aparato y
+este build, y **falla**: la pantalla lo marca como "no se pudo medir" y cae a comparar por build.
+Esa es la prueba directa.
+
+El comentario de Terminus es correcto. La corrida de JB97 sigue siendo valida: tomo el respaldo
+por `kern.version`, que es exactamente el camino que sus autores disenaron para este caso.
 
 ## Los numeros de la corrida
 
