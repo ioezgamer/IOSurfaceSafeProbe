@@ -168,7 +168,7 @@ struct TweaksView: View {
 
             if !gp.mensaje.isEmpty {
                 Text(gp.mensaje).font(.caption)
-                    .foregroundStyle(gp.alcanzable ? .secondary : .orange)
+                    .foregroundStyle(gp.alcanzable ? Color.secondary : Color.orange)
             }
 
             if gp.estados.isEmpty {
