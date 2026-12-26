@@ -82,6 +82,11 @@ class GestaltManager: ObservableObject {
     @Published var isImmutable = false
     @Published var cacheDataPatchInfo = ""
     @Published var mgDiagText = ""
+    /// Cierto cuando la app no tiene concedido ningun contenedor de App Group. Sin el,
+    /// wq_grant no puede abrir el plist y TODA esta pantalla es inoperante: la firma de
+    /// SideStore con Apple ID gratuito no concede los grupos group.1669a1048b00156e.X que
+    /// pide el fichero de entitlements, que son los de FlareStore.
+    @Published var sinAppGroup = false
 
     private let knownPaths = [
         "/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist",
@@ -269,9 +274,12 @@ class GestaltManager: ObservableObject {
 
     func loadGestalt() {
         guard wq_app_group() != nil else {
-            statusMessage = "No App Group container — install via FlareStore (needs group.1669a1048b00156e.X)"
+            sinAppGroup = true
+            gestaltAccessible = false
+            statusMessage = "Sin contenedor de App Group: esta pantalla no puede funcionar en esta instalacion."
             return
         }
+        sinAppGroup = false
         isLoading = true
         statusMessage = "Granting access to MobileGestalt..."
         lastError = ""
@@ -577,7 +585,9 @@ class GestaltManager: ObservableObject {
                    ) as? [String: Any],
                    let verifyExtra = verifyDict["CacheExtra"] as? [String: Any] {
                     for state in toWrite {
-                        if verifyExtra[state.tweak.key] != nil { verified += 1 }
+                        if Self.mismoValor(verifyExtra[state.tweak.key], state.currentValue) {
+                            verified += 1
+                        }
                     }
                 }
 
@@ -597,6 +607,17 @@ class GestaltManager: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Compara dos valores de plist.
+    ///
+    /// Antes la verificacion solo miraba que la clave EXISTIERA, de modo que una clave que ya
+    /// estaba con el valor viejo contaba como escritura correcta y el recuento "(N ok)" salia
+    /// inflado. Ahora se compara el valor.
+    private static func mismoValor(_ leido: Any?, _ escrito: Any?) -> Bool {
+        if leido == nil && escrito == nil { return true }
+        guard let a = leido as? NSObject, let b = escrito as? NSObject else { return false }
+        return a.isEqual(b)
     }
 
     // MARK: - CacheData Gate Flag Patching

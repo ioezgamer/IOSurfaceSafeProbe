@@ -48,4 +48,26 @@ if [ "$TAM" -ne "$ESPERADO" ]; then
 fi
 echo "kernelcache.lzfse = $TAM bytes"
 
+# 3. Iconos alternativos. CFBundleIcons > CFBundleAlternateIcons lo genera actool a partir de
+#    las claves ASSETCATALOG_COMPILER_* de project.yml. Si alguien renombra un .appiconset, o
+#    la lista de ALTERNATE_APPICON_NAMES se desincroniza de las carpetas que hay en
+#    Assets.xcassets, actool NO falla: simplemente no emite la entrada, y entonces
+#    setAlternateIconName: devuelve error en el telefono y la seccion de iconos queda muerta
+#    sin que nada lo avise antes. Es el mismo modo de fallo que el del bloque 1.
+#    No se inyecta a mano: Apple dice expresamente que esas claves no se editan. Si falta, es
+#    que la configuracion del catalogo esta mal y hay que arreglarla ahi.
+ESPERADOS="AppIconRojo AppIconVerde AppIconAmbar AppIconSigilo"
+if ! plutil -extract CFBundleIcons.CFBundleAlternateIcons xml1 -o - "$PLIST" >/dev/null 2>&1; then
+  echo "FALLO: el bundle no lleva CFBundleIcons.CFBundleAlternateIcons"
+  echo "       revisa ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES en project.yml"
+  exit 1
+fi
+for NOMBRE in $ESPERADOS; do
+  if ! plutil -extract "CFBundleIcons.CFBundleAlternateIcons.$NOMBRE.CFBundleIconName" raw "$PLIST" >/dev/null 2>&1; then
+    echo "FALLO: falta el icono alternativo $NOMBRE en el Info.plist del bundle"
+    exit 1
+  fi
+  echo "icono alternativo $NOMBRE = ok"
+done
+
 echo "bundle preparado y verificado: $APP"

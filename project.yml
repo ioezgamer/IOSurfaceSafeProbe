@@ -29,6 +29,13 @@ targets:
         # importa kaslr97.h del subdirectorio kaslr/. Ninguna de las dos resuelve con las
         # rutas por defecto cuando el fichero vive en una subcarpeta del target.
         HEADER_SEARCH_PATHS: "$(SRCROOT)/IOSurfaceSafeProbe $(SRCROOT)/IOSurfaceSafeProbe/kaslr"
+        # Iconos alternativos. actool genera CFBundleIcons > CFBundleAlternateIcons en el
+        # Info.plist sintetizado a partir de estas tres claves; Apple dice expresamente que
+        # esas claves no se editan a mano, asi que NO hay INFOPLIST_KEY_* para ellas.
+        # El nombre que se le pasa a setAlternateIconName: es el del .appiconset, letra por letra.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconRojo AppIconVerde AppIconAmbar AppIconSigilo"
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: "YES"
         INFOPLIST_KEY_CFBundleDisplayName: "CacheWipe"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
         INFOPLIST_KEY_UILaunchScreen_Generation: "YES"

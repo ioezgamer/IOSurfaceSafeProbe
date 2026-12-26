@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TweaksView: View {
     @StateObject private var gestalt = GestaltManager.shared
+    @ObservedObject private var iconos = AppIconManager.shared
     @State private var searchText = ""
     @State private var showApplyConfirm = false
     @State private var showRestoreConfirm = false
@@ -19,12 +20,15 @@ struct TweaksView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    iconosCard
                     headerCard
                     diagnosticCard
                     if gestalt.gestaltAccessible {
                         applyBar
                         searchBar
                         tweaksList
+                    } else if gestalt.sinAppGroup {
+                        sinAppGroupCard
                     } else if !gestalt.isLoading {
                         loadPrompt
                     }
@@ -80,7 +84,10 @@ struct TweaksView: View {
                     }
                 }
             }
-            .onAppear { gestalt.loadGestalt() }
+            .onAppear {
+                iconos.refrescar()
+                gestalt.loadGestalt()
+            }
             .overlay { loadingOverlay }
             .confirmationDialog("Apply Changes?", isPresented: $showApplyConfirm, titleVisibility: .visible) {
                 Button("Apply \(pendingCount) tweaks", role: .destructive) {
@@ -88,7 +95,7 @@ struct TweaksView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This modifies the MobileGestalt cache. A backup will be created automatically. Reboot required to take effect.")
+                Text("Modifica la cache de MobileGestalt. Se guarda copia de seguridad y hace falta reiniciar.\n\nAVISO: el plist se reescribe entero y se marca inmutable. Si queda mal, el resultado tipico es un bucle de arranque del que solo se sale restaurando el aparato. Ten una copia del telefono antes de aplicar nada.")
             }
             .confirmationDialog("Restore Backup?", isPresented: $showRestoreConfirm, titleVisibility: .visible) {
                 Button("Restore Original", role: .destructive) {
@@ -137,6 +144,109 @@ struct TweaksView: View {
     }
 
     // MARK: - Header
+
+    // MARK: - Icono de la app
+    //
+    // Unica via de personalizacion de esta pantalla que esta soportada del todo por Apple:
+    // no depende de ningun fallo y no se rompe cuando Apple parchea nada. Va la primera, y
+    // separada de la de MobileGestalt, porque son cosas distintas: gestalt NO toca iconos.
+    private var iconosCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "app.badge.checkmark")
+                    .font(.title3)
+                    .foregroundStyle(.purple)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Icono de la app")
+                        .font(.headline)
+                    Text("API publica de Apple. Cambia solo el icono de CacheWipe.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            if iconos.soportado {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(AppIconManager.opciones) { op in
+                            Button {
+                                iconos.aplicar(op.asset)
+                            } label: {
+                                VStack(spacing: 6) {
+                                    Image(op.miniatura)
+                                        .resizable()
+                                        .frame(width: 60, height: 60)
+                                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                                .strokeBorder(
+                                                    iconos.estaPuesto(op) ? Color.accentColor : Color.clear,
+                                                    lineWidth: 3
+                                                )
+                                        }
+                                    Text(op.nombre)
+                                        .font(.caption2.weight(iconos.estaPuesto(op) ? .bold : .regular))
+                                    Text(op.detalle)
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                .frame(width: 78)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(iconos.cambiando)
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                }
+
+                Label("iOS saca una alerta al cambiar el icono. Es del sistema: no se puede quitar sin API privada, y no la usamos.",
+                      systemImage: "info.circle")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                if !iconos.ultimoError.isEmpty {
+                    Label(iconos.ultimoError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
+            } else {
+                Label("Este aparato no admite iconos alternativos.", systemImage: "xmark.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding()
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+    }
+
+    // Se pinta cuando la app no tiene contenedor de App Group. Antes, en ese caso, la vista
+    // caia en loadPrompt y ofrecia un boton de cargar que no podia funcionar nunca.
+    private var sinAppGroupCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Los tweaks de MobileGestalt no estan disponibles", systemImage: "lock.slash")
+                .font(.headline)
+                .foregroundStyle(.orange)
+            Text("La app no tiene concedido ningun contenedor de App Group, asi que no puede abrir com.apple.MobileGestalt.plist. No es cosa de tu version de iOS.")
+                .font(.caption)
+            Text("El fichero de entitlements pide los grupos group.1669a1048b00156e.X, que son los de FlareStore. Al instalar por SideStore con un Apple ID gratuito, esos grupos no se conceden.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Divider()
+            Label("El icono de la app, arriba, si funciona: va por API publica y no depende de nada de esto.", systemImage: "checkmark.circle")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding()
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+    }
 
     private var headerCard: some View {
         VStack(spacing: 14) {
