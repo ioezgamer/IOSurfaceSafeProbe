@@ -171,7 +171,7 @@ struct TweaksView: View {
                 if br.corriendo { ProgressView() }
             }
 
-            Text("El teclado del marcador se encontro buscando el nombre TelephonyUI. Para encontrar mas objetivos hay que saber que nombres buscar, asi que esto cataloga lo que hay de verdad: que formas de ruta concede la fuga, que grupos de sistema responden, y que carpetas viven en las Library/Caches de los 373 contenedores. No escribe nada.")
+            Text("El primer barrido corrigio dos cosas: la fuga NO se limita a Library/Caches (concede tambien Preferences, Documents, tmp y la Library entera), y los contenedores se identifican solos porque Library/Caches/<bundleid> lleva el nombre de la app dentro. Este barrido mide ademas la ESCRITURA aparte de la concesion, que no es lo mismo, y busca tres objetivos concretos que salieron de la investigacion. No escribe nada.")
                 .font(.caption).foregroundStyle(.secondary)
 
             if br.corriendo {

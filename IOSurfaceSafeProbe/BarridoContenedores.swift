@@ -1,18 +1,24 @@
 //
 //  BarridoContenedores.swift
-//  Que hay dentro de las hojas de contenedor que esta fuga SI concede.
+//  Que hay de verdad dentro de los contenedores que esta fuga concede.
 //
-//  De donde sale: el teclado del marcador funciono escribiendo en
-//  <contenedor Telefono>/Library/Caches/TelephonyUI-10. Ese contenedor se localizo por
-//  CONTENIDO, buscando el nombre TelephonyUI, porque la identidad de los contenedores no se
-//  puede leer (getxattr necesita recorrer el padre y el padre no se concede).
+//  LO QUE MIDIO EL APARATO EN EL PRIMER BARRIDO, y que corrigio dos suposiciones mias:
 //
-//  Asi que para encontrar mas objetivos hay que saber que NOMBRES buscar. Este barrido no
-//  supone ninguno: recorre los 373 contenedores, pide su hoja Library/Caches, y cuenta que
-//  nombres de carpeta aparecen dentro y en cuantos contenedores. Lo que salga es el catalogo
-//  real de este aparato.
+//  1. La fuga NO se limita a Library/Caches. Sobre doce contenedores dieron concesion y
+//     existencia: Library/Caches, Library/Preferences, Library, Documents y tmp, los cinco 12/12,
+//     y Library/Application Support 5/12. Yo llevaba toda la sesion operando sobre "solo Caches".
 //
-//  NO ESCRIBE NADA. Solo concede, lista y cuenta.
+//  2. La identidad de los contenedores NO hacia falta pedirsela a getxattr. Library/Caches/<bundleid>
+//     es el directorio de cache estandar de una app, asi que cada contenedor se nombra a si mismo
+//     desde dentro. Es el mismo truco que delato al Telefono por TelephonyUI, generalizado.
+//     Samae identifica el Telefono asi (DialerThemeStore.swift:98-108) y Facet identifica CarPlay
+//     asi (CarPlayWallpaperStore.swift:46-57).
+//
+//  OJO CON LA PALABRA "CONCEDE". El barrido anterior daba por bueno wq_grant + la ruta existe, que
+//  no es lo mismo que poder escribir. Aqui se mide access(W_OK) aparte y se informa aparte. Lo
+//  unico que se sabe escribible de verdad es TelephonyUI-10, porque se escribio y se verifico.
+//
+//  NO ESCRIBE NADA.
 //
 
 import Foundation
@@ -21,13 +27,9 @@ import Darwin
 @MainActor
 final class BarridoContenedores: ObservableObject {
 
-    /// Formas de ruta hoja que se prueban dentro de un contenedor, para ver cuales autoriza
-    /// la fuga. Solo se sabe de Library/Caches; el resto son candidatas a medir.
     static let formas = ["Library/Caches", "Library/Preferences", "Library",
-                         "Documents", "tmp", "Library/Application Support"]
+                         "Library/Application Support", "Documents", "tmp", ""]
 
-    /// Nombres de grupo de sistema que se prueban. Solo mobilegestaltcache esta confirmado;
-    /// los demas son candidatos, y el que conceda sera un hallazgo, no una suposicion.
     static let grupos = [
         "systemgroup.com.apple.mobilegestaltcache",
         "systemgroup.com.apple.configurationprofiles",
@@ -35,24 +37,56 @@ final class BarridoContenedores: ObservableObject {
         "systemgroup.com.apple.mobileactivationd",
         "systemgroup.com.apple.nsurlstoragedresources",
         "systemgroup.com.apple.icloud.findmydevice.managed",
+        "systemgroup.com.apple.lsd.iconscache",
         "systemgroup.com.apple.lowpowermode",
-        "systemgroup.com.apple.coretelephony.identities",
     ]
 
+    /// Objetivos concretos que la investigacion senalo, para buscarlos por contenido.
+    /// Cada uno dice que herramienta real lo escribe y por que mecanismo, para no repetir
+    /// el error de dar por alcanzable algo que otro alcanza con otro escape.
+    struct Objetivo {
+        let sub: String
+        let que: String
+        let fuente: String
+    }
+    static let objetivos = [
+        Objetivo(sub: "Library/SplashBoard/Snapshots",
+                 que: "Imagen de lanzamiento (splash) y tarjeta del conmutador",
+                 fuente: "GestaltX, por worse_query"),
+        Objetivo(sub: "Library/Caches/MappedImageCache/com.apple.CarPlayApp.wallpaper-images",
+                 que: "Fondo de pantalla de CarPlay (.cpbitmap)",
+                 fuente: "Facet, por hotd0g"),
+        Objetivo(sub: "Library/Application Support/PRBPosterExtensionDataStore",
+                 que: "Fondos y posters de PosterBoard",
+                 fuente: "Samae, por hotd0g"),
+    ]
+
+    struct RutaApp: Identifiable, Hashable {
+        let id: String
+        let entradas: Int
+        let escribible: Bool
+    }
+
+    struct AppIdentificada: Identifiable {
+        let id: String
+        let ruta: String
+        var rutas: [RutaApp] = []
+        var objetivos: [String] = []
+    }
+
     struct Hallazgo: Identifiable {
-        let id: String        // nombre de la carpeta
-        var enCuantos: Int    // en cuantos contenedores aparece
-        var ficheros: Int     // ficheros sueltos contados en la primera aparicion
+        let id: String
+        var enCuantos: Int
+        var ficheros: Int
         var png: Int
-        var ejemplo: String   // ruta completa de una aparicion
+        var ejemplo: String
     }
 
     @Published private(set) var corriendo = false
     @Published private(set) var progreso = 0.0
     @Published private(set) var estado = ""
     @Published private(set) var hallazgos: [Hallazgo] = []
-    @Published private(set) var formasOK: [String] = []
-    @Published private(set) var gruposOK: [String] = []
+    @Published private(set) var apps: [AppIdentificada] = []
     @Published private(set) var informe = ""
 
     func barrer(contenedores: [String]?) {
@@ -66,94 +100,134 @@ final class BarridoContenedores: ObservableObject {
         estado = "Arrancando..."
 
         Task.detached(priority: .userInitiated) {
-            // 1. Que formas de ruta hoja concede la fuga, probadas sobre los primeros
-            //    contenedores por si una sola fuera atipica.
-            var formasBuenas: [String] = []
+            let fm = FileManager.default
+
+            // 1. Formas de ruta, midiendo concesion, existencia y escritura por separado.
+            var formas: [String] = []
             for forma in Self.formas {
-                var ok = 0
+                var existe = 0, escribe = 0
                 for c in lista.prefix(12) {
-                    let r = c + "/" + forma
+                    let r = forma.isEmpty ? c : c + "/" + forma
                     var st = stat()
-                    if wq_grant(r) && lstat(r, &st) == 0 { ok += 1 }
+                    guard wq_grant(r), lstat(r, &st) == 0 else { continue }
+                    existe += 1
+                    if access(r, W_OK) == 0 { escribe += 1 }
                 }
-                if ok > 0 { formasBuenas.append("\(forma)  (\(ok)/12)") }
+                let nombre = forma.isEmpty ? "(raiz del contenedor)" : forma
+                if existe > 0 { formas.append("\(nombre): existe \(existe)/12, escribible \(escribe)/12") }
             }
 
-            // 2. Que grupos de sistema conceden.
-            var gruposBuenos: [String] = []
+            // 2. Grupos de sistema.
+            var grupos: [String] = []
             for g in Self.grupos {
-                for sufijo in ["/Library/Caches", "/Library/Preferences", "/Library"] {
-                    let r = "/var/containers/Shared/SystemGroup/" + g + sufijo
+                for suf in ["/Library/Caches", "/Library/Preferences", "/Library", ""] {
+                    let r = "/var/containers/Shared/SystemGroup/" + g + suf
                     var st = stat()
-                    if wq_grant(r) && lstat(r, &st) == 0 {
-                        let n = (try? FileManager.default.contentsOfDirectory(atPath: r))?.count ?? 0
-                        gruposBuenos.append("\(g)\(sufijo)  [\(n)]")
+                    if wq_grant(r), lstat(r, &st) == 0 {
+                        let n = (try? fm.contentsOfDirectory(atPath: r))?.count ?? 0
+                        let w = access(r, W_OK) == 0 ? " escribible" : ""
+                        grupos.append("\(g)\(suf.isEmpty ? " (raiz)" : suf)  [\(n)]\(w)")
                         break
                     }
                 }
             }
 
-            // 3. El catalogo: que nombres de carpeta hay en las Library/Caches concedidas.
-            let fm = FileManager.default
+            // 3. Identidad por contenido + objetivos concretos.
             var mapa: [String: Hallazgo] = [:]
-            var conCaches = 0
+            var apps: [AppIdentificada] = []
+            var identificados = 0
             for (i, c) in lista.enumerated() {
                 if i % 20 == 0 {
                     let pct = Double(i) / Double(lista.count)
-                    let hechos = i, total = lista.count, vistos = conCaches
+                    let hechos = i, total = lista.count, ids = identificados
                     Task { @MainActor in
                         self.progreso = pct
-                        self.estado = "Contenedor \(hechos) de \(total); \(vistos) con Caches"
+                        self.estado = "Contenedor \(hechos) de \(total); \(ids) identificados"
                     }
                 }
                 let caches = c + "/Library/Caches"
-                guard wq_grant(caches) else { continue }
-                guard let hijos = try? fm.contentsOfDirectory(atPath: caches) else { continue }
-                conCaches += 1
+                guard wq_grant(caches), let hijos = try? fm.contentsOfDirectory(atPath: caches) else { continue }
+
+                var bid: String? = nil
+                for h in hijos where h.hasPrefix("com.") || h.hasPrefix("org.") || h.hasPrefix("net.") {
+                    guard !h.contains("/"), h.split(separator: ".").count >= 3 else { continue }
+                    if bid == nil || h.count < bid!.count { bid = h }
+                }
+                if bid != nil { identificados += 1 }
+                var a = AppIdentificada(id: bid ?? "sin identificar", ruta: c)
+
+                for forma in ["Library/Caches", "Library/Preferences", "Documents"] {
+                    let r = c + "/" + forma
+                    var st = stat()
+                    guard wq_grant(r), lstat(r, &st) == 0 else { continue }
+                    a.rutas.append(RutaApp(id: forma,
+                                           entradas: (try? fm.contentsOfDirectory(atPath: r))?.count ?? 0,
+                                           escribible: access(r, W_OK) == 0))
+                }
+                for o in Self.objetivos {
+                    let r = c + "/" + o.sub
+                    var st = stat()
+                    guard wq_grant(r), lstat(r, &st) == 0 else { continue }
+                    let n = (try? fm.contentsOfDirectory(atPath: r))?.count ?? 0
+                    a.objetivos.append("\(o.sub) [\(n)]\(access(r, W_OK) == 0 ? " escribible" : "")")
+                }
+                if bid != nil || !a.objetivos.isEmpty { apps.append(a) }
+
                 for h in hijos {
                     var st = stat()
                     let sub = caches + "/" + h
                     guard lstat(sub, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { continue }
-                    if var y = mapa[h] {
-                        y.enCuantos += 1
-                        mapa[h] = y
-                    } else {
-                        let dentro = (try? fm.contentsOfDirectory(atPath: sub)) ?? []
-                        mapa[h] = Hallazgo(id: h, enCuantos: 1, ficheros: dentro.count,
-                                           png: dentro.filter { $0.hasSuffix(".png") }.count,
-                                           ejemplo: sub)
+                    if var y = mapa[h] { y.enCuantos += 1; mapa[h] = y } else {
+                        let d = (try? fm.contentsOfDirectory(atPath: sub)) ?? []
+                        mapa[h] = Hallazgo(id: h, enCuantos: 1, ficheros: d.count,
+                                           png: d.filter { $0.hasSuffix(".png") }.count, ejemplo: sub)
                     }
                 }
             }
 
-            // Lo interesante primero: con PNG, luego por rareza (lo que sale en pocos
-            // contenedores suele ser de una app concreta, no una libreria comun).
+            apps.sort { (!$0.objetivos.isEmpty ? 0 : ($0.id.hasPrefix("com.apple.") ? 1 : 2), $0.id)
+                      < (!$1.objetivos.isEmpty ? 0 : ($1.id.hasPrefix("com.apple.") ? 1 : 2), $1.id) }
             let orden = mapa.values.sorted {
-                if ($0.png > 0) != ($1.png > 0) { return $0.png > 0 }
-                if $0.enCuantos != $1.enCuantos { return $0.enCuantos < $1.enCuantos }
-                return $0.id < $1.id
+                if $0.png != $1.png { return $0.png > $1.png }
+                return $0.ficheros > $1.ficheros
             }
 
-            var txt = "BARRIDO DE CONTENEDORES\n"
-            txt += "\(lista.count) contenedores, \(conCaches) con Library/Caches concedida\n\n"
-            txt += "FORMAS DE RUTA HOJA QUE CONCEDE LA FUGA:\n"
-            txt += formasBuenas.isEmpty ? "  ninguna\n" : formasBuenas.map { "  " + $0 }.joined(separator: "\n") + "\n"
-            txt += "\nGRUPOS DE SISTEMA QUE CONCEDEN:\n"
-            txt += gruposBuenos.isEmpty ? "  ninguno\n" : gruposBuenos.map { "  " + $0 }.joined(separator: "\n") + "\n"
-            txt += "\nCARPETAS DENTRO DE Library/Caches (nombre, en cuantos contenedores, ficheros, png):\n"
-            for h in orden.prefix(120) {
-                txt += "  \(h.id)  x\(h.enCuantos)  f=\(h.ficheros)  png=\(h.png)\n"
-            }
-            if orden.count > 120 { txt += "  ... y \(orden.count - 120) mas\n" }
+            var txt = "BARRIDO DE CONTENEDORES\n\(lista.count) contenedores, \(identificados) identificados\n\n"
+            txt += "FORMAS DE RUTA:\n" + formas.map { "  " + $0 }.joined(separator: "\n") + "\n"
+            txt += "\nGRUPOS DE SISTEMA:\n"
+            txt += grupos.isEmpty ? "  ninguno\n" : grupos.map { "  " + $0 }.joined(separator: "\n") + "\n"
 
-            await MainActor.run { [orden, formasBuenas, gruposBuenos, txt, conCaches] in
+            let conObjetivo = apps.filter { !$0.objetivos.isEmpty }
+            txt += "\nOBJETIVOS CONCRETOS ENCONTRADOS (\(conObjetivo.count)):\n"
+            if conObjetivo.isEmpty { txt += "  ninguno\n" }
+            for a in conObjetivo.prefix(40) {
+                txt += "  \(a.id)\n"
+                for o in a.objetivos { txt += "      \(o)\n" }
+            }
+
+            let deApple = apps.filter { $0.id.hasPrefix("com.apple.") }
+            txt += "\nAPPS DE APPLE (\(deApple.count)). c/p/d = Caches, Preferences, Documents; w = escribible:\n"
+            for a in deApple {
+                let r = a.rutas.map { rr -> String in
+                    let k = rr.id.hasSuffix("Caches") ? "c" : (rr.id.hasSuffix("Preferences") ? "p" : "d")
+                    return "\(k)=\(rr.entradas)\(rr.escribible ? "w" : "")"
+                }
+                txt += "  \(a.id)  [\(r.joined(separator: " "))]\n"
+            }
+
+            txt += "\nCARPETAS CON MAS PNG:\n"
+            for h in orden.prefix(20) where h.png > 0 {
+                txt += "  \(h.id)  f=\(h.ficheros) png=\(h.png)\n      \(h.ejemplo)\n"
+            }
+
+            await MainActor.run { [orden, txt, apps, identificados] in
                 self.hallazgos = Array(orden)
-                self.formasOK = formasBuenas
-                self.gruposOK = gruposBuenos
+                self.apps = apps
                 self.informe = txt
                 self.corriendo = false
                 self.progreso = 1
-                self.estado = "\(conCaches) contenedores con Caches; \(orden.count) nombres de carpeta distintos."
+                self.estado = "\(identificados) identificados; "
+                    + "\(apps.filter { !$0.objetivos.isEmpty }.count) con objetivo concreto."
             }
         }
     }
