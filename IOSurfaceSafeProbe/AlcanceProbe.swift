@@ -49,9 +49,14 @@ final class AlcanceProbe: ObservableObject {
     @Published private(set) var sondeando = false
     @Published private(set) var resumen = ""
     @Published private(set) var bitacora = ""
+    @Published private(set) var escaneando = false
+    @Published private(set) var progreso = 0.0
+    @Published private(set) var progresoTexto = ""
+    @Published private(set) var contenedoresCache: [String]? = nil
 
+    /// Rapido: no recorre inodos. Solo mide hojas que se pueden pedir directamente.
     func sondear() {
-        guard !sondeando else { return }
+        guard !sondeando && !escaneando else { return }
         guard wq_app_group() != nil else {
             resumen = "Sin contenedor de App Group: la fuga no puede operar."
             resultados = []
@@ -59,63 +64,25 @@ final class AlcanceProbe: ObservableObject {
         }
         sondeando = true
         resumen = ""
+        let cache = contenedoresCache
 
         Task.detached(priority: .userInitiated) {
             var salida: [Alcance] = []
 
-            // El padre de los contenedores NO se concede: se enumera, como hace CacheManager.
-            var contenedores = Alcance(
-                id: "contenedores", titulo: "Contenedores de datos de apps",
-                ruta: Self.contenedores,
-                nota: "Se enumera, no se concede: es lo que hace CacheManager.")
-            let lista = wq_enumerate(Self.contenedores, nil)
-            if let l = lista, !l.isEmpty {
-                contenedores.concedido = true
-                contenedores.existe = true
-                contenedores.legible = true
-                contenedores.escribible = true
-                contenedores.detalle = "\(l.count) contenedores enumerados."
-            } else {
-                contenedores.detalle = "wq_enumerate no devolvio nada."
-            }
-            salida.append(contenedores)
-
-            // MobileGestalt: la hoja que concede GestaltManager, no SystemGroup a secas.
+            // CONTROL. Esta ruta funciona: de aqui salen los 22 tweaks de MobileGestalt.
+            // Si esta fila sale roja, el sondeo esta mal, no el aparato.
             salida.append(Self.medir(Alcance(
-                id: "gestalt", titulo: "Cache de MobileGestalt",
+                id: "gestalt", titulo: "Cache de MobileGestalt (control)",
                 ruta: "/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches",
-                nota: "De aqui salen los 22 tweaks que ya funcionan."), dir: true))
+                nota: "Si esta sale roja, el fallo es del sondeo."), dir: true))
 
-            // El contenedor del Telefono, y dentro el arte del teclado del codigo.
-            if let tel = Self.contenedorDe("com.apple.mobilephone", lista) {
-                salida.append(Self.medir(Alcance(
-                    id: "telefono", titulo: "Caches de la app Telefono",
-                    ruta: tel + "/Library/Caches",
-                    nota: "Contenedor localizado por MCMMetadataIdentifier."), dir: true))
-
-                var hallada: String? = nil
-                for n in [10, 9, 8] {
-                    let c = tel + "/Library/Caches/TelephonyUI-\(n)"
-                    var st = stat()
-                    if lstat(c, &st) == 0 { hallada = c; break }
-                }
-                if let c = hallada {
-                    salida.append(Self.medir(Alcance(
-                        id: "telephonyui", titulo: "Arte del teclado del codigo",
-                        ruta: c,
-                        nota: "PNG por tecla. Es cache: si se rompe se borra y iOS la rehace."), dir: true))
-                } else {
-                    var a = Alcance(id: "telephonyui", titulo: "Arte del teclado del codigo",
-                                    ruta: tel + "/Library/Caches/TelephonyUI-8|9|10",
-                                    nota: "PNG por tecla.")
-                    a.detalle = "Ninguna de las tres carpetas existe todavia."
-                    salida.append(a)
-                }
+            if let lista = cache, let tel = Self.contenedorDe("com.apple.mobilephone", lista) {
+                salida.append(contentsOf: Self.filasTelefono(tel))
             } else {
                 var a = Alcance(id: "telefono", titulo: "Contenedor de la app Telefono",
                                 ruta: Self.contenedores + "/...",
-                                nota: "Se busca por MCMMetadataIdentifier.")
-                a.detalle = "No se encontro entre los contenedores enumerados."
+                                nota: "Hay que buscarlo recorriendo inodos: boton de abajo.")
+                a.detalle = "Sin buscar todavia."
                 salida.append(a)
             }
 
@@ -133,11 +100,62 @@ final class AlcanceProbe: ObservableObject {
                 self.resultados = salida
                 self.sondeando = false
                 self.bitacora = log
-                self.resumen = utiles == 0
-                    ? "Ninguna ruta quedo al alcance con escritura."
-                    : "\(utiles) de \(total) rutas con lectura y escritura."
+                self.resumen = "\(utiles) de \(total) rutas con lectura y escritura."
             }
         }
+    }
+
+    /// Lento: recorre inodos para localizar el contenedor del Telefono. Minutos, con progreso.
+    func escanearContenedores() {
+        guard !sondeando && !escaneando else { return }
+        escaneando = true
+        progreso = 0
+        progresoTexto = "Arrancando el recorrido de inodos..."
+
+        Task.detached(priority: .userInitiated) {
+            let lista = wq_enumerate(Self.contenedores) { hechos, total, hallados in
+                let pct = total > 0 ? Double(hechos) / Double(total) : 0
+                Task { @MainActor in
+                    self.progreso = pct
+                    self.progresoTexto = "\(Int(pct * 100))% de inodos, \(hallados) contenedores"
+                }
+            }
+            await MainActor.run {
+                self.contenedoresCache = lista
+                self.escaneando = false
+                self.progresoTexto = lista.map { "\($0.count) contenedores encontrados." }
+                    ?? "El recorrido no devolvio nada."
+            }
+            await MainActor.run { self.sondear() }
+        }
+    }
+
+    private nonisolated static func filasTelefono(_ tel: String) -> [Alcance] {
+        var out: [Alcance] = []
+        out.append(medir(Alcance(
+            id: "telefono", titulo: "Caches de la app Telefono",
+            ruta: tel + "/Library/Caches",
+            nota: "Contenedor localizado por MCMMetadataIdentifier."), dir: true))
+
+        var hallada: String? = nil
+        for n in [10, 9, 8] {
+            let c = tel + "/Library/Caches/TelephonyUI-\(n)"
+            var st = stat()
+            if lstat(c, &st) == 0 { hallada = c; break }
+        }
+        if let c = hallada {
+            out.append(medir(Alcance(
+                id: "telephonyui", titulo: "Arte del teclado del codigo",
+                ruta: c,
+                nota: "PNG por tecla. Es cache: si se rompe se borra y iOS la rehace."), dir: true))
+        } else {
+            var a = Alcance(id: "telephonyui", titulo: "Arte del teclado del codigo",
+                            ruta: tel + "/Library/Caches/TelephonyUI-8|9|10",
+                            nota: "PNG por tecla.")
+            a.detalle = "Ninguna de las tres carpetas existe todavia."
+            out.append(a)
+        }
+        return out
     }
 
     /// Busca el contenedor de un bundle id leyendo el plist de metadatos de cada uno.

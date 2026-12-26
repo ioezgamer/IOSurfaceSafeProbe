@@ -297,6 +297,17 @@ struct TweaksView: View {
                 .font(.caption)
             }
 
+            if sb.escaneando {
+                VStack(alignment: .leading, spacing: 5) {
+                    ProgressView(value: sb.progreso)
+                    Text(sb.progresoTexto).font(.caption2).foregroundStyle(.secondary)
+                    Text("Esto recorre el sistema de ficheros por inodo y tarda minutos. No esta colgado.")
+                        .font(.caption2).foregroundStyle(.orange)
+                }
+            } else if !sb.progresoTexto.isEmpty {
+                Text(sb.progresoTexto).font(.caption2).foregroundStyle(.secondary)
+            }
+
             Button {
                 sb.sondear()
             } label: {
@@ -305,6 +316,17 @@ struct TweaksView: View {
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
             }
             .buttonStyle(.borderedProminent)
+            .disabled(sb.escaneando)
+
+            if sb.contenedoresCache == nil {
+                Button { sb.escanearContenedores() } label: {
+                    Text("Buscar la app Telefono (escaneo largo)")
+                        .font(.caption)
+                        .frame(maxWidth: .infinity).padding(.vertical, 7)
+                }
+                .buttonStyle(.bordered)
+                .disabled(sb.escaneando || sb.sondeando)
+            }
             .disabled(sb.sondeando)
 
             Text("Escribir ficheros no es jailbreak. Esta fuga concreta solo autoriza rutas de CONTENEDOR: de ahi salen los tweaks de MobileGestalt que ya funcionan. El Dock de 5 iconos no es alcanzable por ninguna via de ficheros: el limite de 4 es una constante del codigo de SpringBoard.")
