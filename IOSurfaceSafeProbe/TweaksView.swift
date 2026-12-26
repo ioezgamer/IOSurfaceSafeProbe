@@ -304,9 +304,10 @@ struct TweaksView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
-    /// Separado de springboardCard porque un ViewBuilder solo admite 10 hijos directos
-    /// y la tarjeta se paso de ahi. No es cosmetico: con 11 el compilador da errores
-    /// que no apuntan al problema real.
+    /// Separado de springboardCard solo para que cada tarjeta quepa de un vistazo.
+    /// Nota: el fallo de compilacion que se achaco al limite de 10 hijos de ViewBuilder
+    /// no era eso. Era un .disabled() que colgaba de un bloque if en vez de una vista.
+    /// Esta division no arreglo nada; se queda porque las dos mitades se leen mejor.
     private var alcanceControles: some View {
         VStack(alignment: .leading, spacing: 12) {
             if sb.escaneando {
@@ -359,7 +360,6 @@ struct TweaksView: View {
                 .buttonStyle(.bordered)
                 .disabled(sb.escaneando || sb.sondeando)
             }
-            .disabled(sb.sondeando)
 
             Text("Escribir ficheros no es jailbreak. Esta fuga concreta solo autoriza rutas de CONTENEDOR: de ahi salen los tweaks de MobileGestalt que ya funcionan. El Dock de 5 iconos no es alcanzable por ninguna via de ficheros: el limite de 4 es una constante del codigo de SpringBoard.")
                 .font(.caption2).foregroundStyle(.secondary)
