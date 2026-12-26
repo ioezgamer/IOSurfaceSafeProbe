@@ -74,7 +74,9 @@ final class KernelModel: ObservableObject {
         let xnu     = Sysctl.string("kern.version").flatMap(Self.extraerXnu)
 
         // kern.uuid legible o no es un dato en si: el resolutor de Terminus asume que no lo es
-        // y por eso lleva un respaldo por kern.version. En 27.0 sobre A15 si se lee.
+        // y por eso lleva un respaldo por kern.version. MEDIDO en 27.0 sobre A15: NO se lee,
+        // y esta pantalla lo muestra como "no se pudo medir". Terminus tenia razon; el comentario
+        // que antes decia aqui lo contrario estaba equivocado y lo desmintio esta misma pantalla.
         kernel = [
             Medida(etiqueta: "iOS", valor: version),
             Medida(etiqueta: "Build", valor: build),
