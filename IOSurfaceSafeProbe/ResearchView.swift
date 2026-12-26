@@ -608,6 +608,8 @@ struct ResearchView: View {
          { log, done in iosurface_scaler_arity({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("lectura96", "Lectura96", "ruler.fill", "JB96: Lectura - tres cortes independientes sobre la tabla de despacho del scaler: discriminador de familia de shim por aridad en el selector 0, escalon de outB en los selectores 0, 5 y 11 con el escalar del 5, y clausura de los 28 puntos (k,m) con k+m<=6, inB=0 y outB=0 sobre ocho selectores. 630 celdas, cierre de las formas decisivas sobre conexion nueva",
          { log, done in iosurface_scaler_lectura({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("kaslr97", "KASLR97", "key.horizontal.fill", "JB97: KASLR - resolutor de deslizamiento de Terminus sobre la divulgacion de paginas de kernel liberadas (libcompression + decmpfs). No toca IOKit ni el fallo de ANE. Descomprime el kernelcache exacto de 24A437 que la app trae empaquetado y vota 12 palabras distintas sobre 2^18 ranuras. Empuja la memoria cerca de jetsam: el log va a Documents/JB97-kaslr.log con fsync por linea",
+         { log, done in iosurface_kaslr_terminus({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {
