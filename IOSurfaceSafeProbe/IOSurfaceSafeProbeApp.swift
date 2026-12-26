@@ -38,6 +38,12 @@ struct MainTabView: View {
                     Label("Research", systemImage: "shield.lefthalf.filled.badge.checkmark")
                 }
                 .tag(2)
+
+            KernelView()
+                .tabItem {
+                    Label("Kernel", systemImage: "cpu.fill")
+                }
+                .tag(3)
         }
         .tint(.purple)
     }
