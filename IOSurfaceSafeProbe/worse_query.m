@@ -510,7 +510,10 @@ NSArray<NSString *> *wq_enumerate(NSString *dir,
     const int64_t chunk = 32768;
     int64_t chunks = (total + chunk - 1) / chunk;
     NSUInteger cores = NSProcessInfo.processInfo.activeProcessorCount;
-    size_t workers = (size_t)MAX((NSUInteger)1, MIN((NSUInteger)4, cores / 2));
+    // Era cores/2 capado a 4, que en un A15 de 6 nucleos daba 3 trabajadores. El bucle es
+    // fsgetpath puro sobre decenas de millones de inodos: va limitado por syscalls, no por
+    // memoria ni por E/S, asi que repartirlo entre todos los nucleos escala casi lineal.
+    size_t workers = (size_t)MAX((NSUInteger)1, MIN((NSUInteger)8, cores));
 
     dispatch_apply(workers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t __unused w) {
         fsid_t id = fsid;
@@ -533,11 +536,16 @@ NSArray<NSString *> *wq_enumerate(NSString *dir,
             }
             [lock lock];
             if (local) [found addEntriesFromDictionary:local];
+            int64_t prevDone = done;
             done += last - first + 1;
             int64_t nowDone = done;
             NSUInteger nowFound = found.count;
             [lock unlock];
-            if (progress) progress(nowDone, total, nowFound);
+            // Solo se avisa al cruzar un punto porcentual. Antes salia un aviso por trozo,
+            // y cada uno cruzaba al hilo principal: 2183 saltos para nada que se pueda ver.
+            if (progress && (nowDone * 100 / total) != (prevDone * 100 / total)) {
+                progress(nowDone, total, nowFound);
+            }
         }
     });
 

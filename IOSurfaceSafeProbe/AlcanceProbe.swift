@@ -65,6 +65,57 @@ final class AlcanceProbe: ObservableObject {
     @Published private(set) var telefonoCache: String? = nil
 
     /// Rapido: no recorre inodos. Solo mide hojas que se pueden pedir directamente.
+    private static var rutaCache: String {
+        (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?.path ?? NSTemporaryDirectory()) + "/contenedores.plist"
+    }
+
+    init() { recuperarCache() }
+
+    /// Los contenedores solo cambian al instalar o borrar apps. Recorrer 71 millones de inodos
+    /// cada vez para redescubrir lo mismo es tirar minutos. Se guarda el resultado y en el
+    /// arranque siguiente se revalida con lstat, que son 373 llamadas y tarda milisegundos.
+    /// Si ha sobrevivido el 80% se da por bueno; si no, hace falta escanear otra vez.
+    private func recuperarCache() {
+        guard let d = FileManager.default.contents(atPath: Self.rutaCache),
+              let dic = (try? PropertyListSerialization.propertyList(
+                from: d, options: [], format: nil)) as? [String: Any],
+              let lista = dic["contenedores"] as? [String], !lista.isEmpty else { return }
+
+        let vivos = lista.filter { var st = stat(); return lstat($0, &st) == 0 }
+        guard Double(vivos.count) >= Double(lista.count) * 0.8 else {
+            progresoTexto = "El escaneo guardado ya no vale (\(vivos.count) de \(lista.count) siguen ahi). Hay que escanear de nuevo."
+            return
+        }
+        contenedoresCache = vivos
+        if let t = dic["telefono"] as? String {
+            var st = stat()
+            if lstat(t, &st) == 0 { telefonoCache = t }
+        }
+        progresoTexto = "\(vivos.count) contenedores recuperados del escaneo anterior"
+            + (telefonoCache != nil ? ", Telefono incluido." : ".")
+    }
+
+    private func guardarCache(_ lista: [String]?, _ tel: String?) {
+        guard let l = lista, !l.isEmpty else { return }
+        var dic: [String: Any] = ["contenedores": l]
+        if let t = tel { dic["telefono"] = t }
+        guard let d = try? PropertyListSerialization.data(
+            fromPropertyList: dic, format: .binary, options: 0) else { return }
+        let dir = (Self.rutaCache as NSString).deletingLastPathComponent
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try? d.write(to: URL(fileURLWithPath: Self.rutaCache))
+    }
+
+    /// Tira el escaneo guardado y obliga a recorrer inodos otra vez.
+    func olvidarCache() {
+        try? FileManager.default.removeItem(atPath: Self.rutaCache)
+        contenedoresCache = nil
+        telefonoCache = nil
+        appsApple = []
+        progresoTexto = "Escaneo guardado borrado."
+    }
+
     func sondear() {
         guard !sondeando && !escaneando else { return }
         guard wq_app_group() != nil else {
@@ -197,6 +248,7 @@ final class AlcanceProbe: ObservableObject {
                 + "\(conIdentidad) con identidad legible; "
                 + (telefono != nil ? "TELEFONO LOCALIZADO por contenido." : "ninguno tiene TelephonyUI-N.")
             await MainActor.run { [apple, resumenEscaneo, telefono] in
+                self.guardarCache(lista, telefono)
                 self.contenedoresCache = lista
                 self.telefonoCache = telefono
                 self.appsApple = apple

@@ -5,6 +5,7 @@ struct TweaksView: View {
     @StateObject private var sb = AlcanceProbe()
     @StateObject private var gp = GlobalPrefsManager()
     @StateObject private var mk = MarcadorTheme()
+    @StateObject private var br = BarridoContenedores()
     @State private var confirmarMK = false
     @State private var confirmarGP = false
     @State private var confirmarRevertirGP = false
@@ -30,6 +31,7 @@ struct TweaksView: View {
                     marcadorCard
                     globalPrefsCard
                     springboardCard
+                    barridoCard
                     headerCard
                     diagnosticCard
                     if gestalt.gestaltAccessible {
@@ -159,6 +161,54 @@ struct TweaksView: View {
     // Unica via de personalizacion de esta pantalla que esta soportada del todo por Apple:
     // no depende de ningun fallo y no se rompe cuando Apple parchea nada. Va la primera, y
     // separada de la de MobileGestalt, porque son cosas distintas: gestalt NO toca iconos.
+    /// Barrido: que hay dentro de las hojas de contenedor que si se conceden.
+    private var barridoCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Barrido de contenedores", systemImage: "magnifyingglass.circle.fill")
+                    .font(.headline)
+                Spacer()
+                if br.corriendo { ProgressView() }
+            }
+
+            Text("El teclado del marcador se encontro buscando el nombre TelephonyUI. Para encontrar mas objetivos hay que saber que nombres buscar, asi que esto cataloga lo que hay de verdad: que formas de ruta concede la fuga, que grupos de sistema responden, y que carpetas viven en las Library/Caches de los 373 contenedores. No escribe nada.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            if br.corriendo {
+                ProgressView(value: br.progreso)
+                Text(br.estado).font(.caption2).foregroundStyle(.secondary)
+            } else if !br.estado.isEmpty {
+                Text(br.estado).font(.caption).foregroundStyle(.secondary)
+            }
+
+            if !br.informe.isEmpty {
+                DisclosureGroup("Informe completo (copiable)") {
+                    Text(br.informe)
+                        .font(.system(size: 9, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.caption)
+            }
+
+            Button { br.barrer(contenedores: sb.contenedoresCache) } label: {
+                Text(br.hallazgos.isEmpty ? "Barrer los contenedores" : "Volver a barrer")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(br.corriendo || sb.contenedoresCache == nil)
+
+            if sb.contenedoresCache == nil {
+                Text("Antes hay que escanear contenedores en la tarjeta de arriba.")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
     /// Tema del teclado del MARCADOR. Medido alcanzable en este aparato.
     private var marcadorCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -440,12 +490,16 @@ struct TweaksView: View {
 
             if sb.contenedoresCache == nil {
                 Button { sb.escanearContenedores() } label: {
-                    Text("Escanear contenedores (largo)")
+                    Text("Escanear contenedores (minutos)")
                         .font(.caption)
                         .frame(maxWidth: .infinity).padding(.vertical, 7)
                 }
                 .buttonStyle(.bordered)
                 .disabled(sb.escaneando || sb.sondeando)
+            } else {
+                Button("Olvidar el escaneo y repetirlo") { sb.olvidarCache() }
+                    .font(.caption2)
+                    .disabled(sb.escaneando || sb.sondeando)
             }
 
             Text("Escribir ficheros no es jailbreak. Esta fuga concreta solo autoriza rutas de CONTENEDOR: de ahi salen los tweaks de MobileGestalt que ya funcionan. El Dock de 5 iconos no es alcanzable por ninguna via de ficheros: el limite de 4 es una constante del codigo de SpringBoard.")
