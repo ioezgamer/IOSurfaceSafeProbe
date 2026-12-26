@@ -113,8 +113,30 @@ final class BarridoContenedores: ObservableObject {
                     existe += 1
                     if access(r, W_OK) == 0 { escribe += 1 }
                 }
+                var conIdentidad = 0
+                if forma.isEmpty {
+                    // La investigacion dice que con el token sobre la RAIZ, getxattr identity
+                    // SI funciona sobre esa misma ruta (GestaltX GXContainerIdentity). Antes
+                    // fallaba porque se pedia sobre Library/Caches y habia que recorrer el padre.
+                    // Se prueban los dos nombres: el viejo y el de 27.2+.
+                    for c in lista.prefix(12) {
+                        guard wq_grant(c) else { continue }
+                        var buf = [CChar](repeating: 0, count: 512)
+                        for clave in ["com.apple.containermanager.identity",
+                                      "com.apple.containermanager.identifier"] {
+                            if getxattr(c, clave, &buf, 511, 0, XATTR_NOFOLLOW) > 0 {
+                                conIdentidad += 1
+                                break
+                            }
+                        }
+                    }
+                }
                 let nombre = forma.isEmpty ? "(raiz del contenedor)" : forma
-                if existe > 0 { formas.append("\(nombre): existe \(existe)/12, escribible \(escribe)/12") }
+                if existe > 0 {
+                    var l = "\(nombre): existe \(existe)/12, escribible \(escribe)/12"
+                    if forma.isEmpty { l += ", identidad legible \(conIdentidad)/12" }
+                    formas.append(l)
+                }
             }
 
             // 2. Grupos de sistema.
@@ -132,11 +154,46 @@ final class BarridoContenedores: ObservableObject {
                 }
             }
 
+            // 2b. ConfigurationProfiles. La investigacion lo senala como el unico grupo de
+            //     sistema, aparte de MobileGestalt, con efecto visible inmediato: la clave
+            //     LockScreenFootnote de SharedDeviceConfiguration.plist pone texto propio en la
+            //     pantalla de bloqueo, y Erosion lo concede POR WORSE_QUERY (ConfigView.swift:115).
+            //     Aqui NO se escribe nada: se mira que hay antes de decidir si se toca.
+            var config: [String] = []
+            do {
+                let base = "/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles"
+                for sub in ["/Library/ConfigurationProfiles", "/Library"] {
+                    let r = base + sub
+                    var st = stat()
+                    guard wq_grant(r), lstat(r, &st) == 0 else {
+                        config.append("\(sub): no concedido o no existe"); continue
+                    }
+                    let hijos = ((try? fm.contentsOfDirectory(atPath: r)) ?? []).sorted()
+                    config.append("\(sub): \(hijos.count) entradas\(access(r, W_OK) == 0 ? ", escribible" : "")")
+                    for h in hijos.prefix(14) { config.append("    \(h)") }
+                    let sdc = r + "/SharedDeviceConfiguration.plist"
+                    if let d = fm.contents(atPath: sdc),
+                       let pl = (try? PropertyListSerialization.propertyList(
+                            from: d, options: [], format: nil)) as? [String: Any] {
+                        config.append("    SharedDeviceConfiguration.plist: \(d.count) bytes, claves:")
+                        for k in pl.keys.sorted().prefix(12) { config.append("        \(k)") }
+                        if pl.isEmpty { config.append("        (ninguna: plist vacio)") }
+                    }
+                }
+            }
+
             // 3. Identidad por contenido + objetivos concretos.
             var mapa: [String: Hallazgo] = [:]
             var apps: [AppIdentificada] = []
             var identificados = 0
             for (i, c) in lista.enumerated() {
+                // LISTA NEGRA, de la investigacion y por el mismo motivo que ella da: aunque el
+                // grant salga OK, estas raices no se tocan. com.apple.lsd bajo InternalDaemon es
+                // la base de datos de LaunchServices (que apps existen, sus iconos y sus nombres),
+                // puede quedar con UF_IMMUTABLE y entonces ni se borra; PluginKitPlugin son
+                // extensiones. Este barrido solo lee, pero la guarda se pone aqui para que no
+                // acabe en la lista que luego use algo que escriba.
+                if c.contains("/InternalDaemon/") || c.contains("/PluginKitPlugin/") { continue }
                 if i % 20 == 0 {
                     let pct = Double(i) / Double(lista.count)
                     let hechos = i, total = lista.count, ids = identificados
@@ -194,6 +251,8 @@ final class BarridoContenedores: ObservableObject {
 
             var txt = "BARRIDO DE CONTENEDORES\n\(lista.count) contenedores, \(identificados) identificados\n\n"
             txt += "FORMAS DE RUTA:\n" + formas.map { "  " + $0 }.joined(separator: "\n") + "\n"
+            txt += "\nCONFIGURATIONPROFILES (solo lectura; LockScreenFootnote vive aqui):\n"
+            txt += config.map { "  " + $0 }.joined(separator: "\n") + "\n"
             txt += "\nGRUPOS DE SISTEMA:\n"
             txt += grupos.isEmpty ? "  ninguno\n" : grupos.map { "  " + $0 }.joined(separator: "\n") + "\n"
 

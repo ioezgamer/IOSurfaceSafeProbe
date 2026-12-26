@@ -126,12 +126,26 @@ final class MarcadorTheme: ObservableObject {
             }
         }
 
+        guard tenibles.count <= Self.topeFicheros else {
+            trabajando = false
+            mensaje = "\(tenibles.count) ficheros, por encima del tope de \(Self.topeFicheros). No se ha tocado nada."
+            return
+        }
+
         var hechas = 0
         var fallos: [String] = []
+        var bytes = 0
         for t in tenibles {
             let ruta = d + "/" + t.id
             guard let orig = fm.contents(atPath: ruta),
                   let nuevo = tenir(orig, c) else { fallos.append(t.id); continue }
+            // Se valida ANTES de escribir, no despues: un PNG mal formado no llega al disco.
+            guard esPNG(nuevo) else { fallos.append(t.id + " (no es PNG valido)"); continue }
+            bytes += nuevo.count
+            guard bytes <= Self.topeTotal else {
+                fallos.append("tope total de \(Self.topeTotal / 1024 / 1024) MB alcanzado")
+                break
+            }
             guard escribirEncima(ruta, nuevo) else { fallos.append(t.id); continue }
             // Verificacion: se relee y se comprueba que el tamano en pixeles no cambio.
             guard let leido = fm.contents(atPath: ruta),
@@ -168,6 +182,22 @@ final class MarcadorTheme: ObservableObject {
     }
 
     /// Escribe sin crear: el fichero tiene que existir ya. Es la invariante de Facet.
+    // Limites tomados del modelo de validacion de Facet (KeypadThemeStore.swift:102-115), que
+    // es el unico de todas las herramientas leidas que valida antes de escribir en una cache:
+    // firma PNG obligatoria, tope por fichero, tope total y tope de ficheros. Su comentario es
+    // "Do not guess names for unrecognized cache formats", y por eso aqui no se inventa ningun
+    // nombre: escribirEncima exige que el fichero ya exista.
+    static let topeFichero = 2 * 1024 * 1024
+    static let topeTotal = 32 * 1024 * 1024
+    static let topeFicheros = 240
+    private static let firmaPNG: [UInt8] = [137, 80, 78, 71, 13, 10, 26, 10]
+
+    /// Un PNG de verdad, no cualquier cosa que haya salido del render.
+    private func esPNG(_ d: Data) -> Bool {
+        guard d.count > 8, d.count <= Self.topeFichero else { return false }
+        return Array(d.prefix(8)) == Self.firmaPNG
+    }
+
     private func escribirEncima(_ ruta: String, _ datos: Data) -> Bool {
         guard FileManager.default.fileExists(atPath: ruta) else { return false }
         guard let h = FileHandle(forWritingAtPath: ruta) else { return false }
