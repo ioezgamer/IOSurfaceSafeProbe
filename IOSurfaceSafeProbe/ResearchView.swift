@@ -606,6 +606,8 @@ struct ResearchView: View {
          { log, done in iosurface_scaler_bytes({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("aridad95", "Aridad95", "square.grid.3x3.topleft.filled", "JB95: Aridad - la union de cuatro mallas 2-D sobre la tabla de despacho del scaler (cada shim mira dos dimensiones e ignora dos). 226 celdas de linea base sin aridad nueva, luego busqueda real: acertar la aridad ejecuta el cuerpo. Cierra sobre una segunda conexion para ver si la tabla se movio",
          { log, done in iosurface_scaler_arity({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("lectura96", "Lectura96", "ruler.fill", "JB96: Lectura - tres cortes independientes sobre la tabla de despacho del scaler: discriminador de familia de shim por aridad en el selector 0, escalon de outB en los selectores 0, 5 y 11 con el escalar del 5, y clausura de los 28 puntos (k,m) con k+m<=6, inB=0 y outB=0 sobre ocho selectores. 630 celdas, cierre de las formas decisivas sobre conexion nueva",
+         { log, done in iosurface_scaler_lectura({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {

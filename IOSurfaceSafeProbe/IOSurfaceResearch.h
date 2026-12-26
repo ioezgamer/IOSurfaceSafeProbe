@@ -684,5 +684,15 @@ void iosurface_scaler_bytes(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done
 /// ninguna llamada asincrona, ningun mapeo. UN SOLO HILO. Compilado arm64, no arm64e.
 void iosurface_scaler_arity(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB96 "lectura96": lee la tabla de despacho de AppleM2ScalerCSCDriver en tres cortes que no
+/// dependen entre si. T0-T2 discriminan la familia de shim del selector 0 por la aridad que
+/// acepta; T3, T5 y T6 miden el escalon de outB de los selectores 0, 5 y 11 y recuperan el
+/// escalar del 5; T4 cierra los 28 puntos (k,m) con k+m<=6, inB=0 y outB=0 sobre ocho
+/// selectores, y T7 vuelve a tomar las formas decisivas sobre una conexion nueva.
+/// 630 celdas planeadas, tope de 660 llamadas, topes de cuerpos por selector 180/105/40/40 y
+/// 645 global. Un solo sitio de llamada, un solo hilo, cero escritura: ninguna
+/// IOConnectSetCFProperty, ningun IOConnectMapMemory, ninguna llamada asincrona, ningun mapeo.
+void iosurface_scaler_lectura(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);
