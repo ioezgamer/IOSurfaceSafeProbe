@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TweaksView: View {
     @StateObject private var gestalt = GestaltManager.shared
+    @StateObject private var sb = SpringBoardProbe()
     @ObservedObject private var iconos = AppIconManager.shared
     @State private var searchText = ""
     @State private var showApplyConfirm = false
@@ -21,6 +22,7 @@ struct TweaksView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     iconosCard
+                    springboardCard
                     headerCard
                     diagnosticCard
                     if gestalt.gestaltAccessible {
@@ -150,6 +152,62 @@ struct TweaksView: View {
     // Unica via de personalizacion de esta pantalla que esta soportada del todo por Apple:
     // no depende de ningun fallo y no se rompe cuando Apple parchea nada. Va la primera, y
     // separada de la de MobileGestalt, porque son cosas distintas: gestalt NO toca iconos.
+    /// Que alcanza de verdad la fuga de sandbox en SpringBoard. Solo sondea: no escribe.
+    private var springboardCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("SpringBoard", systemImage: "square.grid.3x3.fill")
+                    .font(.headline)
+                Spacer()
+                if sb.sondeando { ProgressView() }
+            }
+
+            if sb.resultados.isEmpty && !sb.sondeando {
+                Text("El Dock y los iconos de otras apps viven en ficheros de SpringBoard, no en MobileGestalt. Antes de ofrecer nada, esta tarjeta comprueba que rutas alcanza de verdad la fuga de sandbox en este aparato. Solo mide: no escribe nada.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            if !sb.resumen.isEmpty {
+                Text(sb.resumen).font(.caption).fontWeight(.medium)
+                    .foregroundStyle(sb.resultados.contains(where: { $0.utilizable }) ? .green : .orange)
+            }
+
+            ForEach(sb.resultados) { r in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .top) {
+                        Image(systemName: r.utilizable ? "checkmark.circle.fill"
+                                                       : (r.existe ? "exclamationmark.circle.fill" : "xmark.circle"))
+                            .foregroundStyle(r.utilizable ? .green : (r.existe ? .orange : .secondary))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(r.objetivo.controla).font(.subheadline)
+                            Text(r.objetivo.ruta)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            Text(r.detalle).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
+            Button {
+                sb.sondear()
+            } label: {
+                Text(sb.resultados.isEmpty ? "Sondear SpringBoard" : "Volver a sondear")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(sb.sondeando)
+
+            Text("Escribir ficheros no es jailbreak. Alcanza lo que vive en la particion de datos con permisos del usuario mobile; el volumen de sistema sellado queda fuera. Ningun tweak de SpringBoard se ofrece aqui hasta que el sondeo confirme la ruta.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
     private var iconosCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
