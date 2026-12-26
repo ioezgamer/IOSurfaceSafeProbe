@@ -24,6 +24,12 @@
 import Foundation
 import Darwin
 
+struct AppHallada: Identifiable, Hashable {
+    let id: String      // bundle id
+    let ruta: String
+    var caches = false  // Library/Caches existe y se concede
+}
+
 struct Alcance: Identifiable {
     let id: String
     let titulo: String
@@ -53,6 +59,8 @@ final class AlcanceProbe: ObservableObject {
     @Published private(set) var progreso = 0.0
     @Published private(set) var progresoTexto = ""
     @Published private(set) var contenedoresCache: [String]? = nil
+    /// Que apps de Apple hay entre los contenedores enumerados. Esto define la superficie real.
+    @Published private(set) var appsApple: [AppHallada] = []
 
     /// Rapido: no recorre inodos. Solo mide hojas que se pueden pedir directamente.
     func sondear() {
@@ -85,6 +93,14 @@ final class AlcanceProbe: ObservableObject {
                 a.detalle = "Sin buscar todavia."
                 salida.append(a)
             }
+
+            // Facet situa el arte del teclado aqui, FUERA de contenedor. Se mide en vez de suponer.
+            var caches = Alcance(
+                id: "libcaches", titulo: "Caches de mobile (la otra ubicacion del teclado)",
+                ruta: "/var/mobile/Library/Caches",
+                nota: "Facet situa aqui TelephonyUI-N. Fuera de contenedor: se mide, no se supone.")
+            caches.esTestigo = true
+            salida.append(Self.medir(caches, dir: true))
 
             var testigo = Alcance(
                 id: "testigo", titulo: "Fuera de contenedor (testigo)",
@@ -120,11 +136,25 @@ final class AlcanceProbe: ObservableObject {
                     self.progresoTexto = "\(Int(pct * 100))% de inodos, \(hallados) contenedores"
                 }
             }
-            await MainActor.run {
+            var apple: [AppHallada] = []
+            if let l = lista {
+                for h in l {
+                    guard let id = Self.bundleDe(h), id.hasPrefix("com.apple.") else { continue }
+                    var a = AppHallada(id: id, ruta: h)
+                    let c = h + "/Library/Caches"
+                    var st = stat()
+                    a.caches = wq_grant(c) && lstat(c, &st) == 0 && access(c, W_OK) == 0
+                    apple.append(a)
+                }
+                apple.sort { $0.id < $1.id }
+            }
+            await MainActor.run { [apple] in
                 self.contenedoresCache = lista
+                self.appsApple = apple
                 self.escaneando = false
-                self.progresoTexto = lista.map { "\($0.count) contenedores encontrados." }
-                    ?? "El recorrido no devolvio nada."
+                self.progresoTexto = lista.map {
+                    "\($0.count) contenedores; \(apple.count) de Apple, \(apple.filter(\.caches).count) con Caches escribible."
+                } ?? "El recorrido no devolvio nada."
             }
             await MainActor.run { self.sondear() }
         }
@@ -159,6 +189,18 @@ final class AlcanceProbe: ObservableObject {
     }
 
     /// Busca el contenedor de un bundle id leyendo el plist de metadatos de cada uno.
+    private nonisolated static func bundleDe(_ base: String) -> String? {
+        for rel in [".com.apple.mobile_container_manager.metadata.plist",
+                    "Library/.com.apple.mobile_container_manager.metadata.plist"] {
+            guard let d = FileManager.default.contents(atPath: base + "/" + rel),
+                  let dic = (try? PropertyListSerialization.propertyList(
+                    from: d, options: [], format: nil)) as? [String: Any],
+                  let id = dic["MCMMetadataIdentifier"] as? String else { continue }
+            return id
+        }
+        return nil
+    }
+
     private nonisolated static func contenedorDe(_ bundleID: String, _ lista: [String]?) -> String? {
         guard let hijos = lista, !hijos.isEmpty else { return nil }
         for h in hijos {

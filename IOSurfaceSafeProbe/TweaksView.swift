@@ -297,6 +297,18 @@ struct TweaksView: View {
                 .font(.caption)
             }
 
+            alcanceControles
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    /// Separado de springboardCard porque un ViewBuilder solo admite 10 hijos directos
+    /// y la tarjeta se paso de ahi. No es cosmetico: con 11 el compilador da errores
+    /// que no apuntan al problema real.
+    private var alcanceControles: some View {
+        VStack(alignment: .leading, spacing: 12) {
             if sb.escaneando {
                 VStack(alignment: .leading, spacing: 5) {
                     ProgressView(value: sb.progreso)
@@ -318,9 +330,29 @@ struct TweaksView: View {
             .buttonStyle(.borderedProminent)
             .disabled(sb.escaneando)
 
+            if !sb.appsApple.isEmpty {
+                DisclosureGroup("Apps de Apple al alcance (\(sb.appsApple.filter(\.caches).count) de \(sb.appsApple.count))") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Esta es la superficie real de tweaks por ficheros en este aparato. Lo que no salga aqui, no se alcanza.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        ForEach(sb.appsApple) { a in
+                            HStack(spacing: 6) {
+                                Image(systemName: a.caches ? "checkmark.circle.fill" : "minus.circle")
+                                    .font(.caption2)
+                                    .foregroundStyle(a.caches ? Color.green : Color.secondary)
+                                Text(a.id).font(.system(size: 10, design: .monospaced))
+                                Spacer()
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.caption)
+            }
+
             if sb.contenedoresCache == nil {
                 Button { sb.escanearContenedores() } label: {
-                    Text("Buscar la app Telefono (escaneo largo)")
+                    Text("Escanear contenedores (largo)")
                         .font(.caption)
                         .frame(maxWidth: .infinity).padding(.vertical, 7)
                 }
@@ -332,9 +364,7 @@ struct TweaksView: View {
             Text("Escribir ficheros no es jailbreak. Esta fuga concreta solo autoriza rutas de CONTENEDOR: de ahi salen los tweaks de MobileGestalt que ya funcionan. El Dock de 5 iconos no es alcanzable por ninguna via de ficheros: el limite de 4 es una constante del codigo de SpringBoard.")
                 .font(.caption2).foregroundStyle(.secondary)
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+
     }
 
     private var iconosCard: some View {
