@@ -286,6 +286,17 @@ struct TweaksView: View {
                 .padding(.vertical, 3)
             }
 
+            if !sb.bitacora.isEmpty {
+                DisclosureGroup("Bitacora de la fuga") {
+                    Text(sb.bitacora)
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.caption)
+            }
+
             Button {
                 sb.sondear()
             } label: {
