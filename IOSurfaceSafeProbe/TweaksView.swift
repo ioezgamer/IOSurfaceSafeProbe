@@ -2,7 +2,7 @@ import SwiftUI
 
 struct TweaksView: View {
     @StateObject private var gestalt = GestaltManager.shared
-    @StateObject private var sb = SpringBoardProbe()
+    @StateObject private var sb = AlcanceProbe()
     @StateObject private var gp = GlobalPrefsManager()
     @State private var confirmarGP = false
     @State private var confirmarRevertirGP = false
@@ -172,7 +172,7 @@ struct TweaksView: View {
             }
 
             if gp.estados.isEmpty {
-                Text("Escribe en .GlobalPreferences.plist, que es del usuario mobile y SpringBoard lee. No necesita kernel. El respaldo se guarda clave a clave y junto al fichero, no dentro de la app, para que sobreviva a reinstalarla.")
+                Text("MEDIDO EN ESTE APARATO: la fuga de esta app no autoriza /var/mobile/Library/Preferences, asi que estos tweaks NO se pueden aplicar aqui. El codigo esta completo y falla sin tocar nada. Haria falta un segundo canal (el blobswap que usa Erosion) que esta app no lleva. Se deja para que el sondeo lo confirme en tu caso.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Leer ajustes actuales") { gp.cargar() }
                     .buttonStyle(.borderedProminent)
@@ -249,51 +249,54 @@ struct TweaksView: View {
     private var springboardCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("SpringBoard", systemImage: "square.grid.3x3.fill")
+                Label("Alcance de la fuga", systemImage: "square.grid.3x3.fill")
                     .font(.headline)
                 Spacer()
                 if sb.sondeando { ProgressView() }
             }
 
             if sb.resultados.isEmpty && !sb.sondeando {
-                Text("El Dock y los iconos de otras apps viven en ficheros de SpringBoard, no en MobileGestalt. Antes de ofrecer nada, esta tarjeta comprueba que rutas alcanza de verdad la fuga de sandbox en este aparato. Solo mide: no escribe nada.")
+                Text("Que rutas autoriza de verdad la fuga en este aparato. Solo mide: no escribe nada. La ultima fila es un TESTIGO de fuera de contenedor: se espera que falle, y asi se ve el contraste en vez de esconderlo.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
             if !sb.resumen.isEmpty {
                 Text(sb.resumen).font(.caption).fontWeight(.medium)
-                    .foregroundStyle(sb.resultados.contains(where: { $0.utilizable }) ? .green : .orange)
+                    .foregroundStyle(sb.resultados.contains(where: { $0.utilizable }) ? Color.green : Color.orange)
             }
 
             ForEach(sb.resultados) { r in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .top) {
-                        Image(systemName: r.utilizable ? "checkmark.circle.fill"
-                                                       : (r.existe ? "exclamationmark.circle.fill" : "xmark.circle"))
-                            .foregroundStyle(r.utilizable ? .green : (r.existe ? .orange : .secondary))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(r.objetivo.controla).font(.subheadline)
-                            Text(r.objetivo.ruta)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                            Text(r.detalle).font(.caption2).foregroundStyle(.secondary)
-                        }
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: r.esTestigo ? "circle.dashed"
+                            : (r.utilizable ? "checkmark.circle.fill"
+                               : (r.existe ? "exclamationmark.circle.fill" : "xmark.circle")))
+                        .foregroundStyle(r.esTestigo ? Color.secondary
+                            : (r.utilizable ? Color.green : (r.existe ? Color.orange : Color.red)))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(r.titulo).font(.subheadline)
+                            .foregroundStyle(r.esTestigo ? Color.secondary : Color.primary)
+                        Text(r.ruta)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        Text(r.detalle).font(.caption2)
+                            .foregroundStyle(r.utilizable ? Color.green : Color.secondary)
+                        Text(r.nota).font(.caption2).foregroundStyle(.secondary)
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 3)
             }
 
             Button {
                 sb.sondear()
             } label: {
-                Text(sb.resultados.isEmpty ? "Sondear SpringBoard" : "Volver a sondear")
+                Text(sb.resultados.isEmpty ? "Sondear alcance" : "Volver a sondear")
                     .fontWeight(.semibold)
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
             }
             .buttonStyle(.borderedProminent)
             .disabled(sb.sondeando)
 
-            Text("Escribir ficheros no es jailbreak. Alcanza lo que vive en la particion de datos con permisos del usuario mobile; el volumen de sistema sellado queda fuera. Ningun tweak de SpringBoard se ofrece aqui hasta que el sondeo confirme la ruta.")
+            Text("Escribir ficheros no es jailbreak. Esta fuga concreta solo autoriza rutas de CONTENEDOR: de ahi salen los tweaks de MobileGestalt que ya funcionan. El Dock de 5 iconos no es alcanzable por ninguna via de ficheros: el limite de 4 es una constante del codigo de SpringBoard.")
                 .font(.caption2).foregroundStyle(.secondary)
         }
         .padding()
