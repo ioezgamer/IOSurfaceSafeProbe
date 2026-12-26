@@ -332,9 +332,9 @@ struct TweaksView: View {
             .disabled(sb.escaneando)
 
             if !sb.appsApple.isEmpty {
-                DisclosureGroup("Apps de Apple al alcance (\(sb.appsApple.filter(\.caches).count) de \(sb.appsApple.count))") {
+                DisclosureGroup("Contenedores identificados (\(sb.appsApple.filter(\.caches).count) escribibles de \(sb.appsApple.count))") {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Esta es la superficie real de tweaks por ficheros en este aparato. Lo que no salga aqui, no se alcanza.")
+                        Text("Contenedores cuya hoja Library/Caches se dejo conceder. Si la lista sale vacia pero el contador de arriba dice que hay varios con Caches, es que se alcanzan pero no se puede leer su identidad.")
                             .font(.caption2).foregroundStyle(.secondary)
                         ForEach(sb.appsApple) { a in
                             HStack(spacing: 6) {

@@ -61,6 +61,8 @@ final class AlcanceProbe: ObservableObject {
     @Published private(set) var contenedoresCache: [String]? = nil
     /// Que apps de Apple hay entre los contenedores enumerados. Esto define la superficie real.
     @Published private(set) var appsApple: [AppHallada] = []
+    /// El contenedor del Telefono, localizado por contenido (tiene TelephonyUI-N dentro).
+    @Published private(set) var telefonoCache: String? = nil
 
     /// Rapido: no recorre inodos. Solo mide hojas que se pueden pedir directamente.
     func sondear() {
@@ -73,6 +75,7 @@ final class AlcanceProbe: ObservableObject {
         sondeando = true
         resumen = ""
         let cache = contenedoresCache
+        let tel = telefonoCache
 
         Task.detached(priority: .userInitiated) {
             var salida: [Alcance] = []
@@ -84,8 +87,14 @@ final class AlcanceProbe: ObservableObject {
                 ruta: "/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches",
                 nota: "Si esta sale roja, el fallo es del sondeo."), dir: true))
 
-            if let lista = cache, let tel = Self.contenedorDe("com.apple.mobilephone", lista) {
+            if let tel = tel {
                 salida.append(contentsOf: Self.filasTelefono(tel))
+            } else if cache != nil {
+                var a = Alcance(id: "telefono", titulo: "Contenedor de la app Telefono",
+                                ruta: Self.contenedores + "/...",
+                                nota: "Se busco por contenido: ningun contenedor tiene TelephonyUI-N.")
+                a.detalle = "No localizado. Abre el marcador de Telefono y vuelve a escanear."
+                salida.append(a)
             } else {
                 var a = Alcance(id: "telefono", titulo: "Contenedor de la app Telefono",
                                 ruta: Self.contenedores + "/...",
@@ -136,25 +145,64 @@ final class AlcanceProbe: ObservableObject {
                     self.progresoTexto = "\(Int(pct * 100))% de inodos, \(hallados) contenedores"
                 }
             }
+            // No se puede leer la identidad de los contenedores: getxattr resuelve una ruta
+            // normal y eso exige recorrer /var/mobile/Containers/Data/Application, que no se
+            // concede. wq_enumerate no lo necesita porque va por inodo con fsgetpath. Erosion
+            // puede porque blobswap le concede /var/mobile/Containers al arrancar; esta app no.
+            //
+            // Asi que se busca por CONTENIDO, no por identidad: se pide la hoja Library/Caches
+            // de cada contenedor y se mira cual tiene dentro una carpeta TelephonyUI-N. El que
+            // la tenga ES el Telefono, sin necesidad de saber su bundle id.
+            var conCaches = 0, conIdentidad = 0
+            var telefono: String? = nil
             var apple: [AppHallada] = []
             if let l = lista {
-                for h in l {
-                    guard let id = Self.bundleDe(h), id.hasPrefix("com.apple.") else { continue }
-                    var a = AppHallada(id: id, ruta: h)
-                    let c = h + "/Library/Caches"
+                for (idx, h) in l.enumerated() {
+                    if idx % 25 == 0 {
+                        let pct = Double(idx) / Double(l.count)
+                        let hechos = idx, total = l.count, vistos = conCaches
+                        Task { @MainActor in
+                            self.progreso = pct
+                            self.progresoTexto = "Probando contenedor \(hechos) de \(total); \(vistos) con Caches"
+                        }
+                    }
+                    let caches = h + "/Library/Caches"
+                    guard wq_grant(caches) else { continue }
                     var st = stat()
-                    a.caches = wq_grant(c) && lstat(c, &st) == 0 && access(c, W_OK) == 0
-                    apple.append(a)
+                    guard lstat(caches, &st) == 0 else { continue }
+                    conCaches += 1
+
+                    // Identidad, si por casualidad se deja leer una vez concedida la hoja.
+                    var id = Self.bundleDe(h) ?? Self.bundleDe(caches)
+                    if id != nil { conIdentidad += 1 }
+
+                    // Por contenido: TelephonyUI-N solo lo tiene el Telefono.
+                    for n in [10, 9, 8] {
+                        var s2 = stat()
+                        if lstat(caches + "/TelephonyUI-\(n)", &s2) == 0 {
+                            telefono = h
+                            if id == nil { id = "com.apple.mobilephone (por contenido)" }
+                            break
+                        }
+                    }
+                    if let bid = id {
+                        var a = AppHallada(id: bid, ruta: h)
+                        a.caches = access(caches, W_OK) == 0
+                        apple.append(a)
+                    }
                 }
                 apple.sort { $0.id < $1.id }
             }
-            await MainActor.run { [apple] in
+            let resumenEscaneo = "\(lista?.count ?? 0) contenedores; \(conCaches) con Library/Caches concedida; "
+                + "\(conIdentidad) con identidad legible; "
+                + (telefono != nil ? "TELEFONO LOCALIZADO por contenido." : "ninguno tiene TelephonyUI-N.")
+            await MainActor.run { [apple, resumenEscaneo, telefono] in
                 self.contenedoresCache = lista
+                self.telefonoCache = telefono
                 self.appsApple = apple
                 self.escaneando = false
-                self.progresoTexto = lista.map {
-                    "\($0.count) contenedores; \(apple.count) de Apple, \(apple.filter(\.caches).count) con Caches escribible."
-                } ?? "El recorrido no devolvio nada."
+                self.progreso = 1
+                self.progresoTexto = resumenEscaneo
             }
             await MainActor.run { self.sondear() }
         }
@@ -208,22 +256,6 @@ final class AlcanceProbe: ObservableObject {
                     from: d, options: [], format: nil)) as? [String: Any],
                   let id = dic["MCMMetadataIdentifier"] as? String else { continue }
             return id
-        }
-        return nil
-    }
-
-    private nonisolated static func contenedorDe(_ bundleID: String, _ lista: [String]?) -> String? {
-        guard let hijos = lista, !hijos.isEmpty else { return nil }
-        for h in hijos {
-            let base = h.hasPrefix("/") ? h : contenedores + "/" + h
-            for rel in [".com.apple.mobile_container_manager.metadata.plist",
-                        "Library/.com.apple.mobile_container_manager.metadata.plist"] {
-                guard let d = FileManager.default.contents(atPath: base + "/" + rel),
-                      let dic = (try? PropertyListSerialization.propertyList(
-                        from: d, options: [], format: nil)) as? [String: Any],
-                      let id = dic["MCMMetadataIdentifier"] as? String else { continue }
-                if id == bundleID { return base }
-            }
         }
         return nil
     }
