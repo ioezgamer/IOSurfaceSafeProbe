@@ -1,0 +1,21 @@
+--- a/sources/kaslr/kaslr_slide.c
++++ b/sources/kaslr/kaslr_slide.c
+@@ -256,10 +256,14 @@
+ 	return 0;
+ }
+ 
+-/* kern.uuid is unreadable from an iOS app, which used to skip the build check
+- * and run against the wrong kernelcache. Then the kernel's own version string
+- * (kern.version) must appear in the cache. Returns 1 if the cache is the
+- * running kernel's. */
++/* kern.uuid is not always readable from an iOS app. Where it is not, the build
++ * check used to be skipped and the resolver ran against the wrong kernelcache,
++ * so the kernel's own version string (kern.version) must appear in the cache
++ * instead. Returns 1 if the cache is the running kernel's.
++ *
++ * Note: kern.uuid does read on iOS 27.0 (24A437) / iPhone14,3, where the strong
++ * UUID path is taken and this fallback never fires. The fallback is still
++ * needed for the builds where it does not. */
+ static int kc_is_running(const char *want_uuid)
+ {
+ 	if (want_uuid[0])
