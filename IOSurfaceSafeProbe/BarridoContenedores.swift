@@ -61,6 +61,44 @@ final class BarridoContenedores: ObservableObject {
                  fuente: "Samae, por hotd0g"),
     ]
 
+    /// IDENTIDAD DE VERDAD. El barrido anterior la adivinaba por el nombre de carpeta dentro de
+    /// Library/Caches, y se equivocaba: com.apple.dyld salio 60 veces porque esa carpeta la tienen
+    /// TODAS las apps, y la heuristica cogia el nombre mas corto. Ya no hace falta adivinar: el
+    /// aparato midio "identidad legible 12/12" sobre la RAIZ concedida, que es exactamente lo que
+    /// decia GestaltX (GXContainerIdentity, GXCustomizationAccess.m:111-136). Se pregunta.
+    static func identidadDe(_ raiz: String) -> String? {
+        for clave in ["com.apple.containermanager.identity",
+                      "com.apple.containermanager.identifier"] {
+            let n = getxattr(raiz, clave, nil, 0, 0, XATTR_NOFOLLOW)
+            guard n > 0 else { continue }
+            var d = Data(count: n)
+            let ok = d.withUnsafeMutableBytes { p -> Bool in
+                getxattr(raiz, clave, p.baseAddress, n, 0, XATTR_NOFOLLOW) == n
+            }
+            guard ok else { continue }
+            // El valor puede venir como cadena cruda o como plist binario.
+            if let t = String(data: d, encoding: .utf8)?
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\0 \n")),
+               t.contains("."), !t.hasPrefix("bplist") { return t }
+            if let pl = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) {
+                if let t = pl as? String { return t }
+                if let dic = pl as? [String: Any] {
+                    for k in ["MCMMetadataIdentifier", "identifier", "bundleIdentifier"] {
+                        if let t = dic[k] as? String { return t }
+                    }
+                }
+            }
+        }
+        // Plan B, el de Facet (CarPlayWallpaperStore.swift:62-66): el plist de metadatos que el
+        // propio gestor de contenedores deja dentro.
+        let meta = raiz + "/.com.apple.mobile_container_manager.metadata.plist"
+        if let d = FileManager.default.contents(atPath: meta),
+           let pl = (try? PropertyListSerialization.propertyList(
+                from: d, options: [], format: nil)) as? [String: Any],
+           let t = pl["MCMMetadataIdentifier"] as? String { return t }
+        return nil
+    }
+
     struct RutaApp: Identifiable, Hashable {
         let id: String
         let entradas: Int
@@ -149,6 +187,18 @@ final class BarridoContenedores: ObservableObject {
                         let n = (try? fm.contentsOfDirectory(atPath: r))?.count ?? 0
                         let w = access(r, W_OK) == 0 ? " escribible" : ""
                         grupos.append("\(g)\(suf.isEmpty ? " (raiz)" : suf)  [\(n)]\(w)")
+                        // El barrido concedio lsd.iconscache con 1 entrada. Que sea eso importa:
+                        // es la via por la que IconChanger cambia iconos, aunque esa herramienta
+                        // llega por TrollStore con uid 0 y no por worse_query. Aqui solo se mira.
+                        for h in ((try? fm.contentsOfDirectory(atPath: r)) ?? []).sorted().prefix(8) {
+                            var st2 = stat()
+                            let f = r + "/" + h
+                            lstat(f, &st2)
+                            let tipo = (st2.st_mode & S_IFMT) == S_IFDIR
+                                ? "dir [\(((try? fm.contentsOfDirectory(atPath: f)) ?? []).count)]"
+                                : "\(st2.st_size)B"
+                            grupos.append("      \(h)  \(tipo)")
+                        }
                         break
                     }
                 }
@@ -186,6 +236,7 @@ final class BarridoContenedores: ObservableObject {
             var mapa: [String: Hallazgo] = [:]
             var apps: [AppIdentificada] = []
             var identificados = 0
+            var muestras = 0
             for (i, c) in lista.enumerated() {
                 // LISTA NEGRA, de la investigacion y por el mismo motivo que ella da: aunque el
                 // grant salga OK, estas raices no se tocan. com.apple.lsd bajo InternalDaemon es
@@ -205,10 +256,17 @@ final class BarridoContenedores: ObservableObject {
                 let caches = c + "/Library/Caches"
                 guard wq_grant(caches), let hijos = try? fm.contentsOfDirectory(atPath: caches) else { continue }
 
-                var bid: String? = nil
-                for h in hijos where h.hasPrefix("com.") || h.hasPrefix("org.") || h.hasPrefix("net.") {
-                    guard !h.contains("/"), h.split(separator: ".").count >= 3 else { continue }
-                    if bid == nil || h.count < bid!.count { bid = h }
+                var bid = wq_grant(c) ? Self.identidadDe(c) : nil
+                if bid == nil {
+                    // Ultimo recurso: el nombre de carpeta, pero descartando las que tienen TODAS
+                    // las apps y que fueron las que estropearon la medicion anterior.
+                    let comunes: Set<String> = ["com.apple.dyld", "com.apple.nsurlsessiond",
+                                                "com.apple.WebKit.GPU", "com.apple.nsurlstoraged"]
+                    for h in hijos where (h.hasPrefix("com.") || h.hasPrefix("org.") || h.hasPrefix("net."))
+                        && !comunes.contains(h) && !h.contains("/") && h.split(separator: ".").count >= 3 {
+                        if bid == nil || h.count < bid!.count { bid = h }
+                    }
+                    if bid != nil { bid! += " (por contenido, no por identidad)" }
                 }
                 if bid != nil { identificados += 1 }
                 var a = AppIdentificada(id: bid ?? "sin identificar", ruta: c)
@@ -225,8 +283,33 @@ final class BarridoContenedores: ObservableObject {
                     let r = c + "/" + o.sub
                     var st = stat()
                     guard wq_grant(r), lstat(r, &st) == 0 else { continue }
-                    let n = (try? fm.contentsOfDirectory(atPath: r))?.count ?? 0
-                    a.objetivos.append("\(o.sub) [\(n)]\(access(r, W_OK) == 0 ? " escribible" : "")")
+                    let hs = ((try? fm.contentsOfDirectory(atPath: r)) ?? []).sorted()
+                    a.objetivos.append("\(o.sub) [\(hs.count)]\(access(r, W_OK) == 0 ? " escribible" : "")")
+                    // Solo en los primeros, para no inflar el informe: que hay DENTRO de verdad.
+                    if muestras < 3 && !hs.isEmpty {
+                        muestras += 1
+                        for h in hs.prefix(3) {
+                            let f = r + "/" + h
+                            var st2 = stat()
+                            guard lstat(f, &st2) == 0 else { continue }
+                            if (st2.st_mode & S_IFMT) == S_IFDIR {
+                                let d2 = ((try? fm.contentsOfDirectory(atPath: f)) ?? []).sorted()
+                                a.objetivos.append("      dir \(h)/ [\(d2.count)]")
+                                for h2 in d2.prefix(4) {
+                                    let f2 = f + "/" + h2
+                                    var st3 = stat()
+                                    lstat(f2, &st3)
+                                    let cab = (fm.contents(atPath: f2)?.prefix(8) ?? Data())
+                                        .map { String(format: "%02X", $0) }.joined(separator: " ")
+                                    a.objetivos.append("          \(h2)  \(st3.st_size)B  [\(cab)]")
+                                }
+                            } else {
+                                let cab = (fm.contents(atPath: f)?.prefix(8) ?? Data())
+                                    .map { String(format: "%02X", $0) }.joined(separator: " ")
+                                a.objetivos.append("      \(h)  \(st2.st_size)B  [\(cab)]")
+                            }
+                        }
+                    }
                 }
                 if bid != nil || !a.objetivos.isEmpty { apps.append(a) }
 
@@ -259,7 +342,7 @@ final class BarridoContenedores: ObservableObject {
             let conObjetivo = apps.filter { !$0.objetivos.isEmpty }
             txt += "\nOBJETIVOS CONCRETOS ENCONTRADOS (\(conObjetivo.count)):\n"
             if conObjetivo.isEmpty { txt += "  ninguno\n" }
-            for a in conObjetivo.prefix(40) {
+            for a in conObjetivo.prefix(50) {
                 txt += "  \(a.id)\n"
                 for o in a.objetivos { txt += "      \(o)\n" }
             }
