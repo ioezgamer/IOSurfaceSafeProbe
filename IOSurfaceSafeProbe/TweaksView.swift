@@ -3,6 +3,9 @@ import SwiftUI
 struct TweaksView: View {
     @StateObject private var gestalt = GestaltManager.shared
     @StateObject private var sb = SpringBoardProbe()
+    @StateObject private var gp = GlobalPrefsManager()
+    @State private var confirmarGP = false
+    @State private var confirmarRevertirGP = false
     @ObservedObject private var iconos = AppIconManager.shared
     @State private var searchText = ""
     @State private var showApplyConfirm = false
@@ -22,6 +25,7 @@ struct TweaksView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     iconosCard
+                    globalPrefsCard
                     springboardCard
                     headerCard
                     diagnosticCard
@@ -152,6 +156,95 @@ struct TweaksView: View {
     // Unica via de personalizacion de esta pantalla que esta soportada del todo por Apple:
     // no depende de ningun fallo y no se rompe cuando Apple parchea nada. Va la primera, y
     // separada de la de MobileGestalt, porque son cosas distintas: gestalt NO toca iconos.
+    /// Tweaks del dominio global del usuario. Esto SI escribe, con respaldo por clave.
+    private var globalPrefsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Ajustes de SpringBoard", systemImage: "slider.horizontal.3")
+                    .font(.headline)
+                Spacer()
+                if gp.cargando || gp.aplicando { ProgressView() }
+            }
+
+            if !gp.mensaje.isEmpty {
+                Text(gp.mensaje).font(.caption)
+                    .foregroundStyle(gp.alcanzable ? .secondary : .orange)
+            }
+
+            if gp.estados.isEmpty {
+                Text("Escribe en .GlobalPreferences.plist, que es del usuario mobile y SpringBoard lee. No necesita kernel. El respaldo se guarda clave a clave y junto al fichero, no dentro de la app, para que sobreviva a reinstalarla.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Leer ajustes actuales") { gp.cargar() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(gp.cargando)
+            } else {
+                ForEach(Array(Set(gp.estados.map(\.tweak.grupo))).sorted(), id: \.self) { grupo in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(grupo.uppercased())
+                            .font(.caption2).fontWeight(.semibold).foregroundStyle(.secondary)
+                        ForEach(gp.estados.filter { $0.tweak.grupo == grupo }) { e in
+                            Toggle(isOn: Binding(
+                                get: { e.deseado },
+                                set: { _ in gp.alternar(e.id) })) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    HStack(spacing: 5) {
+                                        Text(e.tweak.titulo).font(.subheadline)
+                                        if e.cambiado {
+                                            Circle().fill(.orange).frame(width: 6, height: 6)
+                                        }
+                                    }
+                                    Text(e.tweak.detalle).font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                            .disabled(gp.aplicando)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                HStack(spacing: 10) {
+                    Button { confirmarGP = true } label: {
+                        Text(gp.pendientes > 0 ? "Aplicar \(gp.pendientes)" : "Sin cambios")
+                            .fontWeight(.semibold)
+                            .frame(maxWidth: .infinity).padding(.vertical, 9)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(gp.pendientes == 0 || gp.aplicando)
+
+                    if gp.pendientes > 0 {
+                        Button("Descartar") { gp.descartar() }
+                            .buttonStyle(.bordered).disabled(gp.aplicando)
+                    }
+                }
+
+                if gp.hayRespaldo {
+                    Button(role: .destructive) { confirmarRevertirGP = true } label: {
+                        Text("Revertir todo a como estaba").font(.caption)
+                    }
+                    .disabled(gp.aplicando)
+                }
+
+                Text("Tras aplicar hace falta respring. Aviso: un REINICIO limpio puede deshacer el cambio, porque cfprefsd vuelca su copia en memoria al apagar y pisa el fichero.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .alert("Escribir en .GlobalPreferences.plist", isPresented: $confirmarGP) {
+            Button("Aplicar", role: .destructive) { gp.aplicar() }
+            Button("Cancelar", role: .cancel) { }
+        } message: {
+            Text("Se modifican \(gp.pendientes) claves de un fichero vivo del sistema. Antes se guarda el valor anterior de cada una, y despues se relee para verificar. Si la verificacion falla se te dice y no se sigue.")
+        }
+        .alert("Revertir todo", isPresented: $confirmarRevertirGP) {
+            Button("Revertir", role: .destructive) { gp.revertirTodo() }
+            Button("Cancelar", role: .cancel) { }
+        } message: {
+            Text("Cada clave que esta app toco vuelve a su valor anterior, o se borra si antes no existia. No se toca ninguna clave ajena al catalogo.")
+        }
+    }
+
     /// Que alcanza de verdad la fuga de sandbox en SpringBoard. Solo sondea: no escribe.
     private var springboardCard: some View {
         VStack(alignment: .leading, spacing: 12) {
