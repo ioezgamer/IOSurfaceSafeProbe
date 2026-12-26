@@ -29,6 +29,16 @@ jobs:
         sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
         xcodebuild -version
 
+    # Sin esto se compila el .xcodeproj comprometido, que es una foto vieja: no conoce
+    # IOSurfaceSafeProbe/kaslr/ ni HEADER_SEARCH_PATHS, y el paso muere con
+    # "Bridging header dependency scan failure: fatal error: 'kaslr97.h' file not found".
+    # Es el mismo defecto que se arreglo en build.yml; project.yml es la fuente de verdad.
+    - name: Preparar XcodeGen
+      run: brew install xcodegen
+
+    - name: Generar proyecto Xcode
+      run: xcodegen generate
+
     - name: Build Release
       run: |
         xcodebuild build \
@@ -42,6 +52,9 @@ jobs:
           CODE_SIGN_IDENTITY="" \
           DEVELOPMENT_TEAM="" \
           IPHONEOS_DEPLOYMENT_TARGET=26.0
+
+    - name: Preparar y verificar el bundle
+      run: scripts/preparar-bundle.sh "build/DerivedData/Build/Products/Release-iphoneos/IOSurfaceSafeProbe.app"
 
     - name: Create IPA
       run: |

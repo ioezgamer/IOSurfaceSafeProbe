@@ -12,13 +12,30 @@ targets:
     type: application
     platform: iOS
     sources:
-      - IOSurfaceSafeProbe
+      # El glob normal, menos Resources: ese se declara aparte abajo para que el
+      # kernelcache entre en la fase de recursos y no en la de compilacion.
+      - path: IOSurfaceSafeProbe
+        excludes:
+          - "Resources"
+      - path: IOSurfaceSafeProbe/Resources/kernelcache.lzfse
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ioezgamer.IOSurfaceSafeProbe
         GENERATE_INFOPLIST_FILE: "YES"
         SWIFT_OBJC_BRIDGING_HEADER: IOSurfaceSafeProbe/IOSurfaceSafeProbe-Bridging-Header.h
         CODE_SIGN_ENTITLEMENTS: IOSurfaceSafeProbe/IOSurfaceSafeProbe.entitlements
+        # kaslr97.m importa IOSurfaceResearch.h del directorio padre, y la cabecera puente
+        # importa kaslr97.h del subdirectorio kaslr/. Ninguna de las dos resuelve con las
+        # rutas por defecto cuando el fichero vive en una subcarpeta del target.
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/IOSurfaceSafeProbe $(SRCROOT)/IOSurfaceSafeProbe/kaslr"
+        # Iconos alternativos. actool genera CFBundleIcons > CFBundleAlternateIcons en el
+        # Info.plist sintetizado a partir de estas tres claves; Apple dice expresamente que
+        # esas claves no se editan a mano, asi que NO hay INFOPLIST_KEY_* para ellas.
+        # El nombre que se le pasa a setAlternateIconName: es el del .appiconset, letra por letra.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconRojo AppIconVerde AppIconAmbar AppIconSigilo"
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: "YES"
         INFOPLIST_KEY_CFBundleDisplayName: "CacheWipe"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
         INFOPLIST_KEY_UILaunchScreen_Generation: "YES"

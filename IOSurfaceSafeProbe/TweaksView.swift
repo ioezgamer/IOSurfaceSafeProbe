@@ -2,6 +2,11 @@ import SwiftUI
 
 struct TweaksView: View {
     @StateObject private var gestalt = GestaltManager.shared
+    @StateObject private var sb = AlcanceProbe()
+    @StateObject private var gp = GlobalPrefsManager()
+    @State private var confirmarGP = false
+    @State private var confirmarRevertirGP = false
+    @ObservedObject private var iconos = AppIconManager.shared
     @State private var searchText = ""
     @State private var showApplyConfirm = false
     @State private var showRestoreConfirm = false
@@ -19,12 +24,17 @@ struct TweaksView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    iconosCard
+                    globalPrefsCard
+                    springboardCard
                     headerCard
                     diagnosticCard
                     if gestalt.gestaltAccessible {
                         applyBar
                         searchBar
                         tweaksList
+                    } else if gestalt.sinAppGroup {
+                        sinAppGroupCard
                     } else if !gestalt.isLoading {
                         loadPrompt
                     }
@@ -80,7 +90,10 @@ struct TweaksView: View {
                     }
                 }
             }
-            .onAppear { gestalt.loadGestalt() }
+            .onAppear {
+                iconos.refrescar()
+                gestalt.loadGestalt()
+            }
             .overlay { loadingOverlay }
             .confirmationDialog("Apply Changes?", isPresented: $showApplyConfirm, titleVisibility: .visible) {
                 Button("Apply \(pendingCount) tweaks", role: .destructive) {
@@ -88,7 +101,7 @@ struct TweaksView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This modifies the MobileGestalt cache. A backup will be created automatically. Reboot required to take effect.")
+                Text("Modifica la cache de MobileGestalt. Se guarda copia de seguridad y hace falta reiniciar.\n\nAVISO: el plist se reescribe entero y se marca inmutable. Si queda mal, el resultado tipico es un bucle de arranque del que solo se sale restaurando el aparato. Ten una copia del telefono antes de aplicar nada.")
             }
             .confirmationDialog("Restore Backup?", isPresented: $showRestoreConfirm, titleVisibility: .visible) {
                 Button("Restore Original", role: .destructive) {
@@ -137,6 +150,290 @@ struct TweaksView: View {
     }
 
     // MARK: - Header
+
+    // MARK: - Icono de la app
+    //
+    // Unica via de personalizacion de esta pantalla que esta soportada del todo por Apple:
+    // no depende de ningun fallo y no se rompe cuando Apple parchea nada. Va la primera, y
+    // separada de la de MobileGestalt, porque son cosas distintas: gestalt NO toca iconos.
+    /// Tweaks del dominio global del usuario. Esto SI escribe, con respaldo por clave.
+    private var globalPrefsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Ajustes de SpringBoard", systemImage: "slider.horizontal.3")
+                    .font(.headline)
+                Spacer()
+                if gp.cargando || gp.aplicando { ProgressView() }
+            }
+
+            if !gp.mensaje.isEmpty {
+                Text(gp.mensaje).font(.caption)
+                    .foregroundStyle(gp.alcanzable ? Color.secondary : Color.orange)
+            }
+
+            if gp.estados.isEmpty {
+                Text("MEDIDO EN ESTE APARATO: la fuga de esta app no autoriza /var/mobile/Library/Preferences, asi que estos tweaks NO se pueden aplicar aqui. El codigo esta completo y falla sin tocar nada. Haria falta un segundo canal (el blobswap que usa Erosion) que esta app no lleva. Se deja para que el sondeo lo confirme en tu caso.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Leer ajustes actuales") { gp.cargar() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(gp.cargando)
+            } else {
+                ForEach(Array(Set(gp.estados.map(\.tweak.grupo))).sorted(), id: \.self) { grupo in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(grupo.uppercased())
+                            .font(.caption2).fontWeight(.semibold).foregroundStyle(.secondary)
+                        ForEach(gp.estados.filter { $0.tweak.grupo == grupo }) { e in
+                            Toggle(isOn: Binding(
+                                get: { e.deseado },
+                                set: { _ in gp.alternar(e.id) })) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    HStack(spacing: 5) {
+                                        Text(e.tweak.titulo).font(.subheadline)
+                                        if e.cambiado {
+                                            Circle().fill(.orange).frame(width: 6, height: 6)
+                                        }
+                                    }
+                                    Text(e.tweak.detalle).font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                            .disabled(gp.aplicando)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                HStack(spacing: 10) {
+                    Button { confirmarGP = true } label: {
+                        Text(gp.pendientes > 0 ? "Aplicar \(gp.pendientes)" : "Sin cambios")
+                            .fontWeight(.semibold)
+                            .frame(maxWidth: .infinity).padding(.vertical, 9)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(gp.pendientes == 0 || gp.aplicando)
+
+                    if gp.pendientes > 0 {
+                        Button("Descartar") { gp.descartar() }
+                            .buttonStyle(.bordered).disabled(gp.aplicando)
+                    }
+                }
+
+                if gp.hayRespaldo {
+                    Button(role: .destructive) { confirmarRevertirGP = true } label: {
+                        Text("Revertir todo a como estaba").font(.caption)
+                    }
+                    .disabled(gp.aplicando)
+                }
+
+                Text("Tras aplicar hace falta respring. Aviso: un REINICIO limpio puede deshacer el cambio, porque cfprefsd vuelca su copia en memoria al apagar y pisa el fichero.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .alert("Escribir en .GlobalPreferences.plist", isPresented: $confirmarGP) {
+            Button("Aplicar", role: .destructive) { gp.aplicar() }
+            Button("Cancelar", role: .cancel) { }
+        } message: {
+            Text("Se modifican \(gp.pendientes) claves de un fichero vivo del sistema. Antes se guarda el valor anterior de cada una, y despues se relee para verificar. Si la verificacion falla se te dice y no se sigue.")
+        }
+        .alert("Revertir todo", isPresented: $confirmarRevertirGP) {
+            Button("Revertir", role: .destructive) { gp.revertirTodo() }
+            Button("Cancelar", role: .cancel) { }
+        } message: {
+            Text("Cada clave que esta app toco vuelve a su valor anterior, o se borra si antes no existia. No se toca ninguna clave ajena al catalogo.")
+        }
+    }
+
+    /// Que alcanza de verdad la fuga de sandbox en SpringBoard. Solo sondea: no escribe.
+    private var springboardCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Alcance de la fuga", systemImage: "square.grid.3x3.fill")
+                    .font(.headline)
+                Spacer()
+                if sb.sondeando { ProgressView() }
+            }
+
+            if sb.resultados.isEmpty && !sb.sondeando {
+                Text("Que rutas autoriza de verdad la fuga en este aparato. Solo mide: no escribe nada. La ultima fila es un TESTIGO de fuera de contenedor: se espera que falle, y asi se ve el contraste en vez de esconderlo.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            if !sb.resumen.isEmpty {
+                Text(sb.resumen).font(.caption).fontWeight(.medium)
+                    .foregroundStyle(sb.resultados.contains(where: { $0.utilizable }) ? Color.green : Color.orange)
+            }
+
+            ForEach(sb.resultados) { r in
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: r.esTestigo ? "circle.dashed"
+                            : (r.utilizable ? "checkmark.circle.fill"
+                               : (r.existe ? "exclamationmark.circle.fill" : "xmark.circle")))
+                        .foregroundStyle(r.esTestigo ? Color.secondary
+                            : (r.utilizable ? Color.green : (r.existe ? Color.orange : Color.red)))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(r.titulo).font(.subheadline)
+                            .foregroundStyle(r.esTestigo ? Color.secondary : Color.primary)
+                        Text(r.ruta)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        Text(r.detalle).font(.caption2)
+                            .foregroundStyle(r.utilizable ? Color.green : Color.secondary)
+                        Text(r.nota).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 3)
+            }
+
+            if !sb.bitacora.isEmpty {
+                DisclosureGroup("Bitacora de la fuga") {
+                    Text(sb.bitacora)
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.caption)
+            }
+
+            if sb.escaneando {
+                VStack(alignment: .leading, spacing: 5) {
+                    ProgressView(value: sb.progreso)
+                    Text(sb.progresoTexto).font(.caption2).foregroundStyle(.secondary)
+                    Text("Esto recorre el sistema de ficheros por inodo y tarda minutos. No esta colgado.")
+                        .font(.caption2).foregroundStyle(.orange)
+                }
+            } else if !sb.progresoTexto.isEmpty {
+                Text(sb.progresoTexto).font(.caption2).foregroundStyle(.secondary)
+            }
+
+            Button {
+                sb.sondear()
+            } label: {
+                Text(sb.resultados.isEmpty ? "Sondear alcance" : "Volver a sondear")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(sb.escaneando)
+
+            if sb.contenedoresCache == nil {
+                Button { sb.escanearContenedores() } label: {
+                    Text("Buscar la app Telefono (escaneo largo)")
+                        .font(.caption)
+                        .frame(maxWidth: .infinity).padding(.vertical, 7)
+                }
+                .buttonStyle(.bordered)
+                .disabled(sb.escaneando || sb.sondeando)
+            }
+            .disabled(sb.sondeando)
+
+            Text("Escribir ficheros no es jailbreak. Esta fuga concreta solo autoriza rutas de CONTENEDOR: de ahi salen los tweaks de MobileGestalt que ya funcionan. El Dock de 5 iconos no es alcanzable por ninguna via de ficheros: el limite de 4 es una constante del codigo de SpringBoard.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var iconosCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "app.badge.checkmark")
+                    .font(.title3)
+                    .foregroundStyle(.purple)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Icono de la app")
+                        .font(.headline)
+                    Text("API publica de Apple. Cambia solo el icono de CacheWipe.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            if iconos.soportado {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(AppIconManager.opciones) { op in
+                            Button {
+                                iconos.aplicar(op.asset)
+                            } label: {
+                                VStack(spacing: 6) {
+                                    Image(op.miniatura)
+                                        .resizable()
+                                        .frame(width: 60, height: 60)
+                                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                                .strokeBorder(
+                                                    iconos.estaPuesto(op) ? Color.accentColor : Color.clear,
+                                                    lineWidth: 3
+                                                )
+                                        }
+                                    Text(op.nombre)
+                                        .font(.caption2.weight(iconos.estaPuesto(op) ? .bold : .regular))
+                                    Text(op.detalle)
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                .frame(width: 78)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(iconos.cambiando)
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                }
+
+                Label("iOS saca una alerta al cambiar el icono. Es del sistema: no se puede quitar sin API privada, y no la usamos.",
+                      systemImage: "info.circle")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                if !iconos.ultimoError.isEmpty {
+                    Label(iconos.ultimoError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
+            } else {
+                Label("Este aparato no admite iconos alternativos.", systemImage: "xmark.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding()
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+    }
+
+    // Se pinta cuando la app no tiene contenedor de App Group. Antes, en ese caso, la vista
+    // caia en loadPrompt y ofrecia un boton de cargar que no podia funcionar nunca.
+    private var sinAppGroupCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Los tweaks de MobileGestalt no estan disponibles", systemImage: "lock.slash")
+                .font(.headline)
+                .foregroundStyle(.orange)
+            Text("La app no tiene concedido ningun contenedor de App Group, asi que no puede abrir com.apple.MobileGestalt.plist. No es cosa de tu version de iOS.")
+                .font(.caption)
+            Text("El fichero de entitlements pide los grupos group.1669a1048b00156e.X, que son los de FlareStore. Al instalar por SideStore con un Apple ID gratuito, esos grupos no se conceden.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Divider()
+            Label("El icono de la app, arriba, si funciona: va por API publica y no depende de nada de esto.", systemImage: "checkmark.circle")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding()
+        .background(
+            Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+    }
 
     private var headerCard: some View {
         VStack(spacing: 14) {

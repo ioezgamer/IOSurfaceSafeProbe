@@ -24,6 +24,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             build
+      - name: Preparar y verificar el bundle
+        run: scripts/preparar-bundle.sh "build/Build/Products/Release-iphoneos/IOSurfaceSafeProbe.app"
       - name: Empaquetar IPA sin firma
         run: |
           mkdir -p dist/Payload

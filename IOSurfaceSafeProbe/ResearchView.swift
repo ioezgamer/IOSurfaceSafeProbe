@@ -592,6 +592,24 @@ struct ResearchView: View {
          { log, done in iosurface_kaslr_timing_oracle({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
         ("kaslr87", "KASLR87", "target", "JB87: Definitive KASLR — statistical timing + IOSurface kernel + mach_msg",
          { log, done in iosurface_kaslr_definitive({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("census88", "Census88", "list.bullet.rectangle", "JB88: Censo KASLR — identidad + walk sysctl completo + dirfd + matriz sandbox",
+         { log, done in iosurface_kaslr_census({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("followup89", "Follow89", "scope", "JB89: Seguimiento — control filtro13 + sysctl por OID + IOServiceOpen + CrashReporter + kern.slide",
+         { log, done in iosurface_kaslr_followup({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("surface90", "Surf90", "ruler", "JB90: Superficie — calibrar escaner + identidad conexion + controles sandbox + meta-sysctl + control denegacion + mapa selectores",
+         { log, done in iosurface_kaslr_surface({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("recover91", "Rec91", "tray.and.arrow.down", "JB91: Recuperacion — escaner publicado + releer lo ya medido + blob entitlements + hojas sysctl con contenido + identidad por registro + controles sandbox",
+         { log, done in iosurface_kaslr_recover({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("bytes93", "Bytes93", "doc.text.magnifyingglass", "JB93: Bytes - veneno y diferencia sobre IOSurfaceRoot: rejilla de aridad, determinismo con doble veneno, comparacion entre procesos, control positivo fuera de IOKit",
+         { log, done in iosurface_kaslr_bytes({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("scaler94", "Scaler94", "ruler", "JB94: Scaler - doble veneno sobre el unico canal con bytes (AppleM2ScalerCSCDriver sel 11): W por union de 0xAA y 0x55, determinismo cruzado, sonda de existencia 0..31 sin el selector 1",
+         { log, done in iosurface_scaler_bytes({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("aridad95", "Aridad95", "square.grid.3x3.topleft.filled", "JB95: Aridad - la union de cuatro mallas 2-D sobre la tabla de despacho del scaler (cada shim mira dos dimensiones e ignora dos). 226 celdas de linea base sin aridad nueva, luego busqueda real: acertar la aridad ejecuta el cuerpo. Cierra sobre una segunda conexion para ver si la tabla se movio",
+         { log, done in iosurface_scaler_arity({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("lectura96", "Lectura96", "ruler.fill", "JB96: Lectura - tres cortes independientes sobre la tabla de despacho del scaler: discriminador de familia de shim por aridad en el selector 0, escalon de outB en los selectores 0, 5 y 11 con el escalar del 5, y clausura de los 28 puntos (k,m) con k+m<=6, inB=0 y outB=0 sobre ocho selectores. 630 celdas, cierre de las formas decisivas sobre conexion nueva",
+         { log, done in iosurface_scaler_lectura({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
+        ("kaslr97", "KASLR97", "key.horizontal.fill", "JB97: KASLR - resolutor de deslizamiento de Terminus sobre la divulgacion de paginas de kernel liberadas (libcompression + decmpfs). No toca IOKit ni el fallo de ANE. Descomprime el kernelcache exacto de 24A437 que la app trae empaquetado y vota 12 palabras distintas sobre 2^18 ranuras. Empuja la memoria cerca de jetsam: el log va a Documents/JB97-kaslr.log con fsync por linea",
+         { log, done in iosurface_kaslr_terminus({ msg in log(msg as String) }, { res in done((res as? [String: Any]) ?? ["verdict": "bridge_nil"]) }) }),
     ]
 
     var body: some View {
@@ -612,9 +630,20 @@ struct ResearchView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             iosurface_research_stop()
-                            running = false
-                            activeProbe = nil
-                            appendLog("[!] Detenido por usuario")
+                            // JB97 no es cancelable. iosurface_research_stop() solo pone la
+                            // bandera global g_isr_stop, y ni kaslr97.m ni kaslr_slide.c ni
+                            // leak.c la consultan nunca: kslide_resolve no tiene via de
+                            // cancelacion. Bajar running aqui reactivaria las 193 tarjetas con
+                            // el resolutor vivo, y lanzar otra sonda encima de un aparato a
+                            // 384 MiB del borde de jetsam con hasta 1900 hilos aparcados es la
+                            // via mas corta a perder la corrida sin saber por que.
+                            if activeProbe == "kaslr97" {
+                                appendLog("[!] JB97 no se puede detener: el resolutor sigue hasta 600 s o hasta que jetsam lo corte. Cierra la app si quieres pararlo.")
+                            } else {
+                                running = false
+                                activeProbe = nil
+                                appendLog("[!] Detenido por usuario")
+                            }
                         } label: {
                             Label("Detener", systemImage: "stop.circle.fill")
                                 .foregroundStyle(.red)
