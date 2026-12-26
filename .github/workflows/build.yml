@@ -21,6 +21,17 @@ jobs:
         xcodebuild -version
         xcodebuild -showsdks | grep iphoneos
 
+    # El .xcodeproj comprometido es una foto vieja: no conoce IOSurfaceSafeProbe/kaslr/ ni la
+    # clave HEADER_SEARCH_PATHS, asi que la cabecera puente no encontraba kaslr97.h y este
+    # workflow fallaba con "Bridging header dependency scan failure" mientras ipa.yml, que si
+    # regenera, compilaba bien el mismo commit. project.yml es la fuente de verdad del proyecto,
+    # de modo que este workflow lo regenera igual que ipa.yml y los dos construyen lo mismo.
+    - name: Preparar XcodeGen
+      run: brew install xcodegen
+
+    - name: Generar proyecto Xcode
+      run: xcodegen generate
+
     - name: Build Release (no signing)
       run: |
         xcodebuild build \
