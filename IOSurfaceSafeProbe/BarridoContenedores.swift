@@ -66,7 +66,9 @@ final class BarridoContenedores: ObservableObject {
     /// TODAS las apps, y la heuristica cogia el nombre mas corto. Ya no hace falta adivinar: el
     /// aparato midio "identidad legible 12/12" sobre la RAIZ concedida, que es exactamente lo que
     /// decia GestaltX (GXContainerIdentity, GXCustomizationAccess.m:111-136). Se pregunta.
-    static func identidadDe(_ raiz: String) -> String? {
+    /// nonisolated: la clase es @MainActor y esto se llama desde el hilo de fondo del barrido.
+    /// Solo lee del disco, no toca estado publicado, asi que no necesita el actor.
+    nonisolated static func identidadDe(_ raiz: String) -> String? {
         for clave in ["com.apple.containermanager.identity",
                       "com.apple.containermanager.identifier"] {
             let n = getxattr(raiz, clave, nil, 0, 0, XATTR_NOFOLLOW)
