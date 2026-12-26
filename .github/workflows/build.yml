@@ -51,6 +51,9 @@ jobs:
         codesign --remove-signature build/DerivedData/Build/Products/Release-iphoneos/IOSurfaceSafeProbe.app/IOSurfaceSafeProbe 2>/dev/null || true
         echo "Binary has no code signature (matches reference apps)"
 
+    - name: Preparar y verificar el bundle
+      run: scripts/preparar-bundle.sh "build/DerivedData/Build/Products/Release-iphoneos/IOSurfaceSafeProbe.app"
+
     - name: Create IPA
       run: |
         mkdir -p build/Payload
@@ -60,5 +63,5 @@ jobs:
     - name: Upload artifact
       uses: actions/upload-artifact@v4
       with:
-        name: IOSurfaceSafeProbe-unsigned
+        name: IOSurfaceSafeProbe-ci
         path: build/IOSurfaceSafeProbe.ipa

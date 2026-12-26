@@ -630,9 +630,20 @@ struct ResearchView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             iosurface_research_stop()
-                            running = false
-                            activeProbe = nil
-                            appendLog("[!] Detenido por usuario")
+                            // JB97 no es cancelable. iosurface_research_stop() solo pone la
+                            // bandera global g_isr_stop, y ni kaslr97.m ni kaslr_slide.c ni
+                            // leak.c la consultan nunca: kslide_resolve no tiene via de
+                            // cancelacion. Bajar running aqui reactivaria las 193 tarjetas con
+                            // el resolutor vivo, y lanzar otra sonda encima de un aparato a
+                            // 384 MiB del borde de jetsam con hasta 1900 hilos aparcados es la
+                            // via mas corta a perder la corrida sin saber por que.
+                            if activeProbe == "kaslr97" {
+                                appendLog("[!] JB97 no se puede detener: el resolutor sigue hasta 600 s o hasta que jetsam lo corte. Cierra la app si quieres pararlo.")
+                            } else {
+                                running = false
+                                activeProbe = nil
+                                appendLog("[!] Detenido por usuario")
+                            }
                         } label: {
                             Label("Detener", systemImage: "stop.circle.fill")
                                 .foregroundStyle(.red)
