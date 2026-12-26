@@ -213,7 +213,7 @@ final class AlcanceProbe: ObservableObject {
         out.append(medir(Alcance(
             id: "telefono", titulo: "Caches de la app Telefono",
             ruta: tel + "/Library/Caches",
-            nota: "Contenedor localizado por MCMMetadataIdentifier."), dir: true))
+            nota: "Contenedor localizado por contenido: es el unico con TelephonyUI dentro."), dir: true))
 
         var hallada: String? = nil
         for n in [10, 9, 8] {

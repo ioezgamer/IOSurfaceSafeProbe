@@ -4,6 +4,8 @@ struct TweaksView: View {
     @StateObject private var gestalt = GestaltManager.shared
     @StateObject private var sb = AlcanceProbe()
     @StateObject private var gp = GlobalPrefsManager()
+    @StateObject private var mk = MarcadorTheme()
+    @State private var confirmarMK = false
     @State private var confirmarGP = false
     @State private var confirmarRevertirGP = false
     @ObservedObject private var iconos = AppIconManager.shared
@@ -25,6 +27,7 @@ struct TweaksView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     iconosCard
+                    marcadorCard
                     globalPrefsCard
                     springboardCard
                     headerCard
@@ -156,6 +159,90 @@ struct TweaksView: View {
     // Unica via de personalizacion de esta pantalla que esta soportada del todo por Apple:
     // no depende de ningun fallo y no se rompe cuando Apple parchea nada. Va la primera, y
     // separada de la de MobileGestalt, porque son cosas distintas: gestalt NO toca iconos.
+    /// Tema del teclado del MARCADOR. Medido alcanzable en este aparato.
+    private var marcadorCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Teclado del marcador", systemImage: "circle.grid.3x3.fill")
+                    .font(.headline)
+                Spacer()
+                if mk.trabajando { ProgressView() }
+            }
+
+            Text("Tine el teclado del marcador de la app Telefono. NO es el del codigo de bloqueo: ese vive fuera de contenedor y aqui no se concede, asi que no se toca.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            if mk.teclas.isEmpty {
+                Button("Leer las teclas") { mk.explorar(contenedorTelefono: sb.telefonoCache) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(mk.trabajando || sb.telefonoCache == nil)
+                if sb.telefonoCache == nil {
+                    Text("Antes hay que escanear contenedores en la tarjeta de abajo, para localizar el Telefono.")
+                        .font(.caption2).foregroundStyle(.orange)
+                }
+            } else {
+                marcadorControles
+            }
+
+            if !mk.mensaje.isEmpty {
+                Text(mk.mensaje).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .alert("Tenir el teclado del marcador", isPresented: $confirmarMK) {
+            Button("Tenir", role: .destructive) { mk.aplicar() }
+            Button("Cancelar", role: .cancel) { }
+        } message: {
+            Text("Se sobrescriben \(mk.tenibles.count) PNG que ya existen, con su mismo tamano. El arte original se respalda antes, y si el respaldo falla no se escribe nada. Es una cache: en el peor caso iOS rehace las teclas de fabrica.")
+        }
+    }
+
+    private var marcadorControles: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ColorPicker("Color de las teclas", selection: $mk.color, supportsOpacity: false)
+                .font(.subheadline)
+
+            DisclosureGroup("\(mk.teclas.count) PNG encontrados") {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(mk.teclas) { t in
+                        HStack(spacing: 6) {
+                            Image(systemName: t.esMascara ? "circle.dashed" : "paintbrush.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(t.esMascara ? Color.secondary : Color.green)
+                            Text(t.id).font(.system(size: 9, design: .monospaced))
+                            Spacer()
+                            Text("\(t.ancho)x\(t.alto)")
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Text("Las marcadas con circulo son mascaras: iOS les pone el color, asi que tenirlas no se ve y no se tocan.")
+                        .font(.caption2).foregroundStyle(.secondary).padding(.top, 3)
+                }
+            }
+            .font(.caption)
+
+            HStack(spacing: 10) {
+                Button { confirmarMK = true } label: {
+                    Text("Tenir \(mk.tenibles.count) teclas").fontWeight(.semibold)
+                        .frame(maxWidth: .infinity).padding(.vertical, 9)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(mk.trabajando || mk.tenibles.isEmpty)
+
+                if mk.hayRespaldo {
+                    Button("Revertir") { mk.revertir() }
+                        .buttonStyle(.bordered).disabled(mk.trabajando)
+                }
+            }
+
+            Text("Para verlo: abre el marcador de Telefono y cambia entre claro y oscuro. NO fuerces el cierre de la app Telefono.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
     /// Tweaks del dominio global del usuario. Esto SI escribe, con respaldo por clave.
     private var globalPrefsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
