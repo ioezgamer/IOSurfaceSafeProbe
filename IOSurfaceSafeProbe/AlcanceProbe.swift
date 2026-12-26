@@ -96,9 +96,9 @@ final class AlcanceProbe: ObservableObject {
 
             // Facet situa el arte del teclado aqui, FUERA de contenedor. Se mide en vez de suponer.
             var caches = Alcance(
-                id: "libcaches", titulo: "Caches de mobile (la otra ubicacion del teclado)",
+                id: "libcaches", titulo: "Teclado del CODIGO DE BLOQUEO (fuera de contenedor)",
                 ruta: "/var/mobile/Library/Caches",
-                nota: "Facet situa aqui TelephonyUI-N. Fuera de contenedor: se mide, no se supone.")
+                nota: "Aqui vive el teclado del codigo. Facet y Cowabunga llegan con hotd0g. Se espera fallo.")
             caches.esTestigo = true
             salida.append(Self.medir(caches, dir: true))
 
@@ -175,21 +175,32 @@ final class AlcanceProbe: ObservableObject {
         }
         if let c = hallada {
             out.append(medir(Alcance(
-                id: "telephonyui", titulo: "Arte del teclado del codigo",
+                id: "telephonyui", titulo: "Teclado del MARCADOR (no el del codigo)",
                 ruta: c,
-                nota: "PNG por tecla. Es cache: si se rompe se borra y iOS la rehace."), dir: true))
+                nota: "PNG por tecla del marcador de Telefono. Es cache: borrarla la rehace iOS."), dir: true))
         } else {
-            var a = Alcance(id: "telephonyui", titulo: "Arte del teclado del codigo",
-                            ruta: tel + "/Library/Caches/TelephonyUI-8|9|10",
-                            nota: "PNG por tecla.")
-            a.detalle = "Ninguna de las tres carpetas existe todavia."
+            var a = Alcance(id: "telephonyui", titulo: "Teclado del MARCADOR (no el del codigo)",
+                            ruta: tel + "/Library/Caches/TelephonyUI-10|9|8",
+                            nota: "PNG por tecla del marcador de Telefono.")
+            a.detalle = "La carpeta no existe aun. Abre el marcador de Telefono y vuelve a sondear."
             out.append(a)
         }
         return out
     }
 
     /// Busca el contenedor de un bundle id leyendo el plist de metadatos de cada uno.
+    /// El xattr PRIMERO. Se lee sin concesion sobre el contenedor, que es justo por lo que
+    /// Erosion lo usa (InfoHelpers.swift). El plist de metadatos necesita acceso al contenedor
+    /// y por eso un sondeo anterior no encontro el Telefono entre los 373: no es que no
+    /// estuviera, es que no se podia leer su plist.
+    /// En 27.2 y posteriores el nombre cambia a .identity; en 27.0 vale .identifier.
     private nonisolated static func bundleDe(_ base: String) -> String? {
+        for clave in ["com.apple.containermanager.identifier",
+                      "com.apple.containermanager.identity"] {
+            var buf = [CChar](repeating: 0, count: 512)
+            let n = getxattr(base, clave, &buf, 511, 0, 0)
+            if n > 0 { return String(cString: buf) }
+        }
         for rel in [".com.apple.mobile_container_manager.metadata.plist",
                     "Library/.com.apple.mobile_container_manager.metadata.plist"] {
             guard let d = FileManager.default.contents(atPath: base + "/" + rel),
