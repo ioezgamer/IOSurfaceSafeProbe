@@ -1,0 +1,30 @@
+{
+  "addresses": {
+    "host_vm_info64_control_base": "0xfffffff00acec0f0",
+    "host_vm_info64_data_base": "0xfffffff00ad7a650",
+    "host_vm_info64_size": "0x1a0",
+    "image_size": "0x3f40000",
+    "static_kernel_base": "0xfffffff00700c000",
+    "text_exec_base": "0xfffffff00a1ac000",
+    "text_exec_probe_size": "0x100000",
+    "trace_ring_base": "0xfffffff00af0c280",
+    "trace_ring_counter": "0xfffffff00af24280"
+  },
+  "ane_interface": "com.apple.driver.AppleH11ANEInterface",
+  "build": "24A437",
+  "evidence": {
+    "graphics_data_base": "0xfffffff00af07858",
+    "graphics_data_size": "0x1ca48",
+    "host_stats_signature": "0xfffffff00a1f4a48",
+    "host_stats_variant": "umull",
+    "trace_counter_offset": "0x1ca28",
+    "trace_ring_offset": "0x4a28"
+  },
+  "kernel_sha256": "742714192f267bf7fbfe3de8c5437b534d7f305bf87c8b77c4d1ad9dd7446385",
+  "kernel_uuid": "DC15DBFE-CEAA-3968-BF5F-C5B5C3587577",
+  "machine": "iPhone14,3",
+  "schema": 1,
+  "status": "candidate",
+  "templates_validated": false,
+  "nota": "Derivado con tools/target_profile.py de Terminus sobre el kernelcache crudo del IPSW. Es la mitad pequena: le faltan los 38 campos de evidence especificos del ANE y 6 de addresses que un perfil runtime-validated lleva. static_kernel_base y kernel_uuid SI estan confirmados contra el aparato por la corrida de JB97 del 26-12-2026."
+}
