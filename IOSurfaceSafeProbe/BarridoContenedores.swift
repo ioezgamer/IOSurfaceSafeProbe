@@ -51,7 +51,7 @@ final class BarridoContenedores: ObservableObject {
     }
     static let objetivos = [
         Objetivo(sub: "Library/SplashBoard/Snapshots",
-                 que: "Imagen de lanzamiento (splash) y tarjeta del conmutador",
+                 que: "Imagen de lanzamiento y tarjeta del conmutador. MEDIDO: dos formas de carpeta, '<bid> - {DEFAULT GROUP}' y 'sceneID:<bid>-default'; .ktx con cabecera AAPL y TODOS de 3981336 bytes exactos",
                  fuente: "GestaltX, por worse_query"),
         Objetivo(sub: "Library/Caches/MappedImageCache/com.apple.CarPlayApp.wallpaper-images",
                  que: "Fondo de pantalla de CarPlay (.cpbitmap)",
@@ -120,6 +120,7 @@ final class BarridoContenedores: ObservableObject {
         var ficheros: Int
         var png: Int
         var ejemplo: String
+        var duenyo: String = "?"   // sin esto no se sabe si la carpeta es tocable
     }
 
     @Published private(set) var corriendo = false
@@ -196,10 +197,26 @@ final class BarridoContenedores: ObservableObject {
                             var st2 = stat()
                             let f = r + "/" + h
                             lstat(f, &st2)
-                            let tipo = (st2.st_mode & S_IFMT) == S_IFDIR
-                                ? "dir [\(((try? fm.contentsOfDirectory(atPath: f)) ?? []).count)]"
-                                : "\(st2.st_size)B"
-                            grupos.append("      \(h)  \(tipo)")
+                            if (st2.st_mode & S_IFMT) == S_IFDIR {
+                                let d3 = ((try? fm.contentsOfDirectory(atPath: f)) ?? []).sorted()
+                                grupos.append("      \(h)  dir [\(d3.count)]\(access(f, W_OK) == 0 ? " escribible" : "")")
+                                for h3 in d3.prefix(6) {
+                                    let f3 = f + "/" + h3
+                                    var st5 = stat()
+                                    lstat(f3, &st5)
+                                    if (st5.st_mode & S_IFMT) == S_IFDIR {
+                                        let d4 = ((try? fm.contentsOfDirectory(atPath: f3)) ?? []).sorted()
+                                        grupos.append("          \(h3)/  dir [\(d4.count)]")
+                                        for h4 in d4.prefix(4) { grupos.append("              \(h4)") }
+                                    } else {
+                                        let cab = (fm.contents(atPath: f3)?.prefix(8) ?? Data())
+                                            .map { String(format: "%02X", $0) }.joined(separator: " ")
+                                        grupos.append("          \(h3)  \(st5.st_size)B  [\(cab)]")
+                                    }
+                                }
+                            } else {
+                                grupos.append("      \(h)  \(st2.st_size)B")
+                            }
                         }
                         break
                     }
@@ -322,7 +339,8 @@ final class BarridoContenedores: ObservableObject {
                     if var y = mapa[h] { y.enCuantos += 1; mapa[h] = y } else {
                         let d = (try? fm.contentsOfDirectory(atPath: sub)) ?? []
                         mapa[h] = Hallazgo(id: h, enCuantos: 1, ficheros: d.count,
-                                           png: d.filter { $0.hasSuffix(".png") }.count, ejemplo: sub)
+                                           png: d.filter { $0.hasSuffix(".png") }.count,
+                                           ejemplo: sub, duenyo: bid ?? "sin identificar")
                     }
                 }
             }
@@ -359,9 +377,16 @@ final class BarridoContenedores: ObservableObject {
                 txt += "  \(a.id)  [\(r.joined(separator: " "))]\n"
             }
 
-            txt += "\nCARPETAS CON MAS PNG:\n"
-            for h in orden.prefix(20) where h.png > 0 {
-                txt += "  \(h.id)  f=\(h.ficheros) png=\(h.png)\n      \(h.ejemplo)\n"
+            txt += "\nCARPETAS CON MAS PNG (de quien es, y como se llaman los ficheros):\n"
+            for h in orden.prefix(12) where h.png > 0 {
+                txt += "  \(h.id)  f=\(h.ficheros) png=\(h.png)  <- \(h.duenyo)\n"
+                let ns = ((try? fm.contentsOfDirectory(atPath: h.ejemplo)) ?? []).sorted()
+                for n2 in ns.prefix(6) {
+                    var st4 = stat()
+                    lstat(h.ejemplo + "/" + n2, &st4)
+                    txt += "      \(n2)  \(st4.st_size)B\n"
+                }
+                if ns.count > 6 { txt += "      ... y \(ns.count - 6) mas\n" }
             }
 
             await MainActor.run { [orden, txt, apps, identificados] in
