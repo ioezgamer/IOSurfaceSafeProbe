@@ -55,6 +55,7 @@ final class KernelModel: ObservableObject {
 
     @Published private(set) var corriendo = false
     @Published private(set) var kaslr: [Medida] = []
+    @Published private(set) var perfil: [Medida] = []
     @Published private(set) var bitacora: [String] = []
 
     func medir() {
@@ -193,6 +194,49 @@ final class KernelModel: ObservableObject {
             Medida(etiqueta: "Veredicto", valor: veredicto,
                    estado: veredicto == "KASLR97_PASS" ? .bueno : .aviso),
         ]
+
+        // Con el slide VIVO en la mano, correr las puertas de Terminus sobre el perfil de 14
+        // campos. Esto NO dispara el fallo del ANE, NO toca el kernel, NO lee memoria: es la
+        // misma aritmetica que Terminus hace en krw.m:1490-1507 antes de tocar nada, y si algo
+        // no cuadrara fallaria aqui, en espacio de usuario, con el codigo 14 o 15.
+        if let slideU = Self.hexAU64(slide) {
+            validarPerfil(slideU)
+        }
+    }
+
+    /// "0x0000000033528000" -> 0x33528000. nil si no parsea.
+    private static func hexAU64(_ x: String) -> UInt64? {
+        var t = x.trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("0x") || t.hasPrefix("0X") { t = String(t.dropFirst(2)) }
+        return UInt64(t, radix: 16)
+    }
+
+    private func validarPerfil(_ slide: UInt64) {
+        var o = perfil_staging_t()
+        _ = perfil_staging_evaluar(slide, &o)
+        func hx(_ v: UInt64) -> String { "0x" + String(format: "%016llX", v) }
+
+        perfil = [
+            Medida(etiqueta: "scratch_base (estatico)", valor: hx(o.scratch_base),
+                   nota: "El campo 14, el que faltaba. Vive en el anillo de traza, cuyo escritor no alcanza ninguna ruta del kernelcache.",
+                   estado: .neutro),
+            Medida(etiqueta: "scratch en ejecucion", valor: hx(o.scratch_runtime),
+                   nota: "base + slide. Es donde se forjaria el objeto.", estado: .neutro),
+            Medida(etiqueta: "cabe en la BootKC", valor: hx(o.static_scratch_end) + " <= " + hx(o.static_top),
+                   estado: o.static_scratch_end <= o.static_top ? .bueno : .malo),
+            Medida(etiqueta: "direccion canonica", valor: o.canonical != 0 ? "SI" : "NO",
+                   estado: o.canonical != 0 ? .bueno : .malo),
+            Medida(etiqueta: "alineado a 8", valor: o.alineado8 != 0 ? "SI" : "NO",
+                   nota: "Lo unico que krw.m exige de scratch_base.",
+                   estado: o.alineado8 != 0 ? .bueno : .malo),
+            Medida(etiqueta: "Puerta 14 (scratch overflow)", valor: o.gate14_pass != 0 ? "PASA" : "FALLA",
+                   estado: o.gate14_pass != 0 ? .bueno : .malo),
+            Medida(etiqueta: "Puerta 15 (dentro de BootKC)", valor: o.gate15_pass != 0 ? "PASA" : "FALLA",
+                   estado: o.gate15_pass != 0 ? .bueno : .malo),
+            Medida(etiqueta: "Perfil completo", valor: o.todo_pasa != 0 ? "14/14 PASA LAS PUERTAS" : "NO PASA",
+                   nota: "Esto confirma que el perfil es internamente consistente sobre TU aparato. NO es una lectura de kernel: nada de esto ha tocado el kernel ni disparado el fallo.",
+                   estado: o.todo_pasa != 0 ? .bueno : .malo),
+        ]
     }
 }
 
@@ -209,6 +253,7 @@ struct KernelView: View {
                     grupo("Kernel arrancado", "cpu", modelo.kernel)
                     grupo("Situacion", "scope", modelo.ventana)
                     tarjetaKaslr
+                    if !modelo.perfil.isEmpty { tarjetaPerfil }
                     if !modelo.bitacora.isEmpty { tarjetaBitacora }
                     piePagina
                 }
@@ -286,6 +331,26 @@ struct KernelView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             }
             .disabled(modelo.corriendo)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(Color.white.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var tarjetaPerfil: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Perfil de aparato (validacion)", systemImage: "checkmark.shield.fill")
+                .font(.headline).foregroundStyle(.purple)
+
+            Text("Con el slide recien recuperado, esto corre sobre TU aparato las mismas puertas que Terminus aplica al perfil de 14 campos antes de tocar nada (krw.m:1490-1507). Es aritmetica: NO dispara el fallo del ANE, NO toca el kernel, NO lee memoria. Si algo no cuadrara, fallaria aqui, no en el kernel.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            ForEach(modelo.perfil) { fila($0) }
+
+            Text("Lo que esto NO es: una lectura de kernel. Es el ultimo control estatico, hecho sobre el aparato real en vez de sobre el kernelcache. El paso siguiente, ejecutar el motor de lectura de Terminus, es el que dispara el fallo, y ese no esta aqui.")
+                .font(.caption2).foregroundStyle(.secondary)
+                .padding(.top, 2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
