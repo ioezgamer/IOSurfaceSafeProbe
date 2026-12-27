@@ -1601,14 +1601,39 @@ struct TweaksView: View {
                             .textSelection(.enabled)
                     }
                 }
+                // EL VOLCADO, PLEGADO.
+                //
+                // mg_diag() imprime la tabla de secciones Mach-O del binario de la app: unas
+                // cuarenta lineas de [__TEXT,__swift5_types2] addr=... sz=... Eso es salida de
+                // depuracion, y estaba ocupando la mitad de la tarjeta en el aparato del duenyo.
+                // Lo util son las ultimas lineas, las de busqueda de claves (AOD, greenTea,
+                // notGreenTea, slot_count): un idx=-1 significa que la clave no esta en el plist.
+                // Esas se quedan a la vista; el resto se pliega.
                 if !gestalt.mgDiagText.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Diagnostico del binario:")
-                            .font(.caption.weight(.medium))
-                        Text(gestalt.mgDiagText)
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 6) {
+                        let lineas = gestalt.mgDiagText
+                            .split(separator: "\n", omittingEmptySubsequences: true)
+                            .map(String.init)
+                        let claves = lineas.filter { $0.contains("idx=") || $0.hasPrefix("slot_count") }
+                        if !claves.isEmpty {
+                            Text("Busqueda de claves:")
+                                .font(.caption.weight(.medium))
+                            ForEach(claves, id: \.self) { l in
+                                Text(l)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(l.contains("idx=-1") ? Color.secondary : Color.green)
+                            }
+                            Text("idx=-1 quiere decir que esa clave no esta en el plist, que es lo normal para lo que tu aparato no tiene.")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        DisclosureGroup("Volcado del binario (\(lineas.count) lineas)") {
+                            Text(gestalt.mgDiagText)
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .font(.caption.weight(.medium))
                     }
                 }
                 // EL CANDADO, A LA VISTA Y CON SU BOTON AL LADO.
@@ -1669,7 +1694,13 @@ struct TweaksView: View {
                     HStack {
                         Text("Device:")
                             .font(.caption.weight(.medium))
-                        Text("\(gestalt.deviceModel) (subtype \(gestalt.deviceSubtype))")
+                        // "Unknown (subtype 0)" no significaba que no supieramos que aparato es.
+                        // Significa que ArtworkDeviceSubType no esta en ESTE plist: la clave vive
+                        // en otro sitio de la cache, no en el diccionario extra que leemos aqui.
+                        // Decirlo como "Unknown" hacia pensar en un fallo donde no lo hay.
+                        Text(gestalt.deviceSubtype == 0
+                             ? "\(gestalt.deviceModel) - ArtworkDeviceSubType no esta en este plist"
+                             : "\(gestalt.deviceModel) (subtype \(gestalt.deviceSubtype))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
