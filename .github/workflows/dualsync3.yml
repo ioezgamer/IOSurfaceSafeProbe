@@ -1,0 +1,129 @@
+name: DualSync MediaDevice
+on:
+  push:
+    branches: [experiment/dualsync-audio]
+    paths: [.github/workflows/dualsync3.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - name: Compile MediaDevice with Xcode 27
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)/Contents/Developer"
+          xcodebuild -version
+          git init -q
+          git fetch --depth 1 https://github.com/satomasahiro2005/ios27-media-device-passthrough.git 0ed6091ec6e82d5aa9fb4320bef7a083260f6a0f
+          git checkout --detach FETCH_HEAD
+          python3 - <<'PY'
+          from pathlib import Path
+          import plistlib
+          p=Path('project.yml')
+          p.write_text(p.read_text().replace('ai.nemut.mdepass','com.ioezgamer.dualsyncmedia').replace('MARKETING_VERSION: "1.0.0"','MARKETING_VERSION: "3.0.0"').replace('CURRENT_PROJECT_VERSION: "1"','CURRENT_PROJECT_VERSION: "3"'))
+          for p in Path('Sources').rglob('*'):
+           if p.suffix in ['.m','.swift','.h','.plist','.entitlements']:
+            p.write_text(p.read_text().replace('ai.nemut.mdepass','com.ioezgamer.dualsyncmedia').replace('"Passthrough"','"DualSync 3"'))
+          p=Path('Sources/App/Info.plist')
+          d=plistlib.loads(p.read_bytes())
+          d.update(CFBundleDisplayName='DualSync 3',NSMicrophoneUsageDescription='La sesión de reproducción usa el modo de entrada y salida. DualSync no guarda grabaciones.')
+          p.write_bytes(plistlib.dumps(d))
+          p=Path('Sources/App/PassthroughApp.swift')
+          s=p.read_text().replace('import Combine','import Combine\nimport AVFoundation')
+          s=s[:s.index('    var body:',s.index('struct ContentView'))]+r'''
+              @State private var logText = ""
+              @State private var last = ""
+              @State private var jbl = 0
+              @State private var sent = false
+              private var embedded: Bool {
+                  ["Extensions","PlugIns"].contains { dir in
+                      let url = Bundle.main.bundleURL.appendingPathComponent(dir)
+                      return (try? FileManager.default.contentsOfDirectory(atPath:url.path))?.contains(where:{$0.hasSuffix(".appex")}) == true
+                  }
+              }
+              private func poll() {
+                  io.tick()
+                  let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+                  let names = outputs.map { "\($0.portName) · \($0.portType.rawValue)" }
+                  jbl = Set(outputs.filter { $0.portType == .bluetoothA2DP && $0.portName.lowercased().contains("jbl") }.map{$0.uid}).count
+                  let line = "Extensión incluida \(embedded) · enlace \(io.hasPeer) · motor \(io.running) · \(io.sampleRate) Hz · \(names) · \(io.status)"
+                  if line != last {
+                      last = line
+                      logText = String(("\(Date().ISO8601Format()) \(line) · frames \(io.received)\n"+logText).prefix(20000))
+                  }
+              }
+              var body: some View {
+                  NavigationStack {
+                      Form {
+                          Section("MediaDevice · experimental") {
+                              Label(embedded ? "Extensión incluida" : "Falta la extensión", systemImage: embedded ? "shippingbox" : "exclamationmark.triangle")
+                              LabeledContent("Enlace local",value:io.listening ? "Disponible" : "Inactivo")
+                              LabeledContent("Extensión",value:io.hasPeer ? "Conectada" : "Sin conexión")
+                              LabeledContent("Tramas recibidas",value:String(io.received))
+                              Text("La presencia de la extensión no confirma que iOS haya autorizado su uso.").font(.footnote)
+                          }
+                          Section("Salida física de la app") {
+                              Text(io.route)
+                              LabeledContent("JBL en la ruta A2DP",value:String(jbl))
+                              LabeledContent("Motor",value:io.running ? "Activo" : "En espera")
+                              Text(io.status).font(.caption)
+                              if io.loopback { Text("Retorno virtual detectado. Elegí el JBL directamente en el Centro de control.").foregroundStyle(.orange) }
+                              if jbl < 2 { Text("Sin dos salidas JBL simultáneas.").font(.footnote) }
+                          }
+                          Section("Prueba de audio") {
+                              Text("Bajá el volumen. Conectá los JBL y seleccioná uno. Reproducí audio sin video. En el Centro de control elegí DualSync 3 y regresá aquí. Para terminar, volvé a elegir el JBL.")
+                              LabeledContent("Filtro de agudos",value:cutoffText)
+                              Slider(value:knob,in:0...1)
+                              Text("Si llegan tramas, mové el filtro para comprobar que escuchás el audio procesado.").font(.caption)
+                          }
+                          Section("Informe local") {
+                              ShareLink(item:"DualSync 3.0 · iOS \(UIDevice.current.systemVersion) · tramas \(io.received)\n"+logText) { Label("Compartir diagnóstico",systemImage:"square.and.arrow.up") }
+                              Text("Incluye nombres de dispositivos. No incluye audio.").font(.caption)
+                              Text("Basado en MDE Passthrough · satomasahiro2005 · MIT-0").font(.caption2)
+                          }
+                      }.navigationTitle("DualSync 3.0")
+                  }.onReceive(ticker) { _ in poll() }
+              }
+          }
+          '''
+          p.write_text(s)
+          PY
+          which xcodegen || brew install xcodegen
+          xcodegen generate
+          xcodebuild -scheme MDEPassthrough -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir Payload
+          app=Payload/DualSync.app
+          cp -R build/Build/Products/Release-iphoneos/MDEPassthrough.app "$app"
+          ext="$(find "$app" -name '*.appex' -type d | head -1)"
+          test -n "$ext"
+          test -x "$ext/MDEPassthroughExtension"
+          otool -L "$ext/MDEPassthroughExtension" | grep MediaDevice.framework
+          codesign -fs - --entitlements Sources/Extension/Extension.entitlements "$ext"
+          codesign -fs - --entitlements Sources/App/App.entitlements "$app"
+          codesign --verify --deep "$app"
+          codesign -d --entitlements - "$ext" | grep com.apple.developer.media-device-extension
+          zip -qr DualSync3.ipa Payload
+          unzip -t DualSync3.ipa
+          shasum -a 256 DualSync3.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DualSync3
+          path: DualSync3.ipa
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: DualSync3
+      - name: Release and verify Safari download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create dualsync-v3.0.0 DualSync3.ipa --target "$GITHUB_SHA" --prerelease --title 'DualSync 3.0 · MediaDevice' --notes 'Prueba experimental para iOS 27 basada en https://github.com/satomasahiro2005/ios27-media-device-passthrough (MIT-0). Requiere firma y autorización MediaDevice. Conservar la extensión. Sin garantía de compatibilidad con SideStore ni de dos salidas Bluetooth.'
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GH_REPO/releases/download/dualsync-v3.0.0/DualSync3.ipa" -o check.ipa
+          cmp DualSync3.ipa check.ipa
