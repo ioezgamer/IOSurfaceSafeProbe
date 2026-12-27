@@ -12,8 +12,10 @@ Campo por campo. Copiá y pegá cada bloque en su casilla.
 
 ## 2. Affected area
 
-Elegí **Kernel** si está en la lista. Si no aparece, la opción más cercana es
-**Drivers** o **Kernel Extensions**.
+En el grupo **Kernel**, elegí **Kexts**.
+
+El fallo está en `com.apple.driver.AppleH11ANEInterface`, que es una extensión de kernel.
+No es XNU (ese es el núcleo en sí) ni Graphics (eso es GPU; el ANE es el motor neuronal).
 
 ---
 
