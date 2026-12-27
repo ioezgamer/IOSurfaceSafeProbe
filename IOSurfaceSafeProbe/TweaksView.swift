@@ -1164,6 +1164,11 @@ struct TweaksView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
+                Button { tsis.leerPerfiles() } label: {
+                    Label("Abrir los perfiles de configuracion", systemImage: "doc.text.magnifyingglass")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
                 if !tsis.estado.isEmpty {
                     Text(tsis.estado).font(.caption2).foregroundStyle(.secondary)
                 }
@@ -1175,6 +1180,9 @@ struct TweaksView: View {
             }
             if !tsis.informeHondo.isEmpty {
                 bloqueCopiable(tsis.informeHondo, titulo: "Dentro")
+            }
+            if !tsis.informePerfiles.isEmpty {
+                bloqueCopiable(tsis.informePerfiles, titulo: "Perfiles")
             }
         }
         .padding().background(Color(.secondarySystemGroupedBackground))

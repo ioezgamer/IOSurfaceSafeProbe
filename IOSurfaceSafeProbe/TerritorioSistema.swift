@@ -31,6 +31,11 @@ import SwiftUI
 import Foundation
 import Darwin
 
+/// Claves cuyo valor no se pinta nunca en el informe. Va fuera de la clase a proposito: pinta() es
+/// una funcion sincrona y sin aislamiento, y asi no depende de nada del actor principal.
+fileprivate let delicadasCfg = ["password", "secret", "token", "credential", "privatekey",
+                                "pin", "passcode", "sharedsecret", "apikey"]
+
 @MainActor
 final class TerritorioSistema: ObservableObject {
 
@@ -91,6 +96,7 @@ final class TerritorioSistema: ObservableObject {
     @Published private(set) var informe = ""
     @Published private(set) var hallazgos: [Hallazgo] = []
     @Published private(set) var informeHondo = ""
+    @Published private(set) var informePerfiles = ""
 
     /// Los cuatro prefijos que la fuga concede y que nunca hemos recorrido.
     private static let raices = [
@@ -406,6 +412,126 @@ final class TerritorioSistema: ObservableObject {
                 self.informeHondo = txt
                 self.progreso = 1
                 self.estado = "\(fin.count) ficheros del sistema a la vista; \(esc) escribibles"
+                self.corriendo = false
+            }
+        }
+    }
+
+    // MARK: - Leer los perfiles de configuracion
+
+    /// POR QUE. El barrido dio 23 ficheros escribibles dentro de
+    /// systemgroup.com.apple.configurationprofiles, pero solo sus NOMBRES. Decidir que hacer con
+    /// ProfileTruth.plist sabiendo unicamente que pesa 1 KB es adivinar. Esto los abre y los pinta.
+    ///
+    /// SIGUE SIN ESCRIBIR NADA. Abre en lectura, convierte el plist a texto y cierra.
+    ///
+    /// TAPA LO DELICADO. Son ficheros del aparato del duenyo y pueden llevar certificados, claves y
+    /// datos personales. Los valores binarios salen como "<datos N bytes>" y las claves que suenan a
+    /// secreto salen tapadas, para que el informe se pueda pegar sin soltar nada por el camino.
+    static let rutaPerfiles =
+        "/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles"
+        + "/Library/ConfigurationProfiles"
+
+
+    private nonisolated static func pinta(_ o: Any, _ nivel: Int, _ clave: String,
+                                          _ sal: inout String, _ queda: inout Int) {
+        if queda <= 0 { return }
+        let sangria = String(repeating: "  ", count: min(nivel, 10))
+        let bajo = clave.lowercased()
+        if !clave.isEmpty, delicadasCfg.contains(where: { bajo.contains($0) }) {
+            sal += sangria + clave + " = <tapado>\n"; queda -= 1; return
+        }
+        switch o {
+        case let d as [String: Any]:
+            if !clave.isEmpty { sal += sangria + clave + ":\n" }
+            for k in d.keys.sorted() {
+                if queda <= 0 { break }
+                Self.pinta(d[k] as Any, nivel + 1, k, &sal, &queda)
+            }
+        case let a as [Any]:
+            if !clave.isEmpty { sal += sangria + clave + " [\(a.count)]:\n" }
+            for (i, v) in a.enumerated() {
+                if queda <= 0 || i >= 40 { break }
+                Self.pinta(v, nivel + 1, "-", &sal, &queda)
+            }
+        case let d as Data:
+            sal += sangria + clave + " = <datos \(d.count) bytes>\n"; queda -= 1
+        case let s as String:
+            let t = s.count > 180 ? String(s.prefix(180)) + "..." : s
+            sal += sangria + clave + " = " + t.replacingOccurrences(of: "\n", with: " ") + "\n"
+            queda -= 1
+        default:
+            sal += sangria + clave + " = \(o)\n"; queda -= 1
+        }
+    }
+
+    func leerPerfiles() {
+        guard !corriendo else { return }
+        corriendo = true
+        informePerfiles = ""; progreso = 0; estado = "Abriendo los perfiles de configuracion..."
+
+        Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            var txt = "PERFILES DE CONFIGURACION\n"
+            txt += "SOLO SE HA LEIDO. Los datos binarios y las claves delicadas van tapados.\n"
+            txt += Self.rutaPerfiles + "\n"
+
+            // El permiso se pide sobre el grupo y sobre cada carpeta, porque no persiste.
+            _ = wq_grant("/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles")
+            _ = wq_grant(Self.rutaPerfiles)
+
+            var cola = [Self.rutaPerfiles]
+            var ficheros: [String] = []
+            while !cola.isEmpty, ficheros.count < 80 {
+                let dir = cola.removeFirst()
+                _ = wq_grant(dir)
+                guard let hijos = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+                for n in hijos.sorted() {
+                    let r = dir + "/" + n
+                    var st = stat()
+                    guard lstat(r, &st) == 0 else { continue }
+                    if (st.st_mode & S_IFMT) == S_IFDIR { cola.append(r) }
+                    else if (st.st_mode & S_IFMT) == S_IFREG { ficheros.append(r) }
+                }
+            }
+
+            if ficheros.isEmpty {
+                txt += "\nNO SE PUDO ABRIR LA CARPETA. El kernel no concedio, o la ruta no existe.\n"
+            }
+
+            for (i, r) in ficheros.enumerated() {
+                await MainActor.run {
+                    self.progreso = Double(i) / Double(max(1, ficheros.count))
+                    self.estado = (r as NSString).lastPathComponent
+                }
+                let rel = String(r.dropFirst(min(r.count, Self.rutaPerfiles.count + 1)))
+                var st = stat()
+                _ = lstat(r, &st)
+                _ = wq_grant((r as NSString).deletingLastPathComponent)
+                txt += "\n--- \(rel)  (\(st.st_size) B, uid=\(st.st_uid) gid=\(st.st_gid) "
+                txt += "\(Self.modoTexto(UInt16(st.st_mode & 0o7777)))"
+                txt += access(r, W_OK) == 0 ? ", ESCRIBIBLE)\n" : ", solo lectura)\n"
+
+                guard let d = fm.contents(atPath: r) else { txt += "   no se pudo leer\n"; continue }
+                if let obj = try? PropertyListSerialization.propertyList(
+                        from: d, options: [], format: nil) {
+                    var cuerpo = ""
+                    var queda = 60                       // tope de lineas por fichero
+                    Self.pinta(obj, 0, "", &cuerpo, &queda)
+                    txt += cuerpo.isEmpty ? "   (vacio)\n" : cuerpo
+                    if queda <= 0 { txt += "   ... cortado\n" }
+                } else {
+                    let cab = [UInt8](d.prefix(32)).map { String(format: "%02x", $0) }.joined(separator: " ")
+                    txt += "   no es un plist. primeros bytes: \(cab)\n"
+                }
+            }
+
+            let fin = txt
+            let n = ficheros.count
+            await MainActor.run {
+                self.informePerfiles = fin
+                self.progreso = 1
+                self.estado = "\(n) perfiles leidos"
                 self.corriendo = false
             }
         }
