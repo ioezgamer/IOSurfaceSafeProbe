@@ -7,6 +7,8 @@ struct TweaksView: View {
     @StateObject private var mk = MarcadorTheme()
     @StateObject private var br = BarridoContenedores()
     @StateObject private var pf = PrefsProbe()
+    @StateObject private var lz = LanzamientoTheme()
+    @State private var confirmarLZ = false
     @State private var confirmarMK = false
     @State private var confirmarGP = false
     @State private var confirmarRevertirGP = false
@@ -30,6 +32,7 @@ struct TweaksView: View {
                 VStack(spacing: 16) {
                     iconosCard
                     marcadorCard
+                    lanzamientoCard
                     globalPrefsCard
                     springboardCard
                     barridoCard
@@ -108,7 +111,7 @@ struct TweaksView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Modifica la cache de MobileGestalt. Se guarda copia de seguridad y hace falta reiniciar.\n\nAVISO: el plist se reescribe entero y se marca inmutable. Si queda mal, el resultado tipico es un bucle de arranque del que solo se sale restaurando el aparato. Ten una copia del telefono antes de aplicar nada.")
+                Text("Modifica la cache de MobileGestalt. Guarda copia de seguridad, reescribe el plist entero y hace falta reiniciar.\n\nESTE AVISO ESTABA MAL Y SE HA CORREGIDO: decia que aplicar marca el plist como inmutable. NO lo hace. Comprobado en el codigo: applyChanges() llama a writeGestalt(), que concede, respalda y escribe, y no toca chflags en ningun punto. Lo inmutable es un boton aparte, el de Bloquear plist, que hay que pulsar a proposito.\n\nLO QUE SI ES VERDAD: el riesgo de bucle de arranque depende de QUE clave actives, no de aplicar. Activar hardware que este aparato no tiene (un 13 Pro Max no lleva Dynamic Island, ni boton de accion, ni Camera Control, ni pantalla siempre activa) es el caso que rompe arranques. Sin ordenador eso no se recupera. Hasta que cada clave este clasificada una por una, aplica solo las que no finjan hardware ausente.")
             }
             .confirmationDialog("Restore Backup?", isPresented: $showRestoreConfirm, titleVisibility: .visible) {
                 Button("Restore Original", role: .destructive) {
@@ -151,7 +154,7 @@ struct TweaksView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Sets the user-immutable flag (UF_IMMUTABLE) on the MobileGestalt plist so iOS cannot overwrite it on reboot. Apply tweaks FIRST, then lock. Clear to allow modifications again.")
+                Text("NO LO PULSES SIN LEER ESTO. Pone UF_IMMUTABLE en el plist de MobileGestalt para que iOS no lo reescriba al reiniciar. El problema es la combinacion: si el plist queda MAL y ademas INMUTABLE, ya no se puede corregir ni borrar, porque FileManager no borra un fichero con esa marca. Quitar la marca necesita que la app arranque, y la app necesita que el aparato arranque. Sin ordenador no hay segunda via. Si vas a usarlo: aplica, REINICIA, comprueba que todo va bien, y solo entonces bloquea.")
             }
         }
     }
@@ -163,6 +166,96 @@ struct TweaksView: View {
     // Unica via de personalizacion de esta pantalla que esta soportada del todo por Apple:
     // no depende de ningun fallo y no se rompe cuando Apple parchea nada. Va la primera, y
     // separada de la de MobileGestalt, porque son cosas distintas: gestalt NO toca iconos.
+    /// Imagen de lanzamiento: lo que se ve al abrir una app y su tarjeta en el conmutador.
+    private var lanzamientoCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Imagen de lanzamiento", systemImage: "rectangle.on.rectangle.angled")
+                    .font(.headline)
+                Spacer()
+                if lz.buscando || lz.trabajando { ProgressView() }
+            }
+
+            Text("Lo que se ve al abrir una app y su tarjeta en el conmutador. MEDIDO: escribible en 62 apps; ficheros .ktx con cabecera AAPL, todos de 3981336 bytes. Se escribe un PNG encima conservando nombre y dimensiones, que es lo que hace GestaltX.\n\nRIESGO REAL: quien los lee es SpringBoard, y la descripcion del fichero vive en una ruta que este aparato niega, asi que no se puede actualizar. Si SpringBoard no lo digiere, lo peor seria un bucle de respring. Por eso: copia antes de tocar, restaurar byte a byte, y UNA APP CADA VEZ. Empieza por una que no uses.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            if lz.buscando {
+                ProgressView(value: lz.progreso)
+            } else if !lz.mensaje.isEmpty {
+                Text(lz.mensaje).font(.caption).foregroundStyle(.secondary)
+            }
+
+            if lz.apps.isEmpty {
+                Button { lz.buscar(contenedores: sb.contenedoresCache) } label: {
+                    Text("Buscar apps con imagen de lanzamiento")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity).padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(lz.buscando || sb.contenedoresCache == nil)
+            } else {
+                lanzamientoControles
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .confirmationDialog("Cambiar la imagen de lanzamiento?",
+                            isPresented: $confirmarLZ, titleVisibility: .visible) {
+            Button("Cambiar \(lz.elegida?.id ?? "")", role: .destructive) {
+                if let a = lz.elegida { lz.aplicar(a) }
+            }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Se guarda copia byte a byte de cada imagen antes de tocar nada, y Restaurar las devuelve exactamente como estaban. Solo se cambia esta app.")
+        }
+    }
+
+    @ViewBuilder
+    private var lanzamientoControles: some View {
+        Picker("App", selection: Binding(
+            get: { lz.elegida?.id ?? "" },
+            set: { id in lz.elegida = lz.apps.first { $0.id == id } })) {
+            Text("Elige una app").tag("")
+            ForEach(lz.apps) { a in
+                Text("\(a.id)  (\(a.imagenes.count))").tag(a.id)
+            }
+        }
+        .pickerStyle(.menu)
+
+        if let a = lz.elegida {
+            DisclosureGroup("\(a.imagenes.count) imagenes") {
+                ForEach(a.imagenes) { im in
+                    HStack {
+                        Text(im.nombre).font(.system(size: 9, design: .monospaced)).lineLimit(1)
+                        Spacer()
+                        Text(im.esAAPL ? "\(im.ancho)x\(im.alto)" : "sin AAPL")
+                            .font(.caption2)
+                            .foregroundStyle(im.esAAPL ? Color.secondary : Color.orange)
+                    }
+                }
+            }
+            .font(.caption)
+
+            ColorPicker("Color", selection: $lz.color)
+            Toggle("Degradado", isOn: $lz.degradado).font(.caption)
+
+            Button { confirmarLZ = true } label: {
+                Text("Cambiar la imagen de \(a.id)")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(lz.trabajando)
+
+            if lz.tieneRespaldo(a) {
+                Button("Restaurar \(a.id) desde la copia") { lz.restaurar(a) }
+                    .font(.caption)
+                    .disabled(lz.trabajando)
+            }
+        }
+    }
+
     /// Las apps que tienen preferencias con algo dentro. Es lo que queda tras cerrarse los
     /// demas caminos, y es el mismo perfil de riesgo que el teclado: lo lee solo su app.
     private var conPrefs: [(String, String)] {
