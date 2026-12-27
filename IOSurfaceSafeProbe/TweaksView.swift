@@ -14,6 +14,9 @@ struct TweaksView: View {
     @State private var confirmarLZTodasVuelta = false
     @State private var fotoItem: PhotosPickerItem?
     @StateObject private var bs = BuscadorSuperficies()
+    @StateObject private var ts = TemaSuperficie()
+    @State private var superficieElegida: BuscadorSuperficies.Superficie?
+    @State private var confirmarSuperficie = false
     @State private var confirmarMK = false
     @State private var confirmarGP = false
     @State private var confirmarRevertirGP = false
@@ -206,6 +209,12 @@ struct TweaksView: View {
             .tint(.teal)
             .disabled(bs.buscando || sb.contenedoresCache == nil)
 
+            if !ts.mensaje.isEmpty {
+                Text(ts.mensaje).font(.caption).foregroundStyle(.secondary)
+            }
+
+            if !bs.superficies.isEmpty { superficiesTocables }
+
             if !bs.informe.isEmpty {
                 bloqueCopiable(bs.informe, titulo: "Superficies")
             }
@@ -213,6 +222,48 @@ struct TweaksView: View {
         .padding()
         .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    /// Las superficies que de verdad se pueden tematizar, tocables. Las clasificadas como datos
+    /// del usuario no salen aqui: pintar encima de sus fotos seria destruirlas.
+    @ViewBuilder
+    private var superficiesTocables: some View {
+        let utiles = bs.superficies.filter { $0.escribible && $0.clase.seDejaTocar }
+        if utiles.isEmpty {
+            Text("Ninguna superficie tematizable. Las de la lista son datos tuyos o cache de red.")
+                .font(.caption2).foregroundStyle(.secondary)
+        } else {
+            Text("\(utiles.count) se pueden tematizar. Elige una y se le pinta la misma foto del apartado de arriba, respetando el formato y las medidas de cada fichero.")
+                .font(.caption2).foregroundStyle(.secondary)
+            ForEach(utiles.prefix(40)) { s in
+                Button {
+                    superficieElegida = s
+                    confirmarSuperficie = true
+                } label: {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(s.app).font(.caption).fontWeight(.medium).lineLimit(1)
+                            Text((s.id as NSString).lastPathComponent)
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        Text("\(s.ficheros)").font(.caption2).foregroundStyle(.secondary)
+                        if ts.tieneRespaldo(s) {
+                            Image(systemName: "arrow.uturn.backward.circle.fill")
+                                .font(.caption).foregroundStyle(.green)
+                        }
+                    }
+                    .padding(.vertical, 5)
+                }
+                .buttonStyle(.plain)
+                .disabled(ts.trabajando || lz.foto == nil)
+            }
+            if lz.foto == nil {
+                Text("Elige antes una foto en la tarjeta de imagen de lanzamiento: se usa la misma.")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
+        }
     }
 
     private var lanzamientoCard: some View {
@@ -273,6 +324,22 @@ struct TweaksView: View {
                     lz.foto = f
                     if lz.modo == .color { lz.modo = .foto }
                 }
+            }
+        }
+        .confirmationDialog(superficieElegida.map { "\($0.app)?" } ?? "Tematizar?",
+                            isPresented: $confirmarSuperficie, titleVisibility: .visible) {
+            if let s = superficieElegida {
+                Button("Pintar las \(s.ficheros) imagenes", role: .destructive) {
+                    if let f = lz.foto { ts.aplicar(s, foto: f, encajar: lz.encajar) }
+                }
+                if ts.tieneRespaldo(s) {
+                    Button("Devolver los originales") { ts.restaurar(s) }
+                }
+            }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            if let s = superficieElegida {
+                Text("\(s.id)\n\n\(s.ficheros) ficheros \(s.tipos). Se copian TODOS antes de tocar ninguno, y si una sola copia falla no se escribe nada. Cada imagen se compone a las medidas de su propio original y en su mismo formato, se escribe a un temporal y se renombra encima, y se relee para comprobarla.\n\nEsto NO esta probado en esta carpeta: el buscador dice que se puede escribir, no que la app lo vaya a dibujar bien. Si queda raro, Devolver los originales lo deshace byte a byte.")
             }
         }
         .confirmationDialog("Devolver TODAS a su original?",

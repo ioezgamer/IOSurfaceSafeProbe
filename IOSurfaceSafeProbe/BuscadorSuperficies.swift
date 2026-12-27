@@ -33,6 +33,59 @@ final class BuscadorSuperficies: ObservableObject {
         /// Las dimensiones de la muestra, cuando se pueden leer.
         let ancho: Int
         let alto: Int
+        /// A que app pertenece el contenedor. Sin esto el informe son rutas con un UUID y hay
+        /// que adivinar de quien es cada una.
+        let app: String
+        let clase: Clase
+    }
+
+    /// Para que no se pueda pintar encima de algo que son datos del usuario.
+    enum Clase: String {
+        /// Superficie de apariencia: se puede tematizar.
+        case tematizable
+        /// Datos del usuario (sus fotos, sus documentos). NO se toca.
+        case personal
+        /// Cache de red: se vuelve a descargar sola, asi que tematizarla no dura nada.
+        case cache
+        /// No se sabe lo que es.
+        case desconocida
+
+        var etiqueta: String {
+            switch self {
+            case .tematizable: return "TEMATIZABLE"
+            case .personal:    return "TUS DATOS"
+            case .cache:       return "cache de red"
+            case .desconocida: return "sin clasificar"
+            }
+        }
+        var seDejaTocar: Bool { self == .tematizable || self == .desconocida }
+    }
+
+    /// Clasifica una carpeta por su ruta. Es conservador a proposito: ante la duda, "desconocida"
+    /// y no "tematizable", porque lo que esta en juego es escribir encima de ficheros ajenos.
+    nonisolated static func clasificar(_ ruta: String) -> Clase {
+        let r = ruta.lowercased()
+        // Datos del usuario. Pintar encima de esto seria destruir sus fotos o sus documentos.
+        for s in ["/documents/jpeg", "/thumbnails", "/document/thumbnails", "/dcim",
+                  "/photos", "/camera", "/drafts/", "/offlineimages", "/filestore/"] where r.contains(s) {
+            return .personal
+        }
+        // Cache de red: se repuebla sola, asi que el tema no dura.
+        for s in ["imagecache", "imagepipeline", "diskcache", "urlcache", "fscacheddata",
+                  "kingfisher", "pindiskcache", "imagedownloader", "/cask/"] where r.contains(s) {
+            return .cache
+        }
+        // Superficies de apariencia de verdad, las que salieron en el barrido de este aparato.
+        for s in ["telephonyui", "splashboard", "/wallpaper", "/themes/", "/dial/", "/dialcustome",
+                  "touch icons", "password icons", "/notoemoji", "/videofilter",
+                  "/custom3davatar", "/effectspipe"] where r.contains(s) {
+            return .tematizable
+        }
+        // Carpetas de emoji: se llaman por el numero de version y dentro hay U+XXXX.png.
+        if r.range(of: "/documents/[0-9]+\\.[0-9]+$", options: .regularExpression) != nil {
+            return .tematizable
+        }
+        return .desconocida
     }
 
     @Published private(set) var superficies: [Superficie] = []
@@ -113,6 +166,8 @@ final class BuscadorSuperficies: ObservableObject {
                 // Se concede JUSTO ANTES de recorrer: el barrido enseno que las extensiones de
                 // sandbox no se conservan todas.
                 guard wq_grant(c) else { continue }
+                // Se pregunta al gestor de contenedores de quien es, igual que hace el barrido.
+                let quien = BarridoContenedores.identidadDe(c) ?? "(sin identificar)"
 
                 guard let en = fm.enumerator(at: URL(fileURLWithPath: c),
                                              includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
@@ -161,20 +216,37 @@ final class BuscadorSuperficies: ObservableObject {
                         id: carpeta, contenedor: c, ficheros: e.n, bytes: e.bytes,
                         tipos: e.tipos.sorted().joined(separator: "+"),
                         escribible: access(carpeta, W_OK) == 0,
-                        muestra: e.muestra, ancho: e.w, alto: e.h))
+                        muestra: e.muestra, ancho: e.w, alto: e.h,
+                        app: quien, clase: Self.clasificar(carpeta)))
                 }
             }
 
             // Las escribibles primero, y dentro de ellas las de mas ficheros: lo aprovechable
             // arriba, sin tener que buscarlo.
+            // Primero lo que de verdad sirve. Antes mandaba el numero de ficheros, y arriba del
+            // todo salian las caches de red con miles de imagenes, que son justo las que no
+            // interesan: lo util quedaba enterrado a mitad de lista.
+            func orden(_ s: Superficie) -> Int {
+                switch s.clase {
+                case .tematizable: return 0
+                case .desconocida: return 1
+                case .cache:       return 2
+                case .personal:    return 3
+                }
+            }
             halladas.sort {
                 if $0.escribible != $1.escribible { return $0.escribible }
+                if orden($0) != orden($1) { return orden($0) < orden($1) }
                 return $0.ficheros > $1.ficheros
             }
 
             let escribibles = halladas.filter { $0.escribible }
             var txt = "SUPERFICIES TEMABLES\n"
-            txt += "\(halladas.count) carpetas con 3 o mas imagenes; \(escribibles.count) escribibles.\n"
+            let tema = halladas.filter { $0.clase == .tematizable && $0.escribible }
+            txt += "\(halladas.count) carpetas con 3 o mas imagenes; \(escribibles.count) escribibles; "
+            txt += "\(tema.count) son superficies de apariencia de verdad.\n"
+            txt += "TUS DATOS = fotos o documentos tuyos, NO se tocan. cache de red = se vuelve a "
+            txt += "descargar sola, asi que el tema no duraria.\n"
             txt += "Solo se ha LEIDO. Una carpeta escribible es un tweak POSIBLE, no uno probado.\n"
             if cortados > 0 {
                 txt += "AVISO: \(cortados) contenedores se cortaron al llegar al tope de 4000 ficheros, "
@@ -182,8 +254,9 @@ final class BuscadorSuperficies: ObservableObject {
             }
             for s in halladas.prefix(400) {
                 let med = s.ancho > 0 ? "  \(s.ancho)x\(s.alto)" : ""
-                txt += "\n\(s.escribible ? "[ESCRIBIBLE]" : "[solo lectura]") \(s.ficheros) \(s.tipos)\(med)\n"
-                txt += "  \(s.id)\n  ej: \(s.muestra)  (\(s.bytes / 1024) KB en total)\n"
+                txt += "\n[\(s.clase.etiqueta)] \(s.escribible ? "escribible" : "solo lectura") "
+                txt += "\(s.ficheros) \(s.tipos)\(med)\n"
+                txt += "  \(s.app)\n  \(s.id)\n  ej: \(s.muestra)  (\(s.bytes / 1024) KB)\n"
             }
             if halladas.count > 400 { txt += "\n... y \(halladas.count - 400) mas\n" }
 
