@@ -143,12 +143,15 @@ struct TweaksView: View {
                 Text("Restarts SpringBoard to apply changes without a full reboot. The app will close.")
             }
             .confirmationDialog("Write AI Eligibility?", isPresented: $showEligibilityConfirm, titleVisibility: .visible) {
-                Button("Write Eligibility", role: .destructive) {
+                if gestalt.hayCopiaEligibility {
+                    Button("Devolver el original") { gestalt.restoreEligibility() }
+                }
+                Button("Escribir eligibility", role: .destructive) {
                     gestalt.writeEligibility()
                 }
-                Button("Cancel", role: .cancel) {}
+                Button("Cancelar", role: .cancel) {}
             } message: {
-                Text("Searches for the eligibility container in SystemGroup and writes an AI eligibility override. This may not work if the eligibility daemon doesn't use a container path.")
+                Text("Busca el contenedor de eligibility en SystemGroup y escribe encima un diccionario que dice que este aparato admite Apple Intelligence. Puede no servir de nada si el demonio no lee de una ruta de contenedor.\n\nAHORA SE GUARDA COPIA del plist original antes de pisarlo, y si la copia no se puede guardar NO se escribe nada. Antes no habia copia ni camino de vuelta: el contenido anterior, que son los dominios reales de tu aparato, se perdia para siempre. Era el unico sitio de la app que escribia a ciegas sobre un fichero del sistema.")
             }
             .confirmationDialog("Lock Plist?", isPresented: $showImmutableConfirm, titleVisibility: .visible) {
                 Button("Clear Immutable Flag") {

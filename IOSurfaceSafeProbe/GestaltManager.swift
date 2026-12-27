@@ -924,6 +924,40 @@ class GestaltManager: ObservableObject {
 
     // MARK: - Eligibility
 
+    /// Donde vive la copia del eligibility.plist original.
+    nonisolated static var rutaCopiaEligibility: String {
+        (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?.path ?? NSTemporaryDirectory()) + "/eligibility-respaldo/eligibility.plist"
+    }
+
+    var hayCopiaEligibility: Bool {
+        FileManager.default.fileExists(atPath: Self.rutaCopiaEligibility)
+    }
+
+    /// Devuelve el eligibility.plist original. Faltaba: se podia pisar y no deshacer.
+    func restoreEligibility() {
+        let copia = Self.rutaCopiaEligibility
+        guard let d = FileManager.default.contents(atPath: copia), !d.isEmpty,
+              let destino = try? String(contentsOfFile: copia + ".origen", encoding: .utf8),
+              !destino.isEmpty else {
+            eligibilityStatus = "No hay copia que devolver."
+            return
+        }
+        isLoading = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let dir = (destino as NSString).deletingLastPathComponent
+            let ok = wq_grant(dir)
+                && (try? (d as NSData).write(toFile: destino, options: .atomic)) != nil
+            DispatchQueue.main.async {
+                self.isLoading = false
+                self.eligibilityStatus = ok
+                    ? "Original devuelto. Reinicia para que se relea."
+                    : "No se pudo devolver: el permiso de sandbox o la escritura fallaron. La copia se conserva."
+            }
+        }
+    }
+
     func writeEligibility() {
         isLoading = true
         statusMessage = "Searching for eligibility container..."
@@ -981,6 +1015,29 @@ class GestaltManager: ObservableObject {
                         do {
                             if !FileManager.default.fileExists(atPath: dir) {
                                 try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                            }
+                            // COPIA ANTES DE PISAR. Esto escribia un diccionario construido a
+                            // mano encima del plist de eligibilityd y el contenido anterior, los
+                            // dominios reales del aparato, no quedaba en ningun sitio: no habia
+                            // respaldo ni camino de vuelta. Era el unico sitio de la app que
+                            // escribia a ciegas sobre un fichero del sistema.
+                            if FileManager.default.fileExists(atPath: candidate),
+                               !FileManager.default.fileExists(atPath: Self.rutaCopiaEligibility) {
+                                let dirC = (Self.rutaCopiaEligibility as NSString).deletingLastPathComponent
+                                try? FileManager.default.createDirectory(
+                                    atPath: dirC, withIntermediateDirectories: true)
+                                guard let orig = FileManager.default.contents(atPath: candidate),
+                                      !orig.isEmpty,
+                                      (try? (orig as NSData).write(
+                                          toFile: Self.rutaCopiaEligibility, options: .atomic)) != nil else {
+                                    DispatchQueue.main.async {
+                                        self.eligibilityStatus = "SIN COPIA: no se pudo guardar el original. No se escribe nada."
+                                    }
+                                    continue
+                                }
+                                // Y se apunta de que fichero es la copia, para poder devolverla.
+                                try? candidate.write(toFile: Self.rutaCopiaEligibility + ".origen",
+                                                     atomically: true, encoding: .utf8)
                             }
                             let data = try PropertyListSerialization.data(
                                 fromPropertyList: eligibility, format: .binary, options: 0

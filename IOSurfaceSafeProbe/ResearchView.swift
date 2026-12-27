@@ -661,7 +661,7 @@ struct ResearchView: View {
                 .foregroundStyle(.purple)
             Text("Investigacion IOSurface")
                 .font(.title2.weight(.bold))
-            Text("Sondas de seguridad educativas para iOS 27.\nSe ejecutan en tu dispositivo, sin red.")
+            Text("Sondas de seguridad para iOS 27. Se ejecutan en TU aparato, sin red.\n\nNo todas son inocuas: algunas provocan a proposito usos de memoria despues de liberarla para ver como responde el kernel. Lo normal es que no pase nada o que la app se cierre, pero un panico de kernel reinicia el telefono. No se pierde nada guardado, porque ninguna escribe en disco.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
