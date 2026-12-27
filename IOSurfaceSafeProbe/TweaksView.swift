@@ -119,57 +119,57 @@ struct TweaksView: View {
                 gestalt.loadGestalt()
             }
             .overlay { loadingOverlay }
-            .confirmationDialog("Apply Changes?", isPresented: $showApplyConfirm, titleVisibility: .visible) {
-                Button("Apply \(pendingCount) tweaks", role: .destructive) {
+            .confirmationDialog("Aplicar los cambios?", isPresented: $showApplyConfirm, titleVisibility: .visible) {
+                Button("Aplicar \(pendingCount) ajustes", role: .destructive) {
                     gestalt.applyChanges()
                 }
-                Button("Cancel", role: .cancel) {}
+                Button("Cancelar", role: .cancel) {}
             } message: {
                 Text("Modifica la cache de MobileGestalt. Reescribe el plist entero y hace falta reiniciar.\n\nCORRECCION IMPORTANTE: en una version anterior dije que aplicar NO marcaba el plist como inmutable. ERA FALSO. writeGestalt hacia chflags(path, UF_IMMUTABLE) justo despues de escribir, en CADA aplicacion. Ya esta quitado: ahora aplicar DESBLOQUEA el fichero, y bloquearlo es solo el boton deliberado. Si aplicaste algun tweak con una version anterior, el plist quedo inmutable; esta version lo desbloquea al aplicar de nuevo.\n\nCADA TWEAK LLEVA AHORA SU ETIQUETA DE RIESGO, sacada de comparar las 21 claves contra Nugget, Cowabunga, GestaltX, Erosion, Samae, Facet, mdc0 y hotd0g: 3 SEGURO, 4 REVERSIBLE, 6 PELIGROSO y 8 SIN IDENTIFICAR. Esas 8 no aparecen en ningun repo conocido: nadie puede decir que escriben.\n\nDOS ESTAN BLOQUEADOS A NIVEL DE ESCRITURA, no solo avisados. Dynamic Island mete un entero encima de ArtworkTraits, que es un DICCIONARIO que leen CoreUI y SpringBoard al levantar la interfaz. Always On Display escribe solo una de las dos claves que van siempre juntas. Esos dos no se escriben aunque los actives.\n\nY EL RESPALDO NO ES UNA RED: el .cachewipe-backup es un fichero inventado por esta app. iOS no sabe que existe y no lo restaura al arrancar. Solo sirve si el aparato ya arranca.")
             }
-            .confirmationDialog("Restore Backup?", isPresented: $showRestoreConfirm, titleVisibility: .visible) {
-                Button("Restore Original", role: .destructive) {
+            .confirmationDialog("Devolver los ajustes del sistema?", isPresented: $showRestoreConfirm, titleVisibility: .visible) {
+                Button("Devolver los originales", role: .destructive) {
                     gestalt.restoreBackup()
                 }
-                Button("Cancel", role: .cancel) {}
+                Button("Cancelar", role: .cancel) {}
             } message: {
                 Text("This will undo all MobileGestalt modifications and restore the original plist. Reboot required.")
             }
-            .confirmationDialog("Force Rewrite?", isPresented: $showForceConfirm, titleVisibility: .visible) {
-                Button("Force Rewrite", role: .destructive) {
+            .confirmationDialog("Reescribir todos los ajustes?", isPresented: $showForceConfirm, titleVisibility: .visible) {
+                Button("Reescribir todos", role: .destructive) {
                     gestalt.forceRewrite()
                 }
-                Button("Cancel", role: .cancel) {}
+                Button("Cancelar", role: .cancel) {}
             } message: {
                 Text("Reescribe en CacheExtra todos los tweaks activos.\n\nESTE TEXTO DECIA 'keeps CacheData intact' Y ERA FALSO: tanto Aplicar como esto parchean dos ranuras DENTRO de CacheData. El indice de esas ranuras salia de una heuristica que devolvia el primer entero plausible que encontrara, sin comprobar nada; ahora se exige que todos los candidatos coincidan y que la ranura contenga ya un 0 o un 1, y si no se cumple NO se toca CacheData. Un tweak que no surte efecto es molesto; una ranura ajena corrompida la lee SpringBoard al arrancar.")
             }
-            .confirmationDialog("Respring?", isPresented: $showRespringConfirm, titleVisibility: .visible) {
-                Button("Respring Now", role: .destructive) {
+            .confirmationDialog("Reiniciar la pantalla de inicio?", isPresented: $showRespringConfirm, titleVisibility: .visible) {
+                Button("Reiniciar ahora", role: .destructive) {
                     gestalt.respring()
                 }
-                Button("Cancel", role: .cancel) {}
+                Button("Cancelar", role: .cancel) {}
             } message: {
                 Text("Restarts SpringBoard to apply changes without a full reboot. The app will close.")
             }
-            .confirmationDialog("Write AI Eligibility?", isPresented: $showEligibilityConfirm, titleVisibility: .visible) {
+            .confirmationDialog("Forzar Apple Intelligence?", isPresented: $showEligibilityConfirm, titleVisibility: .visible) {
                 if gestalt.hayCopiaEligibility {
                     Button("Devolver el original") { gestalt.restoreEligibility() }
                 }
-                Button("Escribir eligibility", role: .destructive) {
+                Button("Forzar Apple Intelligence", role: .destructive) {
                     gestalt.writeEligibility()
                 }
                 Button("Cancelar", role: .cancel) {}
             } message: {
                 Text("Busca el contenedor de eligibility en SystemGroup y escribe encima un diccionario que dice que este aparato admite Apple Intelligence. Puede no servir de nada si el demonio no lee de una ruta de contenedor.\n\nAHORA SE GUARDA COPIA del plist original antes de pisarlo, y si la copia no se puede guardar NO se escribe nada. Antes no habia copia ni camino de vuelta: el contenido anterior, que son los dominios reales de tu aparato, se perdia para siempre. Era el unico sitio de la app que escribia a ciegas sobre un fichero del sistema.")
             }
-            .confirmationDialog("Lock Plist?", isPresented: $showImmutableConfirm, titleVisibility: .visible) {
-                Button("Clear Immutable Flag") {
+            .confirmationDialog("Bloquear el fichero del sistema?", isPresented: $showImmutableConfirm, titleVisibility: .visible) {
+                Button("Quitar el bloqueo") {
                     gestalt.clearImmutable()
                 }
-                Button("Set Immutable Flag", role: .destructive) {
+                Button("Bloquear el fichero", role: .destructive) {
                     gestalt.setImmutable()
                 }
-                Button("Cancel", role: .cancel) {}
+                Button("Cancelar", role: .cancel) {}
             } message: {
                 Text("NO LO PULSES SIN LEER ESTO. Pone UF_IMMUTABLE en el plist de MobileGestalt para que iOS no lo reescriba al reiniciar. El problema es la combinacion: si el plist queda MAL y ademas INMUTABLE, ya no se puede corregir ni borrar, porque FileManager no borra un fichero con esa marca. Quitar la marca necesita que la app arranque, y la app necesita que el aparato arranque. Sin ordenador no hay segunda via. Si vas a usarlo: aplica, REINICIA, comprueba que todo va bien, y solo entonces bloquea.")
             }
@@ -1183,7 +1183,7 @@ struct TweaksView: View {
                     )
             }
 
-            Text("MobileGestalt Tweaks")
+            Text("Ajustes del sistema")
                 .font(.title3.weight(.bold))
 
             if gestalt.gestaltAccessible {
@@ -1210,7 +1210,7 @@ struct TweaksView: View {
                             Image(systemName: "checkmark.shield.fill")
                                 .font(.title3)
                                 .foregroundStyle(.green)
-                            Text("Backup")
+                            Text("Copia")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -1239,7 +1239,7 @@ struct TweaksView: View {
                 Button {
                     showRestoreConfirm = true
                 } label: {
-                    Label("Restore", systemImage: "arrow.uturn.backward")
+                    Label("Devolver", systemImage: "arrow.uturn.backward")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
@@ -1251,7 +1251,7 @@ struct TweaksView: View {
             Button {
                 showApplyConfirm = true
             } label: {
-                Label("Apply (\(pendingCount))", systemImage: "checkmark.circle.fill")
+                Label("Aplicar (\(pendingCount))", systemImage: "checkmark.circle.fill")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
@@ -1339,11 +1339,11 @@ struct TweaksView: View {
 
                 // Category quick actions
                 HStack(spacing: 8) {
-                    Button("Enable All") { gestalt.enableAll(in: category) }
+                    Button("Activar todos") { gestalt.enableAll(in: category) }
                         .font(.caption.weight(.medium))
                         .buttonStyle(.bordered)
                         .tint(.green)
-                    Button("Disable All") { gestalt.disableAll(in: category) }
+                    Button("Desactivar todos") { gestalt.disableAll(in: category) }
                         .font(.caption.weight(.medium))
                         .buttonStyle(.bordered)
                         .tint(.red)
@@ -1475,7 +1475,7 @@ struct TweaksView: View {
                 }
                 Divider()
                 HStack {
-                    Text("Grant Status:")
+                    Text("Permiso de sandbox:")
                         .font(.caption.weight(.medium))
                     Text(gestalt.grantStatus)
                         .font(.caption.weight(.bold))
@@ -1483,7 +1483,7 @@ struct TweaksView: View {
                 }
                 if let path = gestalt.plistPath {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Plist Path:")
+                        Text("Ruta del fichero:")
                             .font(.caption.weight(.medium))
                         Text(path)
                             .font(.system(.caption2, design: .monospaced))
@@ -1518,7 +1518,7 @@ struct TweaksView: View {
                 }
                 if !gestalt.mgDiagText.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Binary Scan Diag:")
+                        Text("Diagnostico del binario:")
                             .font(.caption.weight(.medium))
                         Text(gestalt.mgDiagText)
                             .font(.system(.caption2, design: .monospaced))
@@ -1527,7 +1527,7 @@ struct TweaksView: View {
                     }
                 }
                 HStack {
-                    Text("Immutable:")
+                    Text("Bloqueado:")
                         .font(.caption.weight(.medium))
                     Text(gestalt.isImmutable ? "Locked" : "Not locked")
                         .font(.caption.weight(.bold))
@@ -1558,7 +1558,7 @@ struct TweaksView: View {
                 }
                 if !gestalt.lastError.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Error:")
+                        Text("Fallo:")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.red)
                         Text(gestalt.lastError)
@@ -1580,13 +1580,13 @@ struct TweaksView: View {
             Image(systemName: "wrench.and.screwdriver")
                 .font(.system(size: 48))
                 .foregroundStyle(.purple.opacity(0.6))
-            Text("Tap to load MobileGestalt tweaks")
+            Text("Toca para cargar los ajustes del sistema")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Button {
                 gestalt.loadGestalt()
             } label: {
-                Label("Load Tweaks", systemImage: "bolt.fill")
+                Label("Cargar los ajustes", systemImage: "bolt.fill")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
