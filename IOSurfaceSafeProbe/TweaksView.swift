@@ -1611,16 +1611,49 @@ struct TweaksView: View {
                             .textSelection(.enabled)
                     }
                 }
-                HStack {
-                    Text("Bloqueado:")
-                        .font(.caption.weight(.medium))
-                    Text(gestalt.isImmutable ? "Locked" : "Not locked")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(gestalt.isImmutable ? .blue : .secondary)
-                    if gestalt.isImmutable {
-                        Image(systemName: "lock.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.blue)
+                // EL CANDADO, A LA VISTA Y CON SU BOTON AL LADO.
+                //
+                // Antes esto ponia "Locked" en AZUL, en ingles, dentro de la lista de
+                // diagnostico, y el unico modo de quitarlo era entrar en un menu llamado
+                // "Bloquear el fichero del sistema". Para deshacer un candado habia que entrar
+                // en el menu de ponerlo. El duenyo del aparato no lo encontro, y con razon.
+                //
+                // Y no es un adorno: verificado en XNU (vfs_subr.c:9916 y :9930), con
+                // UF_IMMUTABLE puesto, escribir, truncar, renombrar encima y borrar devuelven
+                // EPERM "DENIED - file is immutable". Eso incluye a iOS: con la marca puesta el
+                // propio sistema no puede refrescar su cache de MobileGestalt. Los informes de
+                // WebKit (bugs 211739 y 214650) dicen lo que cuesta una cache obsoleta: toda
+                // consulta de MobileGestalt falla en el proceso de contenido, y hay colgadas.
+                //
+                // Quitarlo no escribe contenido: es chflags(ruta, 0) y nada mas. El fichero es
+                // del usuario (uid 501) y UF_IMMUTABLE esta dentro de UF_SETTABLE, la "mask of
+                // owner changeable flags" (stat.h:471), asi que no hace falta root.
+                if gestalt.isImmutable {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("El fichero esta bloqueado", systemImage: "lock.trianglebadge.exclamationmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Color.orange)
+                        Text("Lleva la marca UF_IMMUTABLE, que la puso esta app en una version anterior. Mientras este puesta, ni tu ni iOS podeis reescribir este fichero: el sistema no puede refrescar su cache de MobileGestalt.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Button {
+                            gestalt.clearImmutable()
+                        } label: {
+                            Label("Quitar el bloqueo", systemImage: "lock.open")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .disabled(gestalt.isLoading)
+                        Text("Solo borra la marca. No escribe ni un byte del contenido.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                } else {
+                    HStack {
+                        Text("Bloqueado:").font(.caption.weight(.medium))
+                        Text("no").font(.caption.weight(.bold)).foregroundStyle(Color.secondary)
                     }
                 }
                 if !gestalt.eligibilityStatus.isEmpty {
