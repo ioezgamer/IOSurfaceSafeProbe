@@ -16,6 +16,9 @@ struct TweaksView: View {
     @StateObject private var bs = BuscadorSuperficies()
     @StateObject private var ts = TemaSuperficie()
     @StateObject private var tsis = TerritorioSistema()
+    @StateObject private var nota = NotaBloqueo()
+    @State private var textoNota = ""
+    @State private var confirmarNota = false
     @State private var abrirSistema = false
     @State private var abrirHerramientas = false
     @State private var superficieElegida: BuscadorSuperficies.Superficie?
@@ -61,6 +64,7 @@ struct TweaksView: View {
                         deshacerCard
                         iconosCard
                     }
+                    notaCard
                     ajustesSistema
                     herramientas
                 }
@@ -1111,6 +1115,64 @@ struct TweaksView: View {
     /// Los ajustes de MobileGestalt. Es OTRA COSA distinta de las imagenes y ahora se lee como
     /// otra cosa, en vez de ir seguido en el mismo scroll.
     @ViewBuilder
+    /// NOTA EN LA PANTALLA DE BLOQUEO. El primer sitio del sistema donde esta app escribe de verdad,
+    /// y esta aqui por un criterio concreto: no es el que mas da, es el que peor falla de la forma
+    /// mas inofensiva. 68 bytes, una sola clave de texto, ya existente y vacia, y nuestra (uid 501).
+    private var notaCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Nota en la pantalla de bloqueo", systemImage: "lock.display")
+                .font(.headline)
+            Text("Escribe un texto que sale en la pantalla de bloqueo, debajo de la hora. Normalmente esto lo pone un perfil de configuracion y hace falta que el aparato este SUPERVISADO; el tuyo no lo esta. Aqui se escribe el fichero directamente.\n\nEs el sitio mas seguro que hemos encontrado para escribir: un plist de UNA clave, sin tamanyos ni desplazamientos que puedan mentir. Lo peor que puede pasar es que la nota no salga. Se guarda copia del original antes de tocarlo, y si la copia falla no se escribe nada.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            Text(nota.estado).font(.caption2)
+                .foregroundStyle(nota.alcanzable ? .secondary : .orange)
+
+            if !nota.puesto.isEmpty {
+                Text("Puesto ahora: " + nota.puesto)
+                    .font(.caption).fontWeight(.medium)
+            }
+
+            TextField("Lo que quieres que salga", text: $textoNota, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...3)
+                .disabled(nota.trabajando || !nota.alcanzable)
+
+            HStack(spacing: 10) {
+                Button {
+                    confirmarNota = true
+                } label: {
+                    Label("Ponerla", systemImage: "square.and.pencil")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(nota.trabajando || !nota.alcanzable
+                          || textoNota.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button {
+                    nota.quitar()
+                } label: {
+                    Label("Dejarla como estaba", systemImage: "arrow.uturn.backward")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(nota.trabajando || !nota.hayCopia)
+            }
+
+            Text("Para verla: bloquea y desbloquea la pantalla. Si no sale a la primera, reinicia.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding().background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .confirmationDialog("Escribir en un fichero del sistema?",
+                            isPresented: $confirmarNota, titleVisibility: .visible) {
+            Button("Escribirla") { nota.poner(textoNota) }
+            Button("Mejor no", role: .cancel) { }
+        } message: {
+            Text("Se guarda copia del original primero. Si la copia falla, no se escribe nada. Se puede deshacer con el boton de al lado.")
+        }
+    }
+
     private var ajustesSistema: some View {
         DisclosureGroup(isExpanded: $abrirSistema) {
             VStack(spacing: 12) {

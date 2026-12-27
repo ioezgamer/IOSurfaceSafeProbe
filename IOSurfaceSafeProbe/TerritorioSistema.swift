@@ -33,8 +33,21 @@ import Darwin
 
 /// Claves cuyo valor no se pinta nunca en el informe. Va fuera de la clase a proposito: pinta() es
 /// una funcion sincrona y sin aislamiento, y asi no depende de nada del actor principal.
-fileprivate let delicadasCfg = ["password", "secret", "token", "credential", "privatekey",
-                                "pin", "passcode", "sharedsecret", "apikey"]
+///
+/// POR QUE DOS LISTAS. La primera version llevaba "pin" en la lista de trozos, y "pin" aparece
+/// dentro de "tyPINg" y de "apPINstallation": en el aparato del duenyo salieron tapados
+/// allowAccessibilityTypingFeedback y allowAppInstallation, que no tienen nada de secreto. Tapar de
+/// mas no es inofensivo: esconde justo el dato que se quiere leer. Asi que los trozos cortos y
+/// ambiguos solo valen si la clave ENTERA es ese trozo.
+fileprivate let trozosDelicados = ["password", "secret", "credential", "privatekey",
+                                   "passcode", "sharedsecret", "apikey", "apitoken",
+                                   "accesstoken", "refreshtoken", "clientsecret"]
+fileprivate let clavesDelicadas: Set<String> = ["pin", "token", "key", "pwd", "pass", "auth"]
+
+fileprivate func esDelicada(_ clave: String) -> Bool {
+    let b = clave.lowercased()
+    return clavesDelicadas.contains(b) || trozosDelicados.contains { b.contains($0) }
+}
 
 @MainActor
 final class TerritorioSistema: ObservableObject {
@@ -437,8 +450,7 @@ final class TerritorioSistema: ObservableObject {
                                           _ sal: inout String, _ queda: inout Int) {
         if queda <= 0 { return }
         let sangria = String(repeating: "  ", count: min(nivel, 10))
-        let bajo = clave.lowercased()
-        if !clave.isEmpty, delicadasCfg.contains(where: { bajo.contains($0) }) {
+        if !clave.isEmpty, esDelicada(clave) {
             sal += sangria + clave + " = <tapado>\n"; queda -= 1; return
         }
         switch o {
@@ -516,7 +528,7 @@ final class TerritorioSistema: ObservableObject {
                 if let obj = try? PropertyListSerialization.propertyList(
                         from: d, options: [], format: nil) {
                     var cuerpo = ""
-                    var queda = 60                       // tope de lineas por fichero
+                    var queda = d.count > 20_000 ? 120 : 400   // los dos grandes se cortan, el resto entero
                     Self.pinta(obj, 0, "", &cuerpo, &queda)
                     txt += cuerpo.isEmpty ? "   (vacio)\n" : cuerpo
                     if queda <= 0 { txt += "   ... cortado\n" }
