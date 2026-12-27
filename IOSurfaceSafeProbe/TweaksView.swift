@@ -287,6 +287,7 @@ struct TweaksView: View {
         }
     }
 
+    @ViewBuilder
     private var lanzamientoControles: some View {
         Picker("App", selection: Binding(
             get: { lz.elegida?.id ?? "" },
