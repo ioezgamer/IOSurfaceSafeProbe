@@ -575,6 +575,7 @@ final class LanzamientoTheme: ObservableObject {
         }
         trabajando = true
         var vueltas = 0
+        var conCopia = 0
         for im in app.imagenes {
             let origen = dir + "/" + im.nombre.replacingOccurrences(of: "/", with: "__")
             // El permiso se vuelve a pedir AQUI. La tabla de concesiones es un LRU de 192, y
@@ -582,8 +583,18 @@ final class LanzamientoTheme: ObservableObject {
             // que la concesion que se tomo al escanear ya no exista. Sin esto, el boton
             // Restaurar deja de funcionar sin decir por que, y es la unica via de vuelta.
             _ = wq_grant((im.id as NSString).deletingLastPathComponent)
-            guard let d = fm.contents(atPath: origen), !d.isEmpty,
-                  fm.fileExists(atPath: im.id) else { continue }
+            // SE CUENTA APARTE CUANTAS COPIAS HAY DE VERDAD.
+            //
+            // Este bucle recorre TODAS las imagenes de la app, pero la carpeta de copia solo
+            // tiene las que se llegaron a tematizar. Comparar las devueltas contra
+            // app.imagenes.count era comparar contra el numero equivocado: con 3 imagenes
+            // tematizadas de 10, vueltas llegaba a 3, se comparaba con 10, y el resultado era
+            // que la copia NUNCA se borraba y el mensaje siempre decia que faltaban, aunque se
+            // hubiera devuelto absolutamente todo lo que habia. El numero que manda es cuantas
+            // copias existen, no cuantas imagenes tiene la app.
+            guard let d = fm.contents(atPath: origen), !d.isEmpty else { continue }
+            conCopia += 1
+            guard fm.fileExists(atPath: im.id) else { continue }
 
             // ATOMICO, igual que el camino de ida. Antes esto hacia truncate(atOffset: 0) y
             // luego write: si el write fallaba (disco lleno, o iOS matando la app), el .ktx
@@ -611,8 +622,8 @@ final class LanzamientoTheme: ObservableObject {
         if !enLote { trabajando = false }
         if vueltas == 0 {
             mensaje = "NO se devolvio ninguna imagen. La copia se conserva: vuelve a intentarlo."
-        } else if vueltas < app.imagenes.count {
-            mensaje = "Devueltas \(vueltas) de \(app.imagenes.count). La copia se conserva porque faltan."
+        } else if vueltas < conCopia {
+            mensaje = "Devueltas \(vueltas) de \(conCopia) copias. La copia se conserva porque faltan."
         } else {
             try? fm.removeItem(atPath: dir)
             mensaje = "\(vueltas) imagenes devueltas a su contenido original."
