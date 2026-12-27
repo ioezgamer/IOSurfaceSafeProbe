@@ -273,16 +273,37 @@ final class TerritorioSistema: ObservableObject {
                 let bajo = (z.nombre + " " + z.identidad).lowercased()
                 return Self.hondo.contains { bajo.contains($0) }
             }
-            // Si el escaneo de zonas no se ha corrido todavia, al menos los grupos por nombre.
-            if objetivos.isEmpty {
-                for g in Self.gruposConocidos {
-                    let r = "/var/containers/Shared/SystemGroup/" + g
-                    objetivos.append(Zona(id: r, raiz: "SystemGroup", nombre: g, identidad: g,
-                                          concedido: false, legible: false, escribible: false,
-                                          entradas: 0, interesante: "", muestra: []))
+
+            // Si no se ha corrido el escaneo de zonas, este boton se quedaba sin los dos destinos
+            // que mas importan, com.apple.lsd y com.apple.installd, y bajaba solo a los grupos. Que
+            // falten en silencio es peor que tardar: se enumeran aqui mismo.
+            if zonasAhora.isEmpty {
+                let raiz = "/var/mobile/Containers/Data/InternalDaemon"
+                for c in (wq_enumerate(raiz, nil) ?? []).prefix(200) {
+                    guard wq_grant(c), let quien = BarridoContenedores.identidadDe(c) else { continue }
+                    let bajo = quien.lowercased()
+                    guard Self.hondo.contains(where: { bajo.contains($0) }) else { continue }
+                    objetivos.append(Zona(id: c, raiz: "InternalDaemon",
+                                          nombre: (c as NSString).lastPathComponent,
+                                          identidad: quien, concedido: true, legible: true,
+                                          escribible: access(c, W_OK) == 0, entradas: 0,
+                                          interesante: "", muestra: []))
                 }
             }
-            objetivos = Array(objetivos.prefix(32))
+
+            // Los grupos del sistema SIEMPRE por nombre, no solo cuando no hay nada mas: es la via
+            // por la que el barrido viejo si llego a lsd.iconscache, y la enumeracion por inodo no
+            // devuelve hijos para esa raiz.
+            var yaEstan = Set(objetivos.map { ($0.id as NSString).standardizingPath })
+            for g in Self.gruposConocidos {
+                let r = "/var/containers/Shared/SystemGroup/" + g
+                guard yaEstan.insert(r).inserted else { continue }
+                objetivos.append(Zona(id: r, raiz: "SystemGroup", nombre: g, identidad: g,
+                                      concedido: wq_grant(r), legible: false,
+                                      escribible: access(r, W_OK) == 0, entradas: 0,
+                                      interesante: "", muestra: []))
+            }
+            objetivos = Array(objetivos.prefix(40))
 
             var todo: [Hallazgo] = []
             var negadas: [String] = []
