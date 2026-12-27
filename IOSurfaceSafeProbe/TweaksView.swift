@@ -146,13 +146,23 @@ struct TweaksView: View {
             } message: {
                 Text("Reescribe en CacheExtra todos los tweaks activos.\n\nESTE TEXTO DECIA 'keeps CacheData intact' Y ERA FALSO: tanto Aplicar como esto parchean dos ranuras DENTRO de CacheData. El indice de esas ranuras salia de una heuristica que devolvia el primer entero plausible que encontrara, sin comprobar nada; ahora se exige que todos los candidatos coincidan y que la ranura contenga ya un 0 o un 1, y si no se cumple NO se toca CacheData. Un tweak que no surte efecto es molesto; una ranura ajena corrompida la lee SpringBoard al arrancar.")
             }
-            .confirmationDialog("Reiniciar la pantalla de inicio?", isPresented: $showRespringConfirm, titleVisibility: .visible) {
-                Button("Reiniciar ahora", role: .destructive) {
+            // ESTE DIALOGO MENTIA, Y EN INGLES.
+            //
+            // Decia "Restarts SpringBoard to apply changes without a full reboot. The app will
+            // close." Dos falsedades en una frase. La app NO se cierra: nada en el codigo la
+            // cierra. Y lo mas probable es que SpringBoard tampoco se reinicie, porque respring()
+            // hace posix_spawn de /usr/bin/killall, y una app en el cajon de arena de iOS no
+            // puede lanzar procesos ni matar demonios del sistema: la llamada se rechaza.
+            //
+            // Se deja el boton, porque medir el rechazo tambien es informacion y no rompe nada,
+            // pero ahora el texto dice lo que pasa de verdad y cual es la via que si funciona.
+            .confirmationDialog("Intentar reiniciar la pantalla de inicio?", isPresented: $showRespringConfirm, titleVisibility: .visible) {
+                Button("Intentarlo") {
                     gestalt.respring()
                 }
                 Button("Cancelar", role: .cancel) {}
             } message: {
-                Text("Restarts SpringBoard to apply changes without a full reboot. The app will close.")
+                Text("Esto INTENTA reiniciar SpringBoard lanzando killall. Una app en el cajon de arena de iOS normalmente no puede hacerlo, asi que lo esperable es que falle y te lo diga.\n\nNo cierra esta app, pase lo que pase. En una version anterior el texto decia que si, y era falso.\n\nLa via que SI aplica los cambios es reiniciar el telefono entero. Si acabas de tocar algo del sistema, reinicia y comprueba.")
             }
             .confirmationDialog("Forzar Apple Intelligence?", isPresented: $showEligibilityConfirm, titleVisibility: .visible) {
                 if gestalt.hayCopiaEligibility {

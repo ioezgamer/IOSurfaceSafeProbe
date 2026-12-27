@@ -148,6 +148,18 @@ final class LanzamientoTheme: ObservableObject {
                 var app = App(id: bid, ruta: c)
                 for d in dirs.sorted() {
                     let sub = snap + "/" + d
+                    // DE PASO, BARRER LOS TEMPORALES HUERFANOS.
+                    //
+                    // La escritura es atomica: temporal .iosp-tmp y rename encima. Todos los
+                    // caminos de fallo lo borran, pero hay una ventana real: si iOS mata la app
+                    // entre crear el temporal y renombrarlo, el .iosp-tmp se queda. Como el
+                    // listado solo mira .ktx y .png, ese huerfano era invisible y ocupaba sitio
+                    // para siempre (un .ktx de estos son casi 4 MB). Se limpian aqui, que es el
+                    // unico momento en que recorremos el directorio con permiso de escritura.
+                    for f in ((try? fm.contentsOfDirectory(atPath: sub)) ?? [])
+                        where f.hasSuffix(".iosp-tmp") {
+                        try? fm.removeItem(atPath: sub + "/" + f)
+                    }
                     for f in ((try? fm.contentsOfDirectory(atPath: sub)) ?? []).sorted()
                         where f.hasSuffix(".ktx") || f.hasSuffix(".png") {
                         let ruta = sub + "/" + f
@@ -474,11 +486,26 @@ final class LanzamientoTheme: ObservableObject {
             // Las medidas se releen del fichero AHORA, no se usan las del escaneo: entre el
             // escaneo y este momento iOS puede haber regenerado la instantanea con otro tamano.
             // De paso, un fichero que ya no sea AAPL se cae solo por aqui.
-            guard let actual = fm.contents(atPath: im.id),
-                  let (w, h) = Self.medidas(actual) else { fallos.append(im.nombre); continue }
-            guard let png = pintar(w, h, c, rotulo: Self.nombreLegible(app.id)),
-                  Self.esPNG(png) else {
-                fallos.append(im.nombre); continue
+            // CADA FALLO DICE POR QUE. Antes los tres caminos de aqui abajo metian el mismo
+            // nombre pelado en la lista, asi que el duenyo veia "fallo" y no podia saber si el
+            // fichero habia desaparecido, si ya no era una instantanea, o si la imagen que se
+            // genero pasaba del tope de 8 MB. Ese ultimo caso es el que mas desconcierta, porque
+            // depende de la foto que haya elegido y no de nada del sistema.
+            guard let actual = fm.contents(atPath: im.id) else {
+                fallos.append(im.nombre + " (el fichero ya no esta)"); continue
+            }
+            guard let (w, h) = Self.medidas(actual) else {
+                fallos.append(im.nombre + " (ya no es una instantanea AAPL)"); continue
+            }
+            guard let png = pintar(w, h, c, rotulo: Self.nombreLegible(app.id)) else {
+                fallos.append(im.nombre + " (no se pudo generar la imagen de \(w)x\(h))"); continue
+            }
+            guard Self.esPNG(png) else {
+                let mb = Double(png.count) / 1_048_576.0
+                fallos.append(png.count > 8 * 1024 * 1024
+                    ? im.nombre + String(format: " (la imagen sale de %.1f MB y el tope son 8; usa una foto mas pequena)", mb)
+                    : im.nombre + " (lo generado no es un PNG valido)")
+                continue
             }
 
             // Escritura atomica: a un temporal del mismo directorio y rename encima. Antes se
