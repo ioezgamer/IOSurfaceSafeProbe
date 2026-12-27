@@ -235,7 +235,7 @@ struct TweaksView: View {
         } else {
             Text("\(utiles.count) se pueden tematizar\(utiles.count > 40 ? "; se listan las 40 primeras" : ""). Elige una y se le pinta la misma foto del apartado de arriba, respetando el formato y las medidas de cada fichero. Las marcadas SIN CLASIFICAR no se sabe lo que son: el buscador dice que se puede escribir ahi, nada mas.")
                 .font(.caption2).foregroundStyle(.secondary)
-            ForEach(utiles.prefix(40)) { s in
+            ForEach(Array(utiles.prefix(40))) { s in
                 Button {
                     superficieElegida = s
                     confirmarSuperficie = true
@@ -249,11 +249,10 @@ struct TweaksView: View {
                             // La clase y los formatos, a la vista. La fila solo ponia el nombre
                             // de la app, asi que una carpeta sin clasificar y una reconocida se
                             // veian igual. Y si no hay PNG ni JPEG no hay nada que componer.
-                            Text(s.clase == .tematizable
-                                 ? s.tipos
-                                 : "SIN CLASIFICAR · \(s.tipos)")
+                            let reconocida = s.clase == .tematizable
+                            Text(reconocida ? s.tipos : "SIN CLASIFICAR - " + s.tipos)
                                 .font(.system(size: 8))
-                                .foregroundStyle(s.clase == .tematizable ? .secondary : .orange)
+                                .foregroundStyle(reconocida ? Color.secondary : Color.orange)
                         }
                         Spacer()
                         Text("\(s.ficheros)").font(.caption2).foregroundStyle(.secondary)
