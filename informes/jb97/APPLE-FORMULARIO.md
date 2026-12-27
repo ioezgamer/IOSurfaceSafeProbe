@@ -179,7 +179,21 @@ The device remains on iOS 27.0 (24A437) and is available for any further verific
 No tenés un PoC funcional — el fallo nunca se disparó en el aparato, el análisis es estático.
 Marcar "Yes" sin adjuntar un exploit que funcione sería falso.
 
-Texto para la explicación:
+**Este campo también tiene límite de caracteres.** Usá la que te acepte.
+
+Corta (95 caracteres):
+
+```
+Static analysis only; the only test device is non-restorable, so the fault was never triggered.
+```
+
+Media (182 caracteres):
+
+```
+Static analysis only, confirmed by diffing 24A437 against the patched 24C69. The sole test device is the researcher's personal, non-restorable iPhone, so the fault was never triggered.
+```
+
+La explicación completa (por si en algún momento hay sitio para ella):
 
 ```
 No functional proof of concept is attached. This issue was identified through static analysis
