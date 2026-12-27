@@ -55,6 +55,73 @@ enum TweakCategory: String, CaseIterable {
 
 // MARK: - Tweak State
 
+/// Riesgo real de cada tweak en un iPhone14,3 (13 Pro Max) con iOS 27.0 y SIN ordenador.
+/// Clasificado contra Nugget, Cowabunga, CowabungaLite, GestaltX, Erosion, Samae, Facet,
+/// mdc0 y hotd0g. Lo que no tiene fuente se marca desconocido, no seguro.
+enum RiesgoTweak: String {
+    case seguro
+    case reversible
+    case peligroso
+    case desconocido
+
+    var etiqueta: String {
+        switch self {
+        case .seguro: return "SEGURO"
+        case .reversible: return "REVERSIBLE"
+        case .peligroso: return "PELIGROSO"
+        case .desconocido: return "SIN IDENTIFICAR"
+        }
+    }
+
+    var explicacion: String {
+        switch self {
+        case .seguro:
+            return "Clave identificada en fuentes externas, el hardware existe, y el peor caso no toca el arranque de la interfaz."
+        case .reversible:
+            return "El hardware NO existe en este modelo, pero es un booleano bien tipado: el fallo esperado se queda en Ajustes y el aparato sigue arrancando, asi que se puede revertir desde la app."
+        case .peligroso:
+            return "Puede romper el arranque de la interfaz. Si SpringBoard no levanta, la app no se abre, y revertir exige que la app se abra. Sin ordenador no hay salida."
+        case .desconocido:
+            return "Esta clave no aparece en NINGUNO de los nueve repos de referencia. No se que escribe ni quien lo lee. No digo que sea peligrosa: digo que nadie puede decir que sea segura."
+        }
+    }
+}
+
+extension GestaltTweak {
+    /// Fuera de esta tabla, desconocido. Es deliberado: lo no clasificado no se presume seguro.
+    static let riesgos: [String: RiesgoTweak] = [
+        // Clave identificada, hardware presente, peor caso fuera del arranque.
+        "boot_chime": .seguro,
+        "tap_to_wake": .seguro,
+        "charge_limit": .seguro,
+        // Hardware ausente, pero booleano bien tipado: el aparato sigue arrancando.
+        "action_button": .reversible,
+        "camera_control": .reversible,
+        "pencil": .reversible,
+        "apple_intelligence": .reversible,
+        // Tocan el arranque de la interfaz, o destruyen una estructura del plist.
+        "dynamic_island": .peligroso,
+        "aod": .peligroso,
+        "stage_manager": .peligroso,
+        "internal_storage": .peligroso,
+        "parallax": .peligroso,
+        "thunderbolt": .peligroso,
+        // Sin fuente que las identifique: promotion, crash_detect, medusa, wifi6e,
+        // 5g_mmwave, uwb, metal_hdr, ringtone_store caen en desconocido por defecto.
+    ]
+
+    var riesgo: RiesgoTweak { Self.riesgos[id] ?? .desconocido }
+
+    /// Estos dos no escriben un booleano: machacan una estructura.
+    /// dynamic_island mete un Int encima de ArtworkTraits, que es un DICCIONARIO
+    /// (ArtworkDeviceIdiom, ArtworkDeviceScaleFactor, CompatibleDeviceFallback...), y lo
+    /// leen CoreUI y SpringBoard al levantar la interfaz.
+    /// aod escribe solo UNA de las dos claves que Nugget y Erosion escriben siempre juntas
+    /// (falta DeviceSupportsAlwaysOnTime), dejando un estado a medias sobre un panel que
+    /// no baja de 10Hz. Se bloquean a nivel de escritura, no solo con un aviso.
+    var destruyeEstructura: Bool { id == "dynamic_island" || id == "aod" }
+}
+
 struct TweakState: Identifiable {
     let id: String
     var currentValue: Any?
@@ -536,7 +603,12 @@ class GestaltManager: ObservableObject {
 
             // Step 1: Write all enabled tweaks to CacheExtra (backward compat)
             var writeCount = 0
+            var bloqueados: [String] = []
             for state in toWrite {
+                if state.tweak.destruyeEstructura {
+                    bloqueados.append(state.tweak.name)
+                    continue
+                }
                 if let val = state.currentValue {
                     extra[state.tweak.key] = val
                     if let alt = state.tweak.extraKey {
@@ -573,9 +645,15 @@ class GestaltManager: ObservableObject {
                 chflags(path, 0)
                 try (outputData as NSData).write(toFile: path, options: .atomic)
 
-                let immRet = chflags(path, UInt32(UF_IMMUTABLE))
-                let immOk = immRet == 0
-                DispatchQueue.main.async { self.isImmutable = immOk }
+                // NO se marca inmutable aqui. Antes esta linea era
+                //     chflags(path, UInt32(UF_IMMUTABLE))
+                // y dejaba el plist bloqueado en CADA aplicacion, sin pedirlo. Esa es la
+                // combinacion que no tiene salida sin ordenador: si el plist queda mal Y
+                // ademas inmutable, no se puede corregir ni borrar, porque quitar la marca
+                // exige que la app arranque, que exige que el aparato arranque.
+                // El chflags(path, 0) de arriba se queda: aplicar DESBLOQUEA, que es la
+                // direccion segura. Bloquear es ahora solo el boton deliberado setImmutable().
+                DispatchQueue.main.async { self.isImmutable = false }
 
                 // Verify
                 var verified = 0

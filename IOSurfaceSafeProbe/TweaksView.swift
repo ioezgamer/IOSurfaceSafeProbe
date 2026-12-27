@@ -112,7 +112,7 @@ struct TweaksView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Modifica la cache de MobileGestalt. Guarda copia de seguridad, reescribe el plist entero y hace falta reiniciar.\n\nESTE AVISO ESTABA MAL Y SE HA CORREGIDO: decia que aplicar marca el plist como inmutable. NO lo hace. Comprobado en el codigo: applyChanges() llama a writeGestalt(), que concede, respalda y escribe, y no toca chflags en ningun punto. Lo inmutable es un boton aparte, el de Bloquear plist, que hay que pulsar a proposito.\n\nLO QUE SI ES VERDAD: el riesgo de bucle de arranque depende de QUE clave actives, no de aplicar. Activar hardware que este aparato no tiene (un 13 Pro Max no lleva Dynamic Island, ni boton de accion, ni Camera Control, ni pantalla siempre activa) es el caso que rompe arranques. Sin ordenador eso no se recupera. Hasta que cada clave este clasificada una por una, aplica solo las que no finjan hardware ausente.")
+                Text("Modifica la cache de MobileGestalt. Reescribe el plist entero y hace falta reiniciar.\n\nCORRECCION IMPORTANTE: en una version anterior dije que aplicar NO marcaba el plist como inmutable. ERA FALSO. writeGestalt hacia chflags(path, UF_IMMUTABLE) justo despues de escribir, en CADA aplicacion. Ya esta quitado: ahora aplicar DESBLOQUEA el fichero, y bloquearlo es solo el boton deliberado. Si aplicaste algun tweak con una version anterior, el plist quedo inmutable; esta version lo desbloquea al aplicar de nuevo.\n\nCADA TWEAK LLEVA AHORA SU ETIQUETA DE RIESGO, sacada de comparar las 21 claves contra Nugget, Cowabunga, GestaltX, Erosion, Samae, Facet, mdc0 y hotd0g: 3 SEGURO, 4 REVERSIBLE, 6 PELIGROSO y 8 SIN IDENTIFICAR. Esas 8 no aparecen en ningun repo conocido: nadie puede decir que escriben.\n\nDOS ESTAN BLOQUEADOS A NIVEL DE ESCRITURA, no solo avisados. Dynamic Island mete un entero encima de ArtworkTraits, que es un DICCIONARIO que leen CoreUI y SpringBoard al levantar la interfaz. Always On Display escribe solo una de las dos claves que van siempre juntas. Esos dos no se escriben aunque los actives.\n\nY EL RESPALDO NO ES UNA RED: el .cachewipe-backup es un fichero inventado por esta app. iOS no sabe que existe y no lo restaura al arrancar. Solo sirve si el aparato ya arranca.")
             }
             .confirmationDialog("Restore Backup?", isPresented: $showRestoreConfirm, titleVisibility: .visible) {
                 Button("Restore Original", role: .destructive) {
@@ -984,6 +984,26 @@ struct TweaksView: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
+    private func colorRiesgo(_ r: RiesgoTweak) -> Color {
+        switch r {
+        case .seguro: return .green
+        case .reversible: return .yellow
+        case .peligroso: return .red
+        case .desconocido: return .orange
+        }
+    }
+
+    /// La etiqueta va junto al nombre, no escondida en un dialogo: es lo primero
+    /// que hay que ver antes de tocar el interruptor.
+    private func etiquetaRiesgo(_ r: RiesgoTweak) -> some View {
+        Text(r.etiqueta)
+            .font(.system(size: 8, weight: .bold))
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(colorRiesgo(r).opacity(0.22))
+            .foregroundStyle(colorRiesgo(r))
+            .clipShape(Capsule())
+    }
+
     @ViewBuilder
     private func tweakRow(state: TweakState) -> some View {
         if let idx = gestalt.tweakStates.firstIndex(where: { $0.id == state.id }) {
@@ -993,6 +1013,7 @@ struct TweaksView: View {
                         HStack(spacing: 6) {
                             Text(state.tweak.name)
                                 .font(.system(.body, weight: .medium))
+                            etiquetaRiesgo(state.tweak.riesgo)
                             if state.isModified {
                                 Image(systemName: "circle.fill")
                                     .font(.system(size: 6))
@@ -1002,6 +1023,12 @@ struct TweaksView: View {
                         Text(state.tweak.description)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(state.tweak.destruyeEstructura
+                             ? "BLOQUEADO: no se escribe aunque lo actives. " + state.tweak.riesgo.explicacion
+                             : state.tweak.riesgo.explicacion)
+                            .font(.caption2)
+                            .foregroundStyle(colorRiesgo(state.tweak.riesgo))
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
