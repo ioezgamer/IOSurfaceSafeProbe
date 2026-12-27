@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import PhotosUI
 
 struct TweaksView: View {
     @StateObject private var gestalt = GestaltManager.shared
@@ -10,6 +11,8 @@ struct TweaksView: View {
     @StateObject private var pf = PrefsProbe()
     @StateObject private var lz = LanzamientoTheme()
     @State private var confirmarLZ = false
+    @State private var confirmarLZTodas = false
+    @State private var fotoItem: PhotosPickerItem?
     @State private var confirmarMK = false
     @State private var confirmarGP = false
     @State private var confirmarRevertirGP = false
@@ -201,6 +204,40 @@ struct TweaksView: View {
         .padding()
         .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 12))
+        // Carga la foto elegida. Se reescala a 2048 de lado mayor: las fotos de 48 Mpx de este
+        // aparato se recortan igual de bien a una instantanea y ocupan la decima parte en memoria,
+        // que importa cuando se componen 62 apps seguidas.
+        .onChange(of: fotoItem) { _, nuevo in
+            guard let nuevo else { return }
+            Task {
+                guard let datos = try? await nuevo.loadTransferable(type: Data.self),
+                      let img = UIImage(data: datos) else { return }
+                let lado = max(img.size.width, img.size.height)
+                let f: UIImage
+                if lado > 2048 {
+                    let e = 2048 / lado
+                    let tam = CGSize(width: img.size.width * e, height: img.size.height * e)
+                    let fmt = UIGraphicsImageRendererFormat.default()
+                    fmt.scale = 1
+                    f = UIGraphicsImageRenderer(size: tam, format: fmt).image { _ in
+                        img.draw(in: CGRect(origin: .zero, size: tam))
+                    }
+                } else {
+                    f = img
+                }
+                await MainActor.run {
+                    lz.foto = f
+                    if lz.modo == .color { lz.modo = .foto }
+                }
+            }
+        }
+        .confirmationDialog("Ponerlo en TODAS las apps?",
+                            isPresented: $confirmarLZTodas, titleVisibility: .visible) {
+            Button("Si, en las \(lz.apps.count)", role: .destructive) { lz.aplicarATodas() }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Va una por una, guardando copia de cada original antes de tocarlo, y PARA en cuanto una falle: las que queden detras se quedan como estan. Cada app conserva su copia y se devuelve desde su propia tarjeta.\n\nEsto es lo que convierte el apartado en un tema: abras la app que abras, se ve lo tuyo. Tarda un rato, son muchos megabytes.\n\nSi algo va MUY mal quien lee estos ficheros es SpringBoard, y lo peor seria un bucle de respring que sin ordenador no se recupera. Prueba primero en una sola app, comprueba que abre bien, y solo entonces pon el tema entero.")
+        }
         .confirmationDialog("Cambiar la imagen de lanzamiento?",
                             isPresented: $confirmarLZ, titleVisibility: .visible) {
             Button("Cambiar \(lz.elegida?.id ?? "")", role: .destructive) {
@@ -212,7 +249,44 @@ struct TweaksView: View {
         }
     }
 
+    /// Los mandos del tema. Separado de lanzamientoControles porque ese bloque ya rozaba el
+    /// limite de diez hijos que acepta un ViewBuilder.
     @ViewBuilder
+    private var temaControles: some View {
+        Picker("Modo", selection: $lz.modo) {
+            ForEach(LanzamientoTheme.Modo.allCases) { m in Text(m.titulo).tag(m) }
+        }
+        .pickerStyle(.segmented)
+
+        if lz.modo == .color {
+            ColorPicker("Color", selection: $lz.color)
+            Toggle("Degradado", isOn: $lz.degradado).font(.caption)
+        } else {
+            HStack(spacing: 10) {
+                if let f = lz.foto {
+                    Image(uiImage: f).resizable().aspectRatio(contentMode: .fill)
+                        .frame(width: 54, height: 54).clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                } else {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(Color(.tertiarySystemGroupedBackground))
+                        .frame(width: 54, height: 54)
+                        .overlay(Image(systemName: "photo").foregroundStyle(.secondary))
+                }
+                PhotosPicker(selection: $fotoItem, matching: .images) {
+                    Text(lz.foto == nil ? "Elegir una foto" : "Cambiar la foto")
+                        .frame(maxWidth: .infinity).padding(.vertical, 9)
+                }
+                .buttonStyle(.bordered)
+            }
+            if lz.modo == .rotulo {
+                ColorPicker("Color de fondo (si no hay foto)", selection: $lz.color)
+                Text("El nombre de cada app se escribe abajo. Es lo que hace que las 62 se vean como un tema y no como 62 fondos sueltos.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private var lanzamientoControles: some View {
         Picker("App", selection: Binding(
             get: { lz.elegida?.id ?? "" },
@@ -238,8 +312,16 @@ struct TweaksView: View {
             }
             .font(.caption)
 
-            ColorPicker("Color", selection: $lz.color)
-            Toggle("Degradado", isOn: $lz.degradado).font(.caption)
+            temaControles
+
+            Button { confirmarLZTodas = true } label: {
+                Text("Poner este tema en las \(lz.apps.count) apps")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.purple)
+            .disabled(lz.trabajando || (lz.modo != .color && lz.foto == nil))
 
             Button { confirmarLZ = true } label: {
                 Text("Cambiar la imagen de \(a.id)")

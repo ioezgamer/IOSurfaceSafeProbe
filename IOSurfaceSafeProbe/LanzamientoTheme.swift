@@ -50,6 +50,23 @@ final class LanzamientoTheme: ObservableObject {
     @Published private(set) var progreso = 0.0
     @Published var elegida: App? = nil
     @Published var color: Color = .indigo
+    /// La foto que el usuario elige de su carrete. Es lo que convierte esto en un tema de
+    /// verdad y no en un tinte: lo que se ve al abrir CUALQUIER app pasa a ser tu imagen.
+    @Published var foto: UIImage?
+    /// Como se compone la imagen final.
+    @Published var modo: Modo = .color
+
+    enum Modo: String, CaseIterable, Identifiable {
+        case color, foto, rotulo
+        var id: String { rawValue }
+        var titulo: String {
+            switch self {
+            case .color:  return "Color"
+            case .foto:   return "Tu foto"
+            case .rotulo: return "Con el nombre"
+            }
+        }
+    }
     @Published var degradado = true
 
     private var respaldoBase: String {
@@ -142,13 +159,49 @@ final class LanzamientoTheme: ObservableObject {
         }
     }
 
-    private func pintar(_ w: Int, _ h: Int, _ c: UIColor) -> Data? {
+    /// Recorta la foto para LLENAR el destino sin deformarla (aspect fill). Un reescalado a
+    /// secas dejaria la cara de tu foto estirada, porque cada app tiene su propio tamano de
+    /// instantanea y ninguno coincide con el de la camara.
+    private func dibujarLlenando(_ foto: UIImage, en r: CGRect, _ ctx: CGContext) {
+        guard let cg = foto.cgImage else { return }
+        let fw = CGFloat(cg.width), fh = CGFloat(cg.height)
+        guard fw > 0, fh > 0 else { return }
+        let escala = max(r.width / fw, r.height / fh)
+        let dw = fw * escala, dh = fh * escala
+        let destino = CGRect(x: r.midX - dw / 2, y: r.midY - dh / 2, width: dw, height: dh)
+        ctx.saveGState()
+        // El sistema de coordenadas de CoreGraphics tiene el origen abajo; sin este volteo la
+        // foto sale del reves.
+        ctx.translateBy(x: 0, y: r.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(cg, in: CGRect(x: destino.minX, y: r.height - destino.maxY,
+                                width: destino.width, height: destino.height))
+        ctx.restoreGState()
+    }
+
+    /// Un velo oscuro de abajo arriba. Sin el, el nombre de la app no se lee sobre una foto
+    /// clara, y la imagen compite con los iconos del sistema.
+    private func velo(_ r: CGRect, _ ctx: CGContext, fuerza: CGFloat) {
+        guard let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                 colors: [UIColor.black.withAlphaComponent(0).cgColor,
+                                          UIColor.black.withAlphaComponent(fuerza).cgColor] as CFArray,
+                                 locations: [0, 1]) else { return }
+        ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: r.height * 0.35),
+                               end: CGPoint(x: 0, y: r.height), options: [])
+    }
+
+    private func pintar(_ w: Int, _ h: Int, _ c: UIColor, rotulo: String? = nil) -> Data? {
         let r = CGRect(x: 0, y: 0, width: w, height: h)
         let fmt = UIGraphicsImageRendererFormat.default()
         fmt.scale = 1
         fmt.opaque = true
         let img = UIGraphicsImageRenderer(size: r.size, format: fmt).image { ctx in
-            if degradado {
+            // La foto va primero y de fondo; lo demas se dibuja encima.
+            if modo != .color, let f = foto {
+                c.setFill(); ctx.fill(r)            // por si la foto no cubriera
+                dibujarLlenando(f, en: r, ctx.cgContext)
+                velo(r, ctx.cgContext, fuerza: modo == .rotulo ? 0.72 : 0.25)
+            } else if degradado {
                 var hh: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
                 c.getHue(&hh, saturation: &s, brightness: &b, alpha: &a)
                 let abajo = UIColor(hue: hh, saturation: min(1, s * 1.1),
@@ -162,12 +215,105 @@ final class LanzamientoTheme: ObservableObject {
                 c.setFill()
                 ctx.fill(r)
             }
+
+            // El nombre de la app, abajo. Es lo que hace que las 62 apps se vean como UN tema
+            // y no como 62 fondos sueltos.
+            if modo == .rotulo, let texto = rotulo, !texto.isEmpty {
+                if foto == nil { velo(r, ctx.cgContext, fuerza: 0.5) }
+                let cuerpo = max(22, min(CGFloat(w) * 0.085, CGFloat(h) * 0.07))
+                let par = NSMutableParagraphStyle()
+                par.alignment = .center
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: cuerpo, weight: .semibold),
+                    .foregroundColor: UIColor.white,
+                    .paragraphStyle: par,
+                ]
+                let ns = texto as NSString
+                let ancho = r.width * 0.86
+                let caja = ns.boundingRect(
+                    with: CGSize(width: ancho, height: r.height),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    attributes: attrs, context: nil)
+                ns.draw(with: CGRect(x: r.midX - ancho / 2,
+                                     y: r.height - caja.height - r.height * 0.11,
+                                     width: ancho, height: caja.height),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading],
+                        attributes: attrs, context: nil)
+            }
         }
         return img.pngData()
     }
 
+    /// "com.burbn.instagram" -> "Instagram". Del bundle id se queda con el ultimo tramo, que
+    /// es el nombre del producto, y lo deja presentable. No es el nombre real de la app (ese
+    /// vive en el Info.plist del bundle, que no se alcanza), pero acierta en la gran mayoria.
+    nonisolated static func nombreLegible(_ bundle: String) -> String {
+        var ultimo = bundle.split(separator: ".").last.map(String.init) ?? bundle
+        // Sufijos de proyecto que no aportan: "-iOS", "App", "2".
+        for s in ["-iOS", "-ios", "iOS", "App"] where ultimo.count > s.count + 2 && ultimo.hasSuffix(s) {
+            ultimo = String(ultimo.dropLast(s.count))
+        }
+        // camelCase y guiones a palabras separadas.
+        var fuera = ""
+        for (i, ch) in ultimo.enumerated() {
+            if ch == "-" || ch == "_" { fuera.append(" "); continue }
+            if i > 0, ch.isUppercase, let prev = fuera.last, prev.isLowercase { fuera.append(" ") }
+            fuera.append(ch)
+        }
+        fuera = fuera.trimmingCharacters(in: .whitespaces)
+        guard let p = fuera.first else { return bundle }
+        return p.uppercased() + fuera.dropFirst()
+    }
+
+    /// Aplica el tema a TODAS las apps, una tras otra. Es lo que convierte esto en un tema y no
+    /// en un retoque: abras la app que abras, se ve lo tuyo.
+    ///
+    /// Va en serie y no en paralelo a proposito: cada aplicacion copia los originales antes de
+    /// tocarlos, y si algo va mal se para en la que falle en vez de dejar 62 a medias. Lento, y
+    /// asi tiene que ser.
+    func aplicarATodas() {
+        guard !trabajando else { return }
+        let lista = apps.filter { a in a.imagenes.contains { $0.esAAPL && $0.ancho > 0 } }
+        guard !lista.isEmpty else {
+            mensaje = "Ninguna app con imagen utilizable. No se toca nada."
+            return
+        }
+        trabajando = true
+        Task { @MainActor in
+            var hechas = 0
+            var paradaEn: String?
+            for (i, a) in lista.enumerated() {
+                mensaje = "Poniendo el tema: \(i + 1) de \(lista.count) (\(Self.nombreLegible(a.id)))..."
+                // Un respiro para que la interfaz pinte el progreso. Sin esto, 62 apps a varios
+                // megabytes de PNG cada una dejan la pantalla congelada y parece que se colgo.
+                try? await Task.sleep(nanoseconds: 1_000_000)
+                aplicarSincrono(a)
+                if ultimaFallo { paradaEn = a.id; break }
+                hechas += 1
+            }
+            if let p = paradaEn {
+                mensaje = "Tema puesto en \(hechas) apps. Se PARO en \(Self.nombreLegible(p)): "
+                        + "las demas quedan como estaban. Sus originales siguen copiados."
+            } else {
+                mensaje = "Tema puesto en \(hechas) apps. Abre cualquiera para verlo. "
+                        + "Cada una guarda su original y se puede devolver."
+            }
+            trabajando = false
+        }
+    }
+
+    /// Marca si la ultima aplicacion fallo, para que aplicarATodas() sepa si parar.
+    private var ultimaFallo = false
+
     func aplicar(_ app: App) {
         guard !trabajando else { return }
+        aplicarSincrono(app)
+    }
+
+    /// El nucleo. Sin el guard de `trabajando` para que aplicarATodas() pueda encadenarlo sin
+    /// soltar la bandera entre app y app.
+    private func aplicarSincrono(_ app: App) {
+        ultimaFallo = true            // pesimista: solo se baja al terminar bien
         let utiles = app.imagenes.filter { $0.esAAPL && $0.ancho > 0 }
         guard !utiles.isEmpty else {
             mensaje = "Ninguna imagen con cabecera AAPL legible. No se toca nada."
@@ -213,7 +359,8 @@ final class LanzamientoTheme: ObservableObject {
             // De paso, un fichero que ya no sea AAPL se cae solo por aqui.
             guard let actual = fm.contents(atPath: im.id),
                   let (w, h) = Self.medidas(actual) else { fallos.append(im.nombre); continue }
-            guard let png = pintar(w, h, c), Self.esPNG(png) else {
+            guard let png = pintar(w, h, c, rotulo: Self.nombreLegible(app.id)),
+                  Self.esPNG(png) else {
                 fallos.append(im.nombre); continue
             }
 
@@ -253,6 +400,7 @@ final class LanzamientoTheme: ObservableObject {
         }
 
         trabajando = false
+        ultimaFallo = (hechas == 0)
         if hechas == 0 {
             mensaje = "No se cambio ninguna imagen. \(fallos.count) fallaron. La copia se conserva."
         } else if fallos.isEmpty {
