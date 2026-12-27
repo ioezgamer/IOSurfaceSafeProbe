@@ -29,14 +29,22 @@ Unchecked plane-ID write in AppleH11ANEInterface HWX property dispatcher (proper
 
 ## 4. What is required to reproduce this issue?
 
-```
-An iPhone 13 Pro Max (iPhone14,3) running iOS 27.0 (build 24A437), or alternatively the
-kernelcache extracted from iPhone14,3_27.0_24A437_Restore.ipsw and an arm64 disassembler.
+**Este campo tiene límite de caracteres.** Usá la versión que te acepte.
 
-This finding is the result of static analysis of the shipped kernelcache. The unchecked store
-was NOT triggered on the device; the report documents the code path and its comparison against
-the patched build (24C69), where Apple has already added the missing bounds check.
+Corta (93 caracteres):
+
 ```
+iPhone14,3 on iOS 27.0 (24A437), or its kernelcache from the IPSW plus an arm64 disassembler.
+```
+
+Media (178 caracteres):
+
+```
+iPhone14,3 on iOS 27.0 (24A437), or the kernelcache from iPhone14,3_27.0_24A437_Restore.ipsw and an arm64 disassembler. Static analysis only; the store was not triggered on device.
+```
+
+La aclaración completa sobre el análisis estático ya está dentro del Detailed description,
+así que no se pierde información al usar la versión corta.
 
 ---
 
