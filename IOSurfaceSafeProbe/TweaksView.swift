@@ -6,6 +6,7 @@ struct TweaksView: View {
     @StateObject private var gp = GlobalPrefsManager()
     @StateObject private var mk = MarcadorTheme()
     @StateObject private var br = BarridoContenedores()
+    @StateObject private var pf = PrefsProbe()
     @State private var confirmarMK = false
     @State private var confirmarGP = false
     @State private var confirmarRevertirGP = false
@@ -32,6 +33,7 @@ struct TweaksView: View {
                     globalPrefsCard
                     springboardCard
                     barridoCard
+                    prefsCard
                     headerCard
                     diagnosticCard
                     if gestalt.gestaltAccessible {
@@ -161,6 +163,60 @@ struct TweaksView: View {
     // Unica via de personalizacion de esta pantalla que esta soportada del todo por Apple:
     // no depende de ningun fallo y no se rompe cuando Apple parchea nada. Va la primera, y
     // separada de la de MobileGestalt, porque son cosas distintas: gestalt NO toca iconos.
+    /// Las apps que tienen preferencias con algo dentro. Es lo que queda tras cerrarse los
+    /// demas caminos, y es el mismo perfil de riesgo que el teclado: lo lee solo su app.
+    private var conPrefs: [(String, String)] {
+        br.apps.compactMap { a in
+            guard a.id != "sin identificar",
+                  a.rutas.contains(where: { $0.id == "Library/Preferences" && $0.entradas > 0 })
+            else { return nil }
+            return (a.id, a.ruta)
+        }
+    }
+
+    private var prefsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Preferencias por app", systemImage: "slider.horizontal.3")
+                    .font(.headline)
+                Spacer()
+                if pf.corriendo { ProgressView() }
+            }
+
+            Text("Es lo que queda. El arte de lanzamiento no se toca (los .ktx miden todos 3981336 bytes exactos y su descripcion vive en una ruta con -6, y quien los lee es SpringBoard); la cache de iconos concede pero esta vacia; las 109 PNG eran fotos de contacto de WhatsApp. Las preferencias las lee SOLO su app, igual que el teclado. Esto solo las LEE.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            if pf.corriendo {
+                ProgressView(value: pf.progreso)
+                Text(pf.estado).font(.caption2).foregroundStyle(.secondary)
+            } else if !pf.estado.isEmpty {
+                Text(pf.estado).font(.caption).foregroundStyle(.secondary)
+            }
+
+            if !pf.informe.isEmpty {
+                DisclosureGroup("Claves y valores (copiable)") {
+                    Text(pf.informe)
+                        .font(.system(size: 9, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.caption)
+            }
+
+            Button { pf.mirar(conPrefs) } label: {
+                Text(conPrefs.isEmpty ? "Hace falta el barrido primero"
+                                      : "Leer las preferencias de \(conPrefs.count) apps")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(pf.corriendo || conPrefs.isEmpty)
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
     /// Barrido: que hay dentro de las hojas de contenedor que si se conceden.
     private var barridoCard: some View {
         VStack(alignment: .leading, spacing: 12) {
