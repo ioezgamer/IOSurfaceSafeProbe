@@ -47,10 +47,18 @@ iterator returns a packed 64-bit word: property ID in bits 0–31, value in bits
 
 ```
 ; Command iterator call site
-0xfffffff008a42948   bl    0xfffffff008a40f2c    ; returns packed (propID | value<<32)
-0xfffffff008a4294c   mov   x23, x0              ; x23 = property ID (bits 0-31)
-0xfffffff008a42950   lsr   x22, x0, #0x20       ; x22 = value (bits 32-63)
+0xfffffff008a426f4   ldr   x22, [sp, #0x58]
+0xfffffff008a426f8   mov   x0, x22
+0xfffffff008a426fc   bl    0xfffffff008a3fdf0    ; returns packed (propID | value<<32)
+0xfffffff008a42700   mov   x23, x0              ; x23 = property ID (bits 0-31)
+0xfffffff008a42704   lsr   x22, x0, #0x20       ; x22 = value (bits 32-63)
+0xfffffff008a42708   cmp   w23, #0x624          ; entry to the property dispatch tree
+0xfffffff008a4270c   b.le  0xfffffff008a42758
 ```
+
+`lsr x22, x0, #0x20` occurs exactly three times in this kext's `__TEXT_EXEC`
+(`0xfffffff00896b42c`, `0xfffffff0089ce928`, `0xfffffff008a42704`); only the third is paired with
+`mov x23, x0` and feeds the property dispatch tree.
 
 Property `0x581` is dispatched to a handler that stores `w22` (the attacker-controlled value)
 without any bounds check:
@@ -104,6 +112,12 @@ from `ZinRtDeserializeUtil::HandleOperationCommand(...)`.
 kext's `__TEXT_EXEC` for build `24C69` confirms that exactly **one branch** in the entire kext
 reaches the reject target — the newly added `cbnz`. This was verified by static analysis of the
 kernelcache binary.
+
+The `24A437` disassembly in this report was re-verified against the kernelcache named above
+immediately before submission. The `24C69` disassembly was measured during the original
+comparison; that kernelcache is no longer retained locally, so those four instruction addresses
+are reported as originally measured rather than re-confirmed. The IPSW is available at Apple's
+CDN for independent verification.
 
 ---
 
