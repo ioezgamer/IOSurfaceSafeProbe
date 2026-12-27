@@ -180,6 +180,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create dualsync-v3.3.2 DualSync32.ipa --target "$GITHUB_SHA" --prerelease --title 'DualSync 3.2' --notes 'Prueba de rutas A2DP y reproductor local. Sin MediaDevice ni extensiones. No habilita dos salidas Bluetooth ni captura otras apps. Requiere firma.'
-          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GH_REPO/releases/download/dualsync-v3.3.2/DualSync32.ipa" -o check.ipa
+          gh release create dualsync-v3.2.0 DualSync32.ipa --target "$GITHUB_SHA" --prerelease --title 'DualSync 3.2' --notes 'Prueba de rutas A2DP y reproductor local. Sin MediaDevice ni extensiones. No habilita dos salidas Bluetooth ni captura otras apps. Requiere firma.'
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GH_REPO/releases/download/dualsync-v3.2.0/DualSync32.ipa" -o check.ipa
           cmp DualSync32.ipa check.ipa
