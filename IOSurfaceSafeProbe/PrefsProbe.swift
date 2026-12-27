@@ -42,6 +42,10 @@ final class PrefsProbe: ObservableObject {
     @Published private(set) var progreso = 0.0
     @Published private(set) var estado = ""
     @Published private(set) var informe = ""
+    /// Informe aparte para las banderas de funcion: las que viven DENTRO de un diccionario
+    /// anidado, como el FeatureFlagsDict de Adobe, que el informe normal resume como
+    /// "2987 claves [dict]" sin entrar.
+    @Published private(set) var informeBanderas = ""
 
     /// Nombres de clave cuyo VALOR no se imprime nunca. Este explorador saco a la luz una
     /// contrasena de camara en claro (Dev_password), tokens de notificaciones, el id de una
@@ -97,6 +101,101 @@ final class PrefsProbe: ObservableObject {
         case let a as [Any]:  return ("array", "\(a.count) elementos")
         case let m as [String: Any]: return ("dict", "\(m.count) claves")
         default: return ("?", String(describing: type(of: v)))
+        }
+    }
+
+    /// Recorre un valor anidado y devuelve SOLO las hojas booleanas, con su ruta completa.
+    /// Las banderas de funcion son booleanos; lo demas (cadenas de version, contadores,
+    /// blobs) no sirve para esto y solo estorbaria. Tope para no volcar megabytes.
+    private nonisolated static func hojasBool(_ v: Any, prefijo: String, prof: Int,
+                                              acc: inout [(String, Bool)], tope: Int) {
+        if acc.count >= tope || prof > 4 { return }
+        if let n = v as? NSNumber {
+            let tipo = n.objCType.pointee
+            if tipo == 0x63 || tipo == 0x42 {
+                acc.append((prefijo, n.boolValue))
+            }
+            return
+        }
+        if let d = v as? [String: Any] {
+            for k in d.keys.sorted() {
+                if acc.count >= tope { return }
+                hojasBool(d[k]!, prefijo: prefijo.isEmpty ? k : prefijo + "." + k,
+                          prof: prof + 1, acc: &acc, tope: tope)
+            }
+            return
+        }
+        if let a = v as? [Any] {
+            for (i, e) in a.enumerated() {
+                if acc.count >= tope { return }
+                hojasBool(e, prefijo: "\(prefijo)[\(i)]", prof: prof + 1, acc: &acc, tope: tope)
+            }
+        }
+    }
+
+    /// Busca diccionarios anidados con muchas entradas y vuelca las banderas booleanas de
+    /// dentro. Es lo que hacia falta para ver el FeatureFlagsDict de Adobe, que el informe
+    /// normal solo contaba.
+    func mirarBanderas(_ apps: [(String, String)]) {
+        guard !corriendo else { return }
+        guard !apps.isEmpty else {
+            estado = "Primero hay que correr el barrido."
+            return
+        }
+        corriendo = true
+        progreso = 0
+        estado = "Buscando banderas de funcion..."
+
+        Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            let topePorDict = 4000
+            var txt = "BANDERAS DE FUNCION (booleanos dentro de diccionarios anidados)\n"
+            txt += "Solo se LEE. Los nombres que parecen secretos salen tapados.\n"
+            var dictsHallados = 0, banderasTotal = 0
+
+            for (i, par) in apps.enumerated() {
+                if i % 10 == 0 {
+                    let pct = Double(i) / Double(apps.count)
+                    let hechas = i, n = apps.count
+                    Task { @MainActor in
+                        self.progreso = pct
+                        self.estado = "App \(hechas) de \(n)"
+                    }
+                }
+                let dir = par.1 + "/Library/Preferences"
+                guard wq_grant(dir) else { continue }
+                guard let hijos = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+                var bloque = ""
+                for h in hijos.sorted() where h.hasSuffix(".plist") {
+                    guard let d = fm.contents(atPath: dir + "/" + h),
+                          let pl = (try? PropertyListSerialization.propertyList(
+                                from: d, options: [], format: nil)) as? [String: Any] else { continue }
+                    for k in pl.keys.sorted() {
+                        guard let dic = pl[k] as? [String: Any], dic.count >= 20 else { continue }
+                        var acc: [(String, Bool)] = []
+                        Self.hojasBool(dic, prefijo: "", prof: 0, acc: &acc, tope: topePorDict)
+                        guard !acc.isEmpty else { continue }
+                        dictsHallados += 1
+                        banderasTotal += acc.count
+                        let si = acc.filter { $0.1 }.count
+                        bloque += "  \(h) -> \(k)\n"
+                        bloque += "    \(dic.count) entradas, \(acc.count) booleanos (\(si) en true, \(acc.count - si) en false)\n"
+                        for (ruta, val) in acc {
+                            let nombre = Self.pareceSecreto(ruta, ruta) ? Self.tapar(ruta) : ruta
+                            bloque += "      \(val ? "SI " : "no ") \(nombre)\n"
+                        }
+                    }
+                }
+                if !bloque.isEmpty { txt += "\n\(par.0)\n" + bloque }
+            }
+
+            let resumen = "\(dictsHallados) diccionarios con banderas, \(banderasTotal) booleanos dentro."
+            await MainActor.run { [txt, resumen] in
+                self.informeBanderas = txt.hasSuffix("tapados.\n") ? txt + "\nNo se encontro ninguno." : txt
+                self.corriendo = false
+                self.progreso = 1
+                self.estado = resumen
+            }
         }
     }
 

@@ -299,6 +299,19 @@ struct TweaksView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(pf.corriendo || conPrefs.isEmpty)
+
+            // Las banderas de funcion viven DENTRO de diccionarios anidados, que el informe
+            // normal solo cuenta ("2987 claves [dict]"). Esto entra en ellos.
+            Button { pf.mirarBanderas(conPrefs) } label: {
+                Text("Banderas de funcion (entrar en los diccionarios)")
+                    .frame(maxWidth: .infinity).padding(.vertical, 8)
+            }
+            .buttonStyle(.bordered)
+            .disabled(pf.corriendo || conPrefs.isEmpty)
+
+            if !pf.informeBanderas.isEmpty {
+                bloqueCopiable(pf.informeBanderas, titulo: "Banderas")
+            }
         }
         .padding()
         .background(Color(.secondarySystemGroupedBackground))
@@ -309,6 +322,30 @@ struct TweaksView: View {
     /// DisclosureGroup, y SwiftUI reservaba el alto del contenido aunque estuviera
     /// plegado: de ahi el hueco negro enorme. Ahora se muestra un trozo con alto fijo
     /// y el resto se copia al portapapeles.
+    @ViewBuilder
+    private func bloqueCopiable(_ texto: String, titulo: String) -> some View {
+        let lineas = texto.split(separator: "\n", omittingEmptySubsequences: false)
+        let tope = 300
+        HStack {
+            Text("\(titulo): \(lineas.count) lineas").font(.caption2).foregroundStyle(.secondary)
+            Spacer()
+            Button("Copiar") { UIPasteboard.general.string = texto }.font(.caption)
+        }
+        ScrollView {
+            Text(lineas.prefix(tope).joined(separator: "\n"))
+                .font(.system(size: 9, design: .monospaced))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(height: 260)
+        .background(Color(.tertiarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        if lineas.count > tope {
+            Text("Se ven las primeras \(tope). Copiar lleva las \(lineas.count).")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
     @ViewBuilder
     private var prefsInforme: some View {
         let lineas = pf.informe.split(separator: "\n", omittingEmptySubsequences: false)
