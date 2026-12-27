@@ -279,6 +279,17 @@ struct TweaksView: View {
                 }
                 .buttonStyle(.bordered)
             }
+
+            Picker("Encaje", selection: $lz.encajar) {
+                Text("Entera").tag(true)
+                Text("Llenar").tag(false)
+            }
+            .pickerStyle(.segmented)
+            Text(lz.encajar
+                 ? "La foto ENTERA, centrada, con un fondo desenfocado sacado de ella misma. Para logos y fotos cuadradas."
+                 : "La foto LLENA la pantalla y se recorta por los lados. Para fotos verticales de movil.")
+                .font(.caption2).foregroundStyle(.secondary)
+
             if lz.modo == .rotulo {
                 ColorPicker("Color de fondo (si no hay foto)", selection: $lz.color)
                 Text("El nombre de cada app se escribe abajo. Es lo que hace que las 62 se vean como un tema y no como 62 fondos sueltos.")

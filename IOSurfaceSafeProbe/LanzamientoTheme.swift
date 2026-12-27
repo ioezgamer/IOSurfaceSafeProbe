@@ -25,6 +25,8 @@ import SwiftUI
 import UIKit
 import Foundation
 import Darwin
+import CoreImage
+import CoreImage.CIFilterBuiltins
 
 @MainActor
 final class LanzamientoTheme: ObservableObject {
@@ -55,6 +57,10 @@ final class LanzamientoTheme: ObservableObject {
     @Published var foto: UIImage?
     /// Como se compone la imagen final.
     @Published var modo: Modo = .color
+    /// Si la foto se ENCAJA entera (con fondo desenfocado detras) o LLENA recortando.
+    /// Encajar por defecto: la primera prueba real fue un logo cuadrado sobre una instantanea
+    /// de 9:19.5, y llenar se comio los lados hasta dejar el nombre cortado.
+    @Published var encajar = true
 
     enum Modo: String, CaseIterable, Identifiable {
         case color, foto, rotulo
@@ -179,6 +185,52 @@ final class LanzamientoTheme: ObservableObject {
         ctx.restoreGState()
     }
 
+    /// Fondo desenfocado sacado de la propia foto, como hace Apple Music con las caratulas.
+    /// Se desenfoca una copia PEQUEÑA (120 px de ancho) y luego se estira: desenfocar la foto
+    /// entera a tamano real costaria segundos por cada una de las 43 apps, y el resultado se ve
+    /// igual porque el desenfoque destruye el detalle de todas formas.
+    private func fondoDesenfocado(_ foto: UIImage, _ r: CGRect, _ ctx: CGContext) -> Bool {
+        guard let cg = foto.cgImage else { return false }
+        let w = 120.0
+        let h = max(1, w * Double(cg.height) / Double(cg.width))
+        let fmt = UIGraphicsImageRendererFormat.default()
+        fmt.scale = 1
+        let chica = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: fmt).image { _ in
+            foto.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        guard let ci = CIImage(image: chica) else { return false }
+        let f = CIFilter.gaussianBlur()
+        // .clampedToExtent antes de desenfocar: sin el, los bordes salen transparentes y se ve
+        // un marco oscuro alrededor.
+        f.inputImage = ci.clampedToExtent()
+        f.radius = 8
+        guard let salida = f.outputImage?.cropped(to: ci.extent),
+              let cgOut = CIContext(options: nil).createCGImage(salida, from: ci.extent) else { return false }
+        let borroso = UIImage(cgImage: cgOut)
+        dibujarLlenando(borroso, en: r, ctx)
+        // Un poco mas oscuro, para que el logo de delante destaque.
+        UIColor.black.withAlphaComponent(0.28).setFill()
+        ctx.fill(r)
+        return true
+    }
+
+    /// Dibuja la foto ENTERA, centrada, sin recortar nada (aspect fit).
+    private func dibujarEncajando(_ foto: UIImage, en r: CGRect, _ ctx: CGContext, margen: CGFloat) {
+        guard let cg = foto.cgImage else { return }
+        let fw = CGFloat(cg.width), fh = CGFloat(cg.height)
+        guard fw > 0, fh > 0 else { return }
+        let caja = r.insetBy(dx: r.width * margen, dy: r.height * margen)
+        let escala = min(caja.width / fw, caja.height / fh)
+        let dw = fw * escala, dh = fh * escala
+        let destino = CGRect(x: r.midX - dw / 2, y: r.midY - dh / 2, width: dw, height: dh)
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: r.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(cg, in: CGRect(x: destino.minX, y: r.height - destino.maxY,
+                                width: destino.width, height: destino.height))
+        ctx.restoreGState()
+    }
+
     /// Un velo oscuro de abajo arriba. Sin el, el nombre de la app no se lee sobre una foto
     /// clara, y la imagen compite con los iconos del sistema.
     private func velo(_ r: CGRect, _ ctx: CGContext, fuerza: CGFloat) {
@@ -199,8 +251,17 @@ final class LanzamientoTheme: ObservableObject {
             // La foto va primero y de fondo; lo demas se dibuja encima.
             if modo != .color, let f = foto {
                 c.setFill(); ctx.fill(r)            // por si la foto no cubriera
-                dibujarLlenando(f, en: r, ctx.cgContext)
-                velo(r, ctx.cgContext, fuerza: modo == .rotulo ? 0.72 : 0.25)
+                if encajar {
+                    // Fondo desenfocado de la propia foto, y la foto ENTERA encima. Asi un logo
+                    // cuadrado no pierde los bordes en una pantalla alta.
+                    if !fondoDesenfocado(f, r, ctx.cgContext) { c.setFill(); ctx.fill(r) }
+                    // Margen mayor en el modo rotulo, para dejar sitio al nombre abajo.
+                    dibujarEncajando(f, en: r, ctx.cgContext, margen: modo == .rotulo ? 0.14 : 0.08)
+                    if modo == .rotulo { velo(r, ctx.cgContext, fuerza: 0.6) }
+                } else {
+                    dibujarLlenando(f, en: r, ctx.cgContext)
+                    velo(r, ctx.cgContext, fuerza: modo == .rotulo ? 0.72 : 0.25)
+                }
             } else if degradado {
                 var hh: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
                 c.getHue(&hh, saturation: &s, brightness: &b, alpha: &a)
