@@ -17,8 +17,6 @@ struct TweaksView: View {
     @StateObject private var ts = TemaSuperficie()
     @StateObject private var tsis = TerritorioSistema()
     @StateObject private var nota = NotaBloqueo()
-    @State private var textoNota = ""
-    @State private var confirmarNota = false
     @State private var abrirSistema = false
     @State private var abrirHerramientas = false
     @State private var superficieElegida: BuscadorSuperficies.Superficie?
@@ -1115,62 +1113,35 @@ struct TweaksView: View {
     /// Los ajustes de MobileGestalt. Es OTRA COSA distinta de las imagenes y ahora se lee como
     /// otra cosa, en vez de ir seguido en el mismo scroll.
     @ViewBuilder
-    /// NOTA EN LA PANTALLA DE BLOQUEO. El primer sitio del sistema donde esta app escribe de verdad,
-    /// y esta aqui por un criterio concreto: no es el que mas da, es el que peor falla de la forma
-    /// mas inofensiva. 68 bytes, una sola clave de texto, ya existente y vacia, y nuestra (uid 501).
+    /// NOTA EN LA PANTALLA DE BLOQUEO. SOLO LEE. Aqui hubo un boton que escribia y se quito:
+    /// la carga LockScreenMessage dice "Requires supervision" en la ficha de Apple y este aparato
+    /// no esta supervisado, asi que el premio era casi seguro cero; y el autor de Nugget avisa por
+    /// escrito que tocar ESTE fichero puede dejar el aparato atascado en el Asistente de
+    /// Configuracion, que sin ordenador no tiene salida. Ver la cabecera de NotaBloqueo.swift.
     private var notaCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Nota en la pantalla de bloqueo", systemImage: "lock.display")
+            Label("Nota de la pantalla de bloqueo", systemImage: "lock.display")
                 .font(.headline)
-            Text("Escribe un texto que sale en la pantalla de bloqueo, debajo de la hora. Normalmente esto lo pone un perfil de configuracion y hace falta que el aparato este SUPERVISADO; el tuyo no lo esta. Aqui se escribe el fichero directamente.\n\nEs el sitio mas seguro que hemos encontrado para escribir: un plist de UNA clave, sin tamanyos ni desplazamientos que puedan mentir. Lo peor que puede pasar es que la nota no salga. Se guarda copia del original antes de tocarlo, y si la copia falla no se escribe nada.")
+            Text("Este fichero del sistema guarda el texto que puede salir en la pantalla de bloqueo. La app lo LEE y no lo toca.")
                 .font(.caption).foregroundStyle(.secondary)
 
             let tintaNota: Color = nota.alcanzable ? .secondary : .orange
             Text(nota.estado).font(.caption2).foregroundStyle(tintaNota)
 
-            if !nota.puesto.isEmpty {
-                Text("Puesto ahora: " + nota.puesto)
-                    .font(.caption).fontWeight(.medium)
+            Text(nota.puesto.isEmpty ? "Puesto ahora: (vacio)" : "Puesto ahora: " + nota.puesto)
+                .font(.caption).fontWeight(.medium)
+
+            Button { nota.mirar() } label: {
+                Label("Volver a leerlo", systemImage: "arrow.clockwise")
+                    .frame(maxWidth: .infinity)
             }
+            .buttonStyle(.bordered)
 
-            TextField("Lo que quieres que salga", text: $textoNota, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .lineLimit(1...3)
-                .disabled(nota.trabajando || !nota.alcanzable)
-
-            HStack(spacing: 10) {
-                Button {
-                    confirmarNota = true
-                } label: {
-                    Label("Ponerla", systemImage: "square.and.pencil")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(nota.trabajando || !nota.alcanzable
-                          || textoNota.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                Button {
-                    nota.quitar()
-                } label: {
-                    Label("Dejarla como estaba", systemImage: "arrow.uturn.backward")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled(nota.trabajando || !nota.hayCopia)
-            }
-
-            Text("Para verla: bloquea y desbloquea la pantalla. Si no sale a la primera, reinicia.")
+            Text("Aqui hubo un boton para escribirla y lo quite. La carga que pinta ese texto pide aparato SUPERVISADO y este no lo esta, asi que lo mas probable es que no saliera; y el autor de Nugget avisa de que tocar este fichero puede dejar el telefono atascado en el Asistente de Configuracion, que sin ordenador no tiene salida. Premio casi cero, precio posible el telefono.")
                 .font(.caption2).foregroundStyle(.secondary)
         }
         .padding().background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .confirmationDialog("Escribir en un fichero del sistema?",
-                            isPresented: $confirmarNota, titleVisibility: .visible) {
-            Button("Escribirla") { nota.poner(textoNota) }
-            Button("Mejor no", role: .cancel) { }
-        } message: {
-            Text("Se guarda copia del original primero. Si la copia falla, no se escribe nada. Se puede deshacer con el boton de al lado.")
-        }
     }
 
     private var ajustesSistema: some View {

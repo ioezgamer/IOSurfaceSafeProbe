@@ -1,31 +1,36 @@
 //
 //  NotaBloqueo.swift
-//  Pone un texto en la pantalla de bloqueo escribiendo UN fichero del sistema. SI ESCRIBE.
+//  SOLO LEE. Aqui hubo un escritor y se quito. Dejo escrito por que, porque el error fue mio.
 //
-//  POR QUE ESTE Y NO OTRO. El barrido del aparato dio 23 ficheros escribibles dentro de
-//  systemgroup.com.apple.configurationprofiles, y al abrirlos uno resulto ser esto:
+//  LO QUE ENCONTRE. El barrido abrio los 23 ficheros escribibles de configurationprofiles y uno
+//  era SharedDeviceConfiguration.plist: 68 bytes, uid=501, escribible, con una sola clave dentro,
+//  LockScreenFootnote, vacia. Parecia el sitio perfecto para la primera escritura: un plist de una
+//  clave, sin tamanyos ni desplazamientos que puedan mentir, y lo peor que podia pasar era que la
+//  nota no saliera. Escribi el escritor y lo mande.
 //
-//      SharedDeviceConfiguration.plist  (68 B, uid=501 gid=-2 rw-r--r--, ESCRIBIBLE)
-//        LockScreenFootnote =
+//  POR QUE ESTABA MAL. La investigacion que corria en paralelo devolvio dos cosas que lo tumban:
 //
-//  Sesenta y ocho bytes. Una sola clave. Ya existe, vacia. Es nuestra (uid 501). Y la nota al pie
-//  de la pantalla de bloqueo es, normalmente, cosa de un perfil de configuracion con el aparato
-//  SUPERVISADO, que este no lo esta: CloudConfigurationDetails.plist dice IsSupervised = 0.
+//  1. EL PREMIO ES CASI SEGURO CERO. La carga LockScreenMessage, que es la que pone ese texto,
+//     dice en la propia ficha de Apple "Requires supervision: iOS". Este aparato NO esta
+//     supervisado: su CloudConfigurationDetails.plist dice IsSupervised = 0. Escribir la clave no
+//     convierte al aparato en supervisado, asi que lo mas probable es que el texto no salga nunca.
 //
-//  POR QUE ES EL PRIMER SITIO SEGURO DONDE ESCRIBIR. El criterio no es "cual da mas" sino "cual,
-//  si sale mal, sale mal de forma fea e inofensiva":
-//    - Es un plist de una clave, no un formato binario sin documentar como la cache de iconos.
-//    - No lleva tamanyos ni desplazamientos que puedan mentir y hacer que alguien lea fuera.
-//    - Lo peor que puede pasar es que la nota no salga.
-//    - Se deshace escribiendo la cadena vacia, que es justo como estaba.
-//  Comparalo con la cache de iconos, que ademas resulto ser de root en modo 600 y ni se abre.
+//  2. EL PRECIO NO ES CERO, Y NO SE PAGA EN LA MISMA MONEDA. leminlimez, autor de Nugget, avisa
+//     por escrito sobre ESTE FICHERO que al restaurarlo "you could get the device stuck on a
+//     bugged setup screen" y que "this may mess with existing configuration profiles". Atascado en
+//     el Asistente de Configuracion es un telefono sin Ajustes. En un iPhone14,3 sin ordenador y
+//     fuera de la lista de restauracion por aire de Apple (support.apple.com/121133 empieza en el
+//     15 Pro), de ahi no se sale guardando los datos.
 //
-//  LA COPIA VA PRIMERO Y MANDA. Si no se puede guardar el original, NO SE ESCRIBE NADA. Esa regla
-//  ya nos hizo falta en GestaltManager y no se repite el error de escribir sin vuelta atras.
+//  EL FALLO DE RAZONAMIENTO, QUE ES LO QUE IMPORTA. Juzgue el riesgo por la FORMA del fichero
+//  (68 bytes, una clave, que podria salir mal) en vez de por QUIEN LO LEE. Lo lee profiled, y lo
+//  lee el Asistente de Configuracion. El tamanyo de un fichero no dice nada del radio de lo que
+//  depende de el. Un plist de una clave que lee el arranque es mas peligroso que uno de 800 KB
+//  que nadie mira.
 //
-//  Y SE CONSERVA EL FORMATO. El fichero es un plist BINARIO. Se vuelve a escribir en binario, no en
-//  XML, porque cambiar el formato de un fichero que lee un proceso del sistema es cambiarlo mas de
-//  lo que se pretende.
+//  QUE QUEDA. Leer. Saber que hay puesto y si se alcanza es informacion real y no cuesta nada.
+//  La escritura vuelve el dia que haya una fuente que diga que SpringBoard pinta esa nota en un
+//  aparato sin supervisar, y no antes.
 //
 
 import SwiftUI
@@ -41,16 +46,9 @@ final class NotaBloqueo: ObservableObject {
     static let ruta = carpeta + "/SharedDeviceConfiguration.plist"
     static let clave = "LockScreenFootnote"
 
-    nonisolated static var rutaCopia: String {
-        (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first?.path ?? NSTemporaryDirectory()) + "/nota-respaldo/SharedDeviceConfiguration.plist"
-    }
-
-    @Published private(set) var trabajando = false
     @Published private(set) var estado = ""
     @Published private(set) var puesto = ""          // lo que hay ahora en el aparato
     @Published private(set) var alcanzable = false
-    @Published private(set) var hayCopia = false
 
     init() { mirar() }
 
@@ -62,7 +60,6 @@ final class NotaBloqueo: ObservableObject {
     /// Lee el fichero y cuenta que hay. No escribe.
     func mirar() {
         Self.concede()
-        hayCopia = FileManager.default.fileExists(atPath: Self.rutaCopia)
         var st = stat()
         guard lstat(Self.ruta, &st) == 0, let d = FileManager.default.contents(atPath: Self.ruta) else {
             alcanzable = false
@@ -78,107 +75,5 @@ final class NotaBloqueo: ObservableObject {
             : "\(st.st_size) B, uid=\(st.st_uid), SOLO LECTURA."
     }
 
-    /// Escribe el texto en la nota. Copia primero; si la copia falla, no escribe nada.
-    func poner(_ texto: String) {
-        guard !trabajando else { return }
-        trabajando = true
-        estado = "Escribiendo..."
-        let quiero = String(texto.prefix(200))
 
-        Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            Self.concede()
-
-            guard let original = fm.contents(atPath: Self.ruta) else {
-                await self.acabar("No se pudo leer el original. No se ha escrito nada.")
-                return
-            }
-
-            // 1. La copia manda. Sin copia no se toca el fichero.
-            if !fm.fileExists(atPath: Self.rutaCopia) {
-                let dirCopia = (Self.rutaCopia as NSString).deletingLastPathComponent
-                try? fm.createDirectory(atPath: dirCopia, withIntermediateDirectories: true)
-                guard (try? original.write(to: URL(fileURLWithPath: Self.rutaCopia))) != nil else {
-                    await self.acabar("SIN COPIA: no se pudo guardar el original. No se escribe nada.")
-                    return
-                }
-            }
-
-            // 2. Se conserva el formato del fichero, que es binario.
-            var formato = PropertyListSerialization.PropertyListFormat.binary
-            guard var dic = (try? PropertyListSerialization.propertyList(
-                    from: original, options: [], format: &formato)) as? [String: Any] else {
-                await self.acabar("El original no es un plist que se pueda leer. No se escribe nada.")
-                return
-            }
-            dic[Self.clave] = quiero
-            guard let nuevo = try? PropertyListSerialization.data(
-                    fromPropertyList: dic, format: formato, options: 0) else {
-                await self.acabar("No se pudo componer el plist. No se escribe nada.")
-                return
-            }
-
-            // 3. Temporal + fsync + rename, en la MISMA carpeta. Nunca escritura en el sitio.
-            let tmp = Self.ruta + ".iosp-tmp"
-            unlink(tmp)
-            guard fm.createFile(atPath: tmp, contents: nuevo),
-                  let fh = FileHandle(forWritingAtPath: tmp) else {
-                unlink(tmp)
-                await self.acabar("No se pudo crear el temporal. El original sigue intacto.")
-                return
-            }
-            try? fh.synchronize(); try? fh.close()
-            guard rename(tmp, Self.ruta) == 0 else {
-                let e = String(cString: strerror(errno))
-                unlink(tmp)
-                await self.acabar("El kernel no dejo cambiarlo: \(e). El original sigue intacto.")
-                return
-            }
-
-            // 4. Se vuelve a leer. Si no coincide, se deshace en el acto.
-            let leido = fm.contents(atPath: Self.ruta).flatMap {
-                (try? PropertyListSerialization.propertyList(from: $0, options: [], format: nil))
-                    as? [String: Any]
-            }?[Self.clave] as? String
-            if leido != quiero {
-                try? original.write(to: URL(fileURLWithPath: Self.ruta))
-                await self.acabar("Se escribio pero al releer no coincide. Deshecho.")
-                return
-            }
-            await self.acabar("Puesto. Hace falta BLOQUEAR Y DESBLOQUEAR la pantalla, o reiniciar.")
-        }
-    }
-
-    /// Devuelve el fichero a como estaba, byte a byte.
-    func quitar() {
-        guard !trabajando else { return }
-        trabajando = true
-        estado = "Deshaciendo..."
-        Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            Self.concede()
-            guard let copia = fm.contents(atPath: Self.rutaCopia) else {
-                await self.acabar("No hay copia guardada. No se toca nada.")
-                return
-            }
-            let tmp = Self.ruta + ".iosp-rst"
-            unlink(tmp)
-            guard fm.createFile(atPath: tmp, contents: copia),
-                  let fh = FileHandle(forWritingAtPath: tmp) else {
-                unlink(tmp); await self.acabar("No se pudo crear el temporal."); return
-            }
-            try? fh.synchronize(); try? fh.close()
-            guard rename(tmp, Self.ruta) == 0 else {
-                let e = String(cString: strerror(errno))
-                unlink(tmp); await self.acabar("No se pudo devolver: \(e)"); return
-            }
-            await self.acabar("Devuelto a como estaba.")
-        }
-    }
-
-    private func acabar(_ msg: String) {
-        trabajando = false
-        estado = msg
-        mirar()
-    }
 }
