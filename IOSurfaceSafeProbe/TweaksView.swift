@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct TweaksView: View {
     @StateObject private var gestalt = GestaltManager.shared
@@ -276,7 +277,7 @@ struct TweaksView: View {
                 if pf.corriendo { ProgressView() }
             }
 
-            Text("Es lo que queda. El arte de lanzamiento no se toca (los .ktx miden todos 3981336 bytes exactos y su descripcion vive en una ruta con -6, y quien los lee es SpringBoard); la cache de iconos concede pero esta vacia; las 109 PNG eran fotos de contacto de WhatsApp. Las preferencias las lee SOLO su app, igual que el teclado. Esto solo las LEE.")
+            Text("Cada app guarda aqui sus ajustes y SOLO ella los lee, igual que el teclado del telefono. Esto solo las LEE: ninguna se escribe desde aqui. Sirve para ver que interruptores existen antes de decidir si alguno vale la pena.")
                 .font(.caption).foregroundStyle(.secondary)
 
             if pf.corriendo {
@@ -287,13 +288,7 @@ struct TweaksView: View {
             }
 
             if !pf.informe.isEmpty {
-                DisclosureGroup("Claves y valores (copiable)") {
-                    Text(pf.informe)
-                        .font(.system(size: 9, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .font(.caption)
+                prefsInforme
             }
 
             Button { pf.mirar(conPrefs) } label: {
@@ -308,6 +303,39 @@ struct TweaksView: View {
         .padding()
         .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    /// Informe acotado. Antes era un solo Text con las 23328 claves dentro de un
+    /// DisclosureGroup, y SwiftUI reservaba el alto del contenido aunque estuviera
+    /// plegado: de ahi el hueco negro enorme. Ahora se muestra un trozo con alto fijo
+    /// y el resto se copia al portapapeles.
+    @ViewBuilder
+    private var prefsInforme: some View {
+        let lineas = pf.informe.split(separator: "\n", omittingEmptySubsequences: false)
+        let tope = 300
+        let trozo = lineas.prefix(tope).joined(separator: "\n")
+
+        HStack {
+            Text("\(lineas.count) lineas").font(.caption2).foregroundStyle(.secondary)
+            Spacer()
+            Button("Copiar todo") { UIPasteboard.general.string = pf.informe }
+                .font(.caption)
+        }
+
+        ScrollView {
+            Text(trozo)
+                .font(.system(size: 9, design: .monospaced))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(height: 260)
+        .background(Color(.tertiarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+
+        if lineas.count > tope {
+            Text("Se ven las primeras \(tope). Copiar todo lleva las \(lineas.count).")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
     }
 
     /// Barrido: que hay dentro de las hojas de contenedor que si se conceden.
