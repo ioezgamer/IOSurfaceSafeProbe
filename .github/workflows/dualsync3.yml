@@ -7,12 +7,11 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - name: Compile MediaDevice with Xcode 27
         run: |
           set -euo pipefail
-          export DEVELOPER_DIR="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)/Contents/Developer"
           xcodebuild -version
           git init -q
           git fetch --depth 1 https://github.com/satomasahiro2005/ios27-media-device-passthrough.git 0ed6091ec6e82d5aa9fb4320bef7a083260f6a0f
