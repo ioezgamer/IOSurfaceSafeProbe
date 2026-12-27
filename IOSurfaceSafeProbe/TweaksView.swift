@@ -1159,12 +1159,22 @@ struct TweaksView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                Button { tsis.hurgar() } label: {
+                    Label("Bajar dentro de las zonas que importan", systemImage: "arrow.down.to.line")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
                 if !tsis.estado.isEmpty {
                     Text(tsis.estado).font(.caption2).foregroundStyle(.secondary)
                 }
             }
+            Text("El primer boton lista las zonas, pero se para en el primer nivel, donde los 433 contenedores son identicos. El segundo baja nivel por nivel dentro de las que un proceso del sistema lee de verdad, que es donde esta la diferencia.")
+                .font(.caption2).foregroundStyle(.secondary)
             if !tsis.informe.isEmpty {
                 bloqueCopiable(tsis.informe, titulo: "Territorio")
+            }
+            if !tsis.informeHondo.isEmpty {
+                bloqueCopiable(tsis.informeHondo, titulo: "Dentro")
             }
         }
         .padding().background(Color(.secondarySystemGroupedBackground))

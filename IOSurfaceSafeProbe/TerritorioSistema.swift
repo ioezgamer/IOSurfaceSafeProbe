@@ -47,11 +47,26 @@ final class TerritorioSistema: ObservableObject {
         let muestra: [String]     // hasta 12 nombres de dentro
     }
 
+    /// Un fichero concreto encontrado DENTRO de una zona, no la zona entera.
+    /// El escaneo de zonas solo ve el esqueleto (Documents, Library, SystemData, tmp), que es
+    /// identico en los 433 sitios y por eso no dice nada. Lo que distingue a un contenedor del
+    /// siguiente esta dos o tres niveles mas abajo.
+    struct Hallazgo: Identifiable {
+        let id: String            // ruta completa
+        let zona: String          // a quien pertenece
+        let rel: String           // ruta relativa dentro de la zona
+        let bytes: Int
+        let tipo: String          // leido de la cabecera, no de la extension
+        let escribible: Bool
+    }
+
     @Published private(set) var corriendo = false
     @Published private(set) var progreso = 0.0
     @Published private(set) var estado = ""
     @Published private(set) var zonas: [Zona] = []
     @Published private(set) var informe = ""
+    @Published private(set) var hallazgos: [Hallazgo] = []
+    @Published private(set) var informeHondo = ""
 
     /// Los cuatro prefijos que la fuga concede y que nunca hemos recorrido.
     private static let raices = [
@@ -59,6 +74,34 @@ final class TerritorioSistema: ObservableObject {
         "/var/mobile/Containers/Data/InternalDaemon",
         "/var/mobile/Containers/Data/PluginKitPlugin",
         "/var/containers/Data/System",
+    ]
+
+    /// POR QUE HACE FALTA ESTA LISTA. El primer informe del aparato dio
+    /// "/var/containers/Shared/SystemGroup: 1 ... [NEGADO] 0 entradas". No es que el kernel cierre
+    /// los grupos del sistema: es que wq_enumerate no devolvio ningun hijo para esa raiz y el
+    /// escaneo se quedo probando la raiz pelada, que si esta negada. El barrido viejo si llego a
+    /// systemgroup.com.apple.lsd.iconscache, y llego PIDIENDOLO POR NOMBRE. Asi que a la
+    /// enumeracion por inodo se le suma la lista de nombres conocidos y lo que la propia raiz
+    /// deje listar; las tres fuentes se unen y se quitan los repetidos.
+    private static let gruposConocidos = [
+        "systemgroup.com.apple.lsd.iconscache",
+        "systemgroup.com.apple.configurationprofiles",
+        "systemgroup.com.apple.mobilegestaltcache",
+        "systemgroup.com.apple.osanalytics",
+        "systemgroup.com.apple.mobileactivationd",
+        "systemgroup.com.apple.nsurlstoragedresources",
+        "systemgroup.com.apple.icloud.findmydevice.managed",
+        "systemgroup.com.apple.lowpowermode",
+    ]
+
+    /// Zonas en las que SI merece la pena bajar nivel por nivel. No son todas: bajar en las 400
+    /// extensiones costaria minutos y daria lo mismo cuatro veces. Son los sitios de los que un
+    /// proceso del sistema lee de verdad.
+    private static let hondo = [
+        "lsd", "installd", "iconscache", "iconservices", "springboard", "dock",
+        "configurationprofiles", "mobilegestaltcache", "backboard", "wallpaper",
+        "keyboard", "bulletinboard", "appstored", "itunesstored", "spotlight",
+        "nsurlstoragedresources", "mobileactivationd", "osanalytics",
     ]
 
     /// Nombres que, si aparecen, hay que mirar con atencion. No es una lista para escribir: es una
@@ -116,9 +159,23 @@ final class TerritorioSistema: ObservableObject {
                     self.estado = "Mirando \((raiz as NSString).lastPathComponent)..."
                 }
 
-                // fsgetpath NO pasa por el sandbox, asi que la lista sale entera sin permiso.
-                // Hasta ahora los grupos de sistema eran ocho nombres adivinados a mano.
-                var hijos = wq_enumerate(raiz, nil) ?? []
+                // Tres fuentes, unidas. Ninguna basta sola:
+                //  1. fsgetpath por inodo, que no pasa por el sandbox pero fallo en SystemGroup.
+                //  2. listar la raiz, que funciona cuando la raiz misma se deja conceder.
+                //  3. los nombres conocidos, que es como el barrido viejo si llego a iconscache.
+                var brutos: [String] = wq_enumerate(raiz, nil) ?? []
+                if wq_grant(raiz), let dir = try? fm.contentsOfDirectory(atPath: raiz) {
+                    brutos += dir.map { raiz + "/" + $0 }
+                }
+                if raiz.hasSuffix("SystemGroup") {
+                    brutos += Self.gruposConocidos.map { raiz + "/" + $0 }
+                }
+                var vistos = Set<String>()
+                var hijos: [String] = []
+                for r in brutos {
+                    let n = (r as NSString).standardizingPath
+                    if vistos.insert(n).inserted { hijos.append(n) }
+                }
                 // /var/containers/Data/System no tiene hijos-contenedor: es la zona en si.
                 if hijos.isEmpty { hijos = [raiz] }
 
@@ -188,6 +245,116 @@ final class TerritorioSistema: ObservableObject {
                 self.informe = txt
                 self.progreso = 1
                 self.estado = "\(fin.count) zonas del sistema; \(esc) escribibles"
+                self.corriendo = false
+            }
+        }
+    }
+
+    /// BAJAR NIVEL POR NIVEL. El escaneo de zonas se para en el primer nivel, que en un contenedor
+    /// de iOS es siempre el mismo esqueleto: Documents, Library, SystemData, tmp. Por eso el primer
+    /// informe daba 433 zonas practicamente identicas. Lo que de verdad distingue a com.apple.lsd
+    /// de una extension de Instagram esta dos o tres niveles mas abajo, dentro de Library.
+    ///
+    /// SIGUE SIN ESCRIBIR NADA. Abre, mide, lee los primeros 16 bytes para saber que es, y cierra.
+    /// La columna "escribible" sale de access(W_OK), que es una pregunta al kernel, no una promesa.
+    func hurgar() {
+        guard !corriendo else { return }
+        corriendo = true
+        hallazgos = []; informeHondo = ""; progreso = 0
+        estado = "Bajando por las zonas que un proceso del sistema lee..."
+        let zonasAhora = zonas
+
+        Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+
+            // A que zonas bajar. No a las 433: a las que algun proceso del sistema lee.
+            var objetivos = zonasAhora.filter { z in
+                if z.raiz == "SystemGroup" { return true }
+                let bajo = (z.nombre + " " + z.identidad).lowercased()
+                return Self.hondo.contains { bajo.contains($0) }
+            }
+            // Si el escaneo de zonas no se ha corrido todavia, al menos los grupos por nombre.
+            if objetivos.isEmpty {
+                for g in Self.gruposConocidos {
+                    let r = "/var/containers/Shared/SystemGroup/" + g
+                    objetivos.append(Zona(id: r, raiz: "SystemGroup", nombre: g, identidad: g,
+                                          concedido: false, legible: false, escribible: false,
+                                          entradas: 0, interesante: "", muestra: []))
+                }
+            }
+            objetivos = Array(objetivos.prefix(32))
+
+            var todo: [Hallazgo] = []
+            var negadas: [String] = []
+
+            for (i, z) in objetivos.enumerated() {
+                await MainActor.run {
+                    self.progreso = Double(i) / Double(max(1, objetivos.count))
+                    self.estado = "Dentro de \(z.identidad)..."
+                }
+
+                var cola: [(String, Int)] = [(z.id, 0)]
+                var deEstaZona = 0
+                var abrio = false
+
+                while !cola.isEmpty, deEstaZona < 300 {
+                    let (dir, prof) = cola.removeFirst()
+                    if prof > 6 { continue }
+                    // El permiso no persiste: se renueva justo antes de listar, carpeta por carpeta.
+                    _ = wq_grant(dir)
+                    guard let hijos = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+                    abrio = true
+                    for n in hijos.sorted() {
+                        if deEstaZona >= 300 { break }
+                        let r = dir + "/" + n
+                        var st = stat()
+                        guard lstat(r, &st) == 0 else { continue }
+                        if (st.st_mode & S_IFMT) == S_IFDIR {
+                            cola.append((r, prof + 1))          // lstat: los enlaces no se siguen
+                        } else if (st.st_mode & S_IFMT) == S_IFREG {
+                            deEstaZona += 1
+                            let rel = String(r.dropFirst(min(r.count, z.id.count + 1)))
+                            todo.append(Hallazgo(
+                                id: r, zona: z.identidad, rel: rel, bytes: Int(st.st_size),
+                                tipo: Self.tipo(r) ?? "", escribible: access(r, W_OK) == 0))
+                        }
+                    }
+                }
+                if !abrio { negadas.append(z.identidad + "  (" + z.id + ")") }
+            }
+
+            var txt = "DENTRO DEL TERRITORIO\n"
+            txt += "\(objetivos.count) zonas recorridas nivel por nivel. "
+            txt += "\(todo.count) ficheros. SOLO SE HA LEIDO.\n"
+            let esc = todo.filter { $0.escribible }.count
+            txt += "\(esc) de esos ficheros admiten escritura segun el kernel (access W_OK).\n"
+            if !negadas.isEmpty {
+                txt += "\nNO SE PUDO ABRIR (\(negadas.count)):\n"
+                for n in negadas.prefix(40) { txt += "  \(n)\n" }
+            }
+
+            // Agrupado por zona, y dentro de cada una lo escribible primero.
+            let porZona = Dictionary(grouping: todo, by: { $0.zona })
+            for zona in porZona.keys.sorted() {
+                let fs = (porZona[zona] ?? []).sorted {
+                    if $0.escribible != $1.escribible { return $0.escribible }
+                    return $0.rel < $1.rel
+                }
+                txt += "\n=== \(zona)  (\(fs.count) ficheros, \(fs.filter { $0.escribible }.count) escribibles)\n"
+                for f in fs.prefix(120) {
+                    let kb = f.bytes >= 1024 ? "\(f.bytes / 1024) KB" : "\(f.bytes) B"
+                    txt += "  \(f.escribible ? "W" : "-") \(kb.padding(toLength: 10, withPad: " ", startingAt: 0))"
+                    txt += "\(f.tipo.isEmpty ? "" : "[" + f.tipo + "] ")\(f.rel)\n"
+                }
+                if fs.count > 120 { txt += "  ... y \(fs.count - 120) mas\n" }
+            }
+
+            let fin = todo
+            await MainActor.run {
+                self.hallazgos = fin
+                self.informeHondo = txt
+                self.progreso = 1
+                self.estado = "\(fin.count) ficheros del sistema a la vista; \(esc) escribibles"
                 self.corriendo = false
             }
         }
