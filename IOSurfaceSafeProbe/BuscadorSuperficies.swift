@@ -8,7 +8,7 @@
 //  directo del disco, y cfprefsd no manda ahi. Cualquier otra carpeta de imagenes escribible es,
 //  por el mismo motivo, otro tweak posible.
 //
-//  Asi que en vez de seguir adivinando, esto recorre los contenedores concedidos y saca todas
+//  Asi que en vez de seguir adivinando, esto recorre los contenedores concedidos y saca
 //  las carpetas con imagenes dentro. Lo que encuentre es la lista de lo que se puede tematizar.
 //
 //  SOLO LEE. No escribe, no toca, no renombra. Es un mapa, no una herramienta de cambio.
@@ -94,14 +94,20 @@ final class BuscadorSuperficies: ObservableObject {
         Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
             var halladas: [Superficie] = []
+            var cortados = 0
 
             for (i, c) in cs.enumerated() {
                 if i % 5 == 0 {
                     let pct = Double(i) / Double(cs.count)
-                    let hechos = i, n = cs.count
+                    // `cuantas` se copia a una constante ANTES del Task, igual que pct, hechos y
+                    // n. Antes el closure leia halladas.count directamente: al capturar una var
+                    // local mutable, el hilo principal leia el array mientras este hilo le hacia
+                    // append, y si el append ampliaba el buffer se leia memoria ya liberada.
+                    // Es lo que los otros tres ficheros del proyecto ya evitaban.
+                    let hechos = i, n = cs.count, cuantas = halladas.count
                     Task { @MainActor in
                         self.progreso = pct
-                        self.estado = "Contenedor \(hechos) de \(n), \(halladas.count) superficies"
+                        self.estado = "Contenedor \(hechos) de \(n), \(cuantas) superficies"
                     }
                 }
                 // Se concede JUSTO ANTES de recorrer: el barrido enseno que las extensiones de
@@ -120,7 +126,7 @@ final class BuscadorSuperficies: ObservableObject {
                     vistos += 1
                     // Tope por contenedor. Sin el, una cache de WhatsApp con 80000 ficheros deja
                     // la busqueda corriendo minutos por UN solo contenedor.
-                    if vistos > 4000 { en.skipDescendants(); break }
+                    if vistos > 4000 { cortados += 1; en.skipDescendants(); break }
                     let ruta = u.path
                     if Self.ignorar.contains(where: { ruta.contains($0) }) {
                         en.skipDescendants(); continue
@@ -170,6 +176,10 @@ final class BuscadorSuperficies: ObservableObject {
             var txt = "SUPERFICIES TEMABLES\n"
             txt += "\(halladas.count) carpetas con 3 o mas imagenes; \(escribibles.count) escribibles.\n"
             txt += "Solo se ha LEIDO. Una carpeta escribible es un tweak POSIBLE, no uno probado.\n"
+            if cortados > 0 {
+                txt += "AVISO: \(cortados) contenedores se cortaron al llegar al tope de 4000 ficheros, "
+                txt += "asi que NO se miraron enteros. Si falta una app que esperabas, es por esto.\n"
+            }
             for s in halladas.prefix(400) {
                 let med = s.ancho > 0 ? "  \(s.ancho)x\(s.alto)" : ""
                 txt += "\n\(s.escribible ? "[ESCRIBIBLE]" : "[solo lectura]") \(s.ficheros) \(s.tipos)\(med)\n"

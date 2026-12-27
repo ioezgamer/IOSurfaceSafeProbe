@@ -46,6 +46,12 @@ final class LanzamientoTheme: ObservableObject {
     }
 
     @Published private(set) var apps: [App] = []
+    /// Cuantas apps tienen al menos una imagen que de verdad se puede tematizar. El boton decia
+    /// "en las 62" y luego el lote tocaba 43, sin que se pudiera saber si 19 fallaron o si nunca
+    /// se intentaron.
+    var conImagenUtil: Int {
+        apps.filter { a in a.imagenes.contains { $0.esAAPL && $0.ancho > 0 } }.count
+    }
     @Published private(set) var buscando = false
     @Published private(set) var trabajando = false
     @Published private(set) var mensaje = ""
@@ -185,6 +191,11 @@ final class LanzamientoTheme: ObservableObject {
         ctx.restoreGState()
     }
 
+    /// UN solo CIContext para toda la clase. Antes se creaba uno nuevo en cada llamada, o sea
+    /// uno por imagen: en un lote de 43 apps con varias instantaneas cada una son varios cientos
+    /// de contextos construidos y destruidos, cada uno con su compilacion de shaders.
+    private nonisolated static let ciContexto = CIContext(options: nil)
+
     /// Fondo desenfocado sacado de la propia foto, como hace Apple Music con las caratulas.
     /// Se desenfoca una copia PEQUEÑA (120 px de ancho) y luego se estira: desenfocar la foto
     /// entera a tamano real costaria segundos por cada una de las 43 apps, y el resultado se ve
@@ -205,7 +216,7 @@ final class LanzamientoTheme: ObservableObject {
         f.inputImage = ci.clampedToExtent()
         f.radius = 8
         guard let salida = f.outputImage?.cropped(to: ci.extent),
-              let cgOut = CIContext(options: nil).createCGImage(salida, from: ci.extent) else { return false }
+              let cgOut = Self.ciContexto.createCGImage(salida, from: ci.extent) else { return false }
         let borroso = UIImage(cgImage: cgOut)
         dibujarLlenando(borroso, en: r, ctx)
         // Un poco mas oscuro, para que el logo de delante destaque.
@@ -311,7 +322,11 @@ final class LanzamientoTheme: ObservableObject {
     nonisolated static func nombreLegible(_ bundle: String) -> String {
         var ultimo = bundle.split(separator: ".").last.map(String.init) ?? bundle
         // Sufijos de proyecto que no aportan: "-iOS", "App", "2".
-        for s in ["-iOS", "-ios", "iOS", "App"] where ultimo.count > s.count + 2 && ultimo.hasSuffix(s) {
+        // Solo se quitan sufijos cuando lo que queda sigue siendo un nombre. "WhatsApp" acababa
+        // en "Whats" porque se le comia el "App" que forma parte del nombre; ahora se exige que
+        // el resto no termine en minuscula pegada al sufijo, o sea que "App" sea un anadido
+        // ("MyApp" -> "My" no, "WhatsApp" -> "Whats" no) y no una parte.
+        for s in ["-iOS", "-ios"] where ultimo.count > s.count + 2 && ultimo.hasSuffix(s) {
             ultimo = String(ultimo.dropLast(s.count))
         }
         // camelCase y guiones a palabras separadas.
@@ -340,9 +355,11 @@ final class LanzamientoTheme: ObservableObject {
             return
         }
         trabajando = true
+        enLote = true
         Task { @MainActor in
             var hechas = 0
             var paradaEn: String?
+            var incompletas: [String] = []
             for (i, a) in lista.enumerated() {
                 mensaje = "Poniendo el tema: \(i + 1) de \(lista.count) (\(Self.nombreLegible(a.id)))..."
                 // Un respiro para que la interfaz pinte el progreso. Sin esto, 62 apps a varios
@@ -350,21 +367,60 @@ final class LanzamientoTheme: ObservableObject {
                 try? await Task.sleep(nanoseconds: 1_000_000)
                 aplicarSincrono(a)
                 if ultimaFallo { paradaEn = a.id; break }
+                if ultimaParcial { incompletas.append(Self.nombreLegible(a.id)) }
                 hechas += 1
             }
+            enLote = false
+            trabajando = false
+            // Las parciales se nombran. Antes una app con 6 instantaneas de las que fallaban 3
+            // contaba como hecha y el resumen decia "puesto en 43 apps" sin mencionar que habia
+            // imagenes con el original intacto.
+            let cola = incompletas.isEmpty ? ""
+                     : " \(incompletas.count) quedaron a medias (\(incompletas.prefix(3).joined(separator: ", "))): "
+                       + "ahi algunas imagenes siguen con su contenido original."
             if let p = paradaEn {
                 mensaje = "Tema puesto en \(hechas) apps. Se PARO en \(Self.nombreLegible(p)): "
-                        + "las demas quedan como estaban. Sus originales siguen copiados."
+                        + "las demas quedan como estaban. Sus originales siguen copiados." + cola
             } else {
-                mensaje = "Tema puesto en \(hechas) apps. Abre cualquiera para verlo. "
-                        + "Cada una guarda su original y se puede devolver."
+                mensaje = "Tema puesto en \(hechas) de \(lista.count) apps. Abre cualquiera para verlo. "
+                        + "Cada una guarda su original y se puede devolver." + cola
             }
+        }
+    }
+
+    /// Devuelve TODAS las apps a su contenido original. Faltaba, y la falta era grave: habia un
+    /// boton para tematizar 43 apps de un toque y ninguno para deshacerlo, asi que arrepentirse
+    /// costaba 43 vueltas a mano por el selector, sin poder saltarse ninguna.
+    func restaurarTodas() {
+        guard !trabajando else { return }
+        let conCopia = apps.filter { tieneRespaldo($0) }
+        guard !conCopia.isEmpty else {
+            mensaje = "Ninguna app tiene copia guardada. No hay nada que devolver."
+            return
+        }
+        trabajando = true
+        enLote = true
+        Task { @MainActor in
+            var hechas = 0
+            for (i, a) in conCopia.enumerated() {
+                mensaje = "Devolviendo: \(i + 1) de \(conCopia.count) (\(Self.nombreLegible(a.id)))..."
+                try? await Task.sleep(nanoseconds: 1_000_000)
+                restaurarSincrono(a)
+                hechas += 1
+            }
+            enLote = false
             trabajando = false
+            mensaje = "\(hechas) apps devueltas a su contenido original."
         }
     }
 
     /// Marca si la ultima aplicacion fallo, para que aplicarATodas() sepa si parar.
     private var ultimaFallo = false
+    /// Puesta cuando una app se tematizo solo en parte (algunas imagenes fallaron).
+    private var ultimaParcial = false
+    /// Puesta mientras corre aplicarATodas, para que aplicarSincrono no suelte `trabajando`
+    /// entre app y app.
+    private var enLote = false
 
     func aplicar(_ app: App) {
         guard !trabajando else { return }
@@ -460,8 +516,13 @@ final class LanzamientoTheme: ObservableObject {
             total += png.count
         }
 
-        trabajando = false
+        // La bandera NO se suelta aqui cuando corre un lote: aplicarATodas la quiere puesta de
+        // principio a fin. Antes se soltaba en cada vuelta, el boton se rehabilitaba en el hueco
+        // de 1 ms entre apps, y un segundo toque arrancaba OTRO lote entrelazado con el primero:
+        // cada app escrita dos veces, los dos compartiendo ultimaFallo.
+        if !enLote { trabajando = false }
         ultimaFallo = (hechas == 0)
+        ultimaParcial = (hechas > 0 && !fallos.isEmpty)
         if hechas == 0 {
             mensaje = "No se cambio ninguna imagen. \(fallos.count) fallaron. La copia se conserva."
         } else if fallos.isEmpty {
@@ -474,6 +535,11 @@ final class LanzamientoTheme: ObservableObject {
 
     func restaurar(_ app: App) {
         guard !trabajando else { return }
+        restaurarSincrono(app)
+    }
+
+    /// El nucleo, sin el guard de `trabajando`, para que restaurarTodas() lo encadene.
+    private func restaurarSincrono(_ app: App) {
         let fm = FileManager.default
         let dir = respaldoBase + "/" + app.id
         guard fm.fileExists(atPath: dir) else {
@@ -484,22 +550,38 @@ final class LanzamientoTheme: ObservableObject {
         var vueltas = 0
         for im in app.imagenes {
             let origen = dir + "/" + im.nombre.replacingOccurrences(of: "/", with: "__")
-            guard let d = fm.contents(atPath: origen),
-                  fm.fileExists(atPath: im.id),
-                  let h = FileHandle(forWritingAtPath: im.id) else { continue }
+            // El permiso se vuelve a pedir AQUI. La tabla de concesiones es un LRU de 192, y
+            // basta con que el usuario corra el buscador de superficies (371 contenedores) para
+            // que la concesion que se tomo al escanear ya no exista. Sin esto, el boton
+            // Restaurar deja de funcionar sin decir por que, y es la unica via de vuelta.
+            _ = wq_grant((im.id as NSString).deletingLastPathComponent)
+            guard let d = fm.contents(atPath: origen), !d.isEmpty,
+                  fm.fileExists(atPath: im.id) else { continue }
+
+            // ATOMICO, igual que el camino de ida. Antes esto hacia truncate(atOffset: 0) y
+            // luego write: si el write fallaba (disco lleno, o iOS matando la app), el .ktx
+            // quedaba en CERO BYTES, y quien lo lee al levantar la interfaz es SpringBoard.
+            // Era el fallo mas grave de toda la app, porque estaba justo en la via de vuelta:
+            // lo que tiene que funcionar cuando todo lo demas ha salido mal.
+            let tmp = im.id + ".iosp-rst"
+            try? fm.removeItem(atPath: tmp)
+            guard fm.createFile(atPath: tmp, contents: nil),
+                  let th = FileHandle(forWritingAtPath: tmp) else { continue }
             do {
-                try h.truncate(atOffset: 0)
-                try h.write(contentsOf: d)
-                fsync(h.fileDescriptor)
-                try h.close()
-                vueltas += 1
-            } catch { try? h.close() }
+                try th.write(contentsOf: d)
+                fsync(th.fileDescriptor)
+                try th.close()
+            } catch {
+                try? th.close(); try? fm.removeItem(atPath: tmp); continue
+            }
+            guard rename(tmp, im.id) == 0 else { try? fm.removeItem(atPath: tmp); continue }
+            vueltas += 1
         }
         // LA COPIA NO SE BORRA SI NO SE HA DEVUELTO TODO. Antes este removeItem estaba fuera de
         // toda condicion: con vueltas = 0 se borraba igual, el boton Restaurar desaparecia, y
         // los bytes originales (3981336 por fichero) ya no existian en ningun sitio. Era la
         // unica salida sin ordenador, y se destruia sola.
-        trabajando = false
+        if !enLote { trabajando = false }
         if vueltas == 0 {
             mensaje = "NO se devolvio ninguna imagen. La copia se conserva: vuelve a intentarlo."
         } else if vueltas < app.imagenes.count {

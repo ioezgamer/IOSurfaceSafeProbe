@@ -11,6 +11,7 @@ struct TweaksView: View {
     @StateObject private var lz = LanzamientoTheme()
     @State private var confirmarLZ = false
     @State private var confirmarLZTodas = false
+    @State private var confirmarLZTodasVuelta = false
     @State private var fotoItem: PhotosPickerItem?
     @StateObject private var bs = BuscadorSuperficies()
     @State private var confirmarMK = false
@@ -183,7 +184,7 @@ struct TweaksView: View {
                 if bs.buscando { ProgressView() }
             }
 
-            Text("Los dos tweaks que funcionan en este aparato, el teclado del marcador y la imagen de lanzamiento, se encontraron a mano. Los dos funcionan por el mismo motivo: son FICHEROS DE IMAGEN que iOS lee directo del disco, no preferencias. Cualquier otra carpeta de imagenes escribible es, por lo mismo, otro tweak posible.\n\nEsto recorre los contenedores y saca todas. SOLO LEE: no escribe, no toca, no renombra. Lo que encuentre es una lista de candidatos, no de tweaks probados.")
+            Text("Los dos tweaks que funcionan en este aparato, el teclado del marcador y la imagen de lanzamiento, se encontraron a mano. Los dos funcionan por el mismo motivo: son FICHEROS DE IMAGEN que iOS lee directo del disco, no preferencias. Cualquier otra carpeta de imagenes escribible es, por lo mismo, otro tweak posible.\n\nEsto recorre los contenedores y saca las que encuentra, con un tope de 4000 ficheros por contenedor que el informe confiesa cuando se alcanza. SOLO LEE: no escribe, no toca, no renombra. Lo que encuentre es una lista de candidatos, no de tweaks probados.")
                 .font(.caption).foregroundStyle(.secondary)
 
             if bs.buscando {
@@ -220,7 +221,7 @@ struct TweaksView: View {
                 if lz.buscando || lz.trabajando { ProgressView() }
             }
 
-            Text("Lo que se ve al abrir una app y su tarjeta en el conmutador. MEDIDO: escribible en 62 apps; ficheros .ktx con cabecera AAPL, todos de 3981336 bytes. Se escribe un PNG encima conservando nombre y dimensiones, que es lo que hace GestaltX.\n\nRIESGO REAL: quien los lee es SpringBoard, y la descripcion del fichero vive en una ruta que este aparato niega, asi que no se puede actualizar. Si SpringBoard no lo digiere, lo peor seria un bucle de respring. Por eso: copia antes de tocar, restaurar byte a byte, y UNA APP CADA VEZ. Empieza por una que no uses.")
+            Text("Lo que se ve al abrir una app y su tarjeta en el conmutador. MEDIDO: escribible en 62 apps; ficheros .ktx con cabecera AAPL, todos de 3981336 bytes. Se escribe un PNG encima conservando nombre y dimensiones, que es lo que hace GestaltX.\n\nRIESGO REAL: quien los lee es SpringBoard, y la descripcion del fichero vive en una ruta que este aparato niega, asi que no se puede actualizar. Si SpringBoard no lo digiere, lo peor seria un bucle de respring. Por eso toda escritura es atomica (temporal y rename encima), hay copia antes de tocar nada, y ningun fichero se escribe sin copia.\n\nPRUEBA PRIMERO EN UNA APP que no uses y comprueba que abre bien. Solo entonces pon el tema entero: el boton de todas esta ahi, pero el orden importa.")
                 .font(.caption).foregroundStyle(.secondary)
 
             if lz.buscando {
@@ -252,18 +253,18 @@ struct TweaksView: View {
             Task {
                 guard let datos = try? await nuevo.loadTransferable(type: Data.self),
                       let img = UIImage(data: datos) else { return }
+                // SIEMPRE se redibuja, aunque la foto sea pequena. No es por el tamano: es
+                // por la ORIENTACION. Una foto hecha en vertical guarda los pixeles apaisados y
+                // una marca EXIF que dice "girala"; UIImage.draw la respeta, pero .cgImage
+                // devuelve el bitmap CRUDO. Como el pintado usa cgImage, una foto de movil
+                // salia girada 90 grados. Redibujarla aplana la orientacion en los pixeles.
                 let lado = max(img.size.width, img.size.height)
-                let f: UIImage
-                if lado > 2048 {
-                    let e = 2048 / lado
-                    let tam = CGSize(width: img.size.width * e, height: img.size.height * e)
-                    let fmt = UIGraphicsImageRendererFormat.default()
-                    fmt.scale = 1
-                    f = UIGraphicsImageRenderer(size: tam, format: fmt).image { _ in
-                        img.draw(in: CGRect(origin: .zero, size: tam))
-                    }
-                } else {
-                    f = img
+                let e = lado > 2048 ? 2048 / lado : 1
+                let tam = CGSize(width: img.size.width * e, height: img.size.height * e)
+                let fmt = UIGraphicsImageRendererFormat.default()
+                fmt.scale = 1
+                let f = UIGraphicsImageRenderer(size: tam, format: fmt).image { _ in
+                    img.draw(in: CGRect(origin: .zero, size: tam))
                 }
                 await MainActor.run {
                     lz.foto = f
@@ -271,9 +272,16 @@ struct TweaksView: View {
                 }
             }
         }
+        .confirmationDialog("Devolver TODAS a su original?",
+                            isPresented: $confirmarLZTodasVuelta, titleVisibility: .visible) {
+            Button("Si, devolver todas") { lz.restaurarTodas() }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Recorre todas las apps que tengan copia guardada y les devuelve su contenido original, byte a byte. Cada fichero se escribe a un temporal y se renombra encima, asi que ninguno queda a medias ni siquiera si algo falla a mitad.\n\nEsto faltaba, y la falta era seria: habia un boton para tematizar 43 apps de un toque y ninguno para deshacerlo.")
+        }
         .confirmationDialog("Ponerlo en TODAS las apps?",
                             isPresented: $confirmarLZTodas, titleVisibility: .visible) {
-            Button("Si, en las \(lz.apps.count)", role: .destructive) { lz.aplicarATodas() }
+            Button("Si, en las \(lz.conImagenUtil)", role: .destructive) { lz.aplicarATodas() }
             Button("Cancelar", role: .cancel) {}
         } message: {
             Text("Va una por una, guardando copia de cada original antes de tocarlo, y PARA en cuanto una falle: las que queden detras se quedan como estan. Cada app conserva su copia y se devuelve desde su propia tarjeta.\n\nEsto es lo que convierte el apartado en un tema: abras la app que abras, se ve lo tuyo. Tarda un rato, son muchos megabytes.\n\nSi algo va MUY mal quien lee estos ficheros es SpringBoard, y lo peor seria un bucle de respring que sin ordenador no se recupera. Prueba primero en una sola app, comprueba que abre bien, y solo entonces pon el tema entero.")
@@ -367,13 +375,23 @@ struct TweaksView: View {
             temaControles
 
             Button { confirmarLZTodas = true } label: {
-                Text("Poner este tema en las \(lz.apps.count) apps")
+                Text("Poner este tema en las \(lz.conImagenUtil) apps")
                     .fontWeight(.semibold)
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
             }
             .buttonStyle(.borderedProminent)
             .tint(.purple)
             .disabled(lz.trabajando || (lz.modo != .color && lz.foto == nil))
+
+            if lz.apps.contains(where: { lz.tieneRespaldo($0) }) {
+                Button { confirmarLZTodasVuelta = true } label: {
+                    Text("Devolver TODAS a su original")
+                        .frame(maxWidth: .infinity).padding(.vertical, 9)
+                }
+                .buttonStyle(.bordered)
+                .tint(.green)
+                .disabled(lz.trabajando)
+            }
 
             Button { confirmarLZ = true } label: {
                 Text("Cambiar la imagen de \(a.id)")

@@ -48,6 +48,8 @@ class CacheManager: ObservableObject {
     @Published var isScanning = false
     @Published var isCleaning = false
     @Published var totalCacheSize: UInt64 = 0
+    /// Cuantas carpetas se respetaron por llevar un tweak puesto.
+    @Published var saltados = 0
     @Published var freedSpace: UInt64 = 0
     @Published var statusMessage = ""
     @Published var detectedGroup: String = "detecting..."
@@ -170,7 +172,19 @@ class CacheManager: ObservableObject {
                     guard wq_grant(cachePath) else { continue }
                     let before = self.directorySize(at: cacheURL)
                     if let items = try? fm.contentsOfDirectory(at: cacheURL, includingPropertiesForKeys: nil) {
-                        for item in items { try? fm.removeItem(at: item) }
+                        for item in items {
+                            // NO SE BORRAN LAS SUPERFICIES TEMATIZADAS. TelephonyUI-10, que es el
+                            // teclado del marcador, vive dentro de Library/Caches del Telefono, y
+                            // este bucle lo borraba entero. El respaldo del tweak sobrevive en
+                            // Application Support de esta app, pero revertir escribe ENCIMA del
+                            // fichero de destino y exige que exista: borrado el directorio, el
+                            // tweak se queda puesto para siempre sin via de vuelta.
+                            if Self.esSuperficieTematizable(item.lastPathComponent) {
+                                self.saltados += 1
+                                continue
+                            }
+                            try? fm.removeItem(at: item)
+                        }
                     }
                     let after = self.directorySize(at: cacheURL)
                     if before > after { freed += (before - after) }
@@ -259,6 +273,15 @@ class CacheManager: ObservableObject {
             }
         }
         return bundleID
+    }
+
+    /// Nombres de carpetas que NO se borran al limpiar cache: son superficies que esta misma
+    /// app sabe tematizar, y borrarlas deja un tweak puesto sin manera de quitarlo.
+    nonisolated static func esSuperficieTematizable(_ nombre: String) -> Bool {
+        let n = nombre.lowercased()
+        return n.hasPrefix("telephonyui")        // teclado del marcador
+            || n.hasPrefix("splashboard")        // imagenes de lanzamiento
+            || n.hasPrefix("com.apple.ipc")      // cache de iconos
     }
 
     private func directorySize(at url: URL) -> UInt64 {

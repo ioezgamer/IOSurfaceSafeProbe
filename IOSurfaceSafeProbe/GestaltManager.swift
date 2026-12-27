@@ -555,6 +555,11 @@ class GestaltManager: ObservableObject {
         statusMessage = forceAll ? "Force rewriting..." : "Applying \(toWrite.count) tweaks..."
         lastError = ""
 
+        // Instantanea en el hilo principal. tweakStates es una @Published que cambia con cada
+        // interruptor que toca el usuario; leerla desde el hilo de fondo (como hacia el bucle de
+        // forceAll) es una carrera de datos sobre un Array.
+        let estadosAhora = tweakStates
+
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
 
@@ -629,8 +634,18 @@ class GestaltManager: ObservableObject {
                     writeCount += 1
                 }
             }
+            var forzadosSaltados: [String] = []
             if forceAll {
-                for state in self.tweakStates {
+                for state in estadosAhora {
+                    // Los que destruyen estructura quedan FUERA tambien aqui. Antes este bucle
+                    // los escribia a false igual, saltandose el bloqueo que la fila promete:
+                    // la etiqueta dice "BLOQUEADO: no se escribe aunque lo actives" y luego
+                    // Force Rewrite lo escribia por detras, y ademas informaba de que no habia
+                    // escrito nada.
+                    guard !state.tweak.destruyeEstructura else {
+                        forzadosSaltados.append(state.tweak.id)
+                        continue
+                    }
                     if case .bool = state.tweak.type, (state.currentValue as? Bool) == false {
                         extra[state.tweak.key] = false
                     }
