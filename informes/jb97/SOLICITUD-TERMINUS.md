@@ -39,8 +39,18 @@ only because it was not obvious to me at first either: I had assumed H11 meant A
 | Kernel | `Darwin Kernel Version 27.0.0: Thu Aug 13 21:40:46 PDT 2026; root:xnu-13432.2.10~2/RELEASE_ARM64_T8110` |
 | Kernel UUID | `DC15DBFE-CEAA-3968-BF5F-C5B5C3587577` |
 
-The UUID was read from `kern.uuid` **on the device** and matches the kernelcache extracted from
-the IPSW, so the cache below is confirmed to be the one the device is running.
+**Correction (27 Dec).** An earlier version of this document said the UUID "was read from
+`kern.uuid` on the device and matches the kernelcache extracted from the IPSW". That was wrong,
+and it overstated a check that was never performed. `kern.uuid` is **not readable** from an app
+sandbox on this build: the device reports it as unavailable, which the app's own Kernel tab now
+states. The UUID above is the `LC_UUID` of the kernelcache **extracted from the IPSW**, not a
+value read from the running kernel.
+
+What is actually established is weaker, and is stated here as such: the running build identifier
+(`24A437`) matches the IPSW the kernelcache was taken from, and the static kernel base measured
+from that kernelcache's load commands (`0xFFFFFFF00700C000`) matches the base the resolver
+recovered on the device. Those two checks hold. The UUID-to-running-kernel comparison does not,
+because the input for it cannot be read.
 
 ## Kernelcache
 
@@ -214,5 +224,6 @@ disclosure works on this pair.
 - Re-runs on the device: it is on `24A437` and I am keeping it there rather than updating, so it
   stays available for testing this pair.
 
-Happy to be told this pair is out of scope — in that case I hope the A15 KASLR data point and the
-`kern.uuid` note are useful on their own.
+Happy to be told this pair is out of scope — in that case I hope the A15 KASLR data point is
+useful on its own. Please disregard the earlier `kern.uuid` note: as corrected above, that sysctl
+is not readable here and the comparison it described was never carried out.
