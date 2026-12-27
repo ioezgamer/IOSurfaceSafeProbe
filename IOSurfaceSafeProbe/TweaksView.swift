@@ -15,6 +15,8 @@ struct TweaksView: View {
     @State private var fotoItem: PhotosPickerItem?
     @StateObject private var bs = BuscadorSuperficies()
     @StateObject private var ts = TemaSuperficie()
+    @State private var abrirSistema = false
+    @State private var abrirHerramientas = false
     @State private var superficieElegida: BuscadorSuperficies.Superficie?
     @State private var confirmarSuperficie = false
     @State private var confirmarMK = false
@@ -37,25 +39,29 @@ struct TweaksView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
+                // EL ORDEN DE ANTES era el de cuando se escribio cada cosa: el estado iba el
+                // OCTAVO, detras de las siete tarjetas que describe, y lo primero que se veia
+                // era cambiar el icono de esta app, que es lo mas marginal que hay aqui. Las
+                // tres cosas que de verdad funcionan estaban desperdigadas con herramientas de
+                // diagnostico en medio.
+                //
+                // Ahora la pantalla sigue el recorrido real: preparar -> elegir el tema ->
+                // elegir donde ponerlo -> deshacerlo si no gusta. Y mientras el telefono no
+                // este preparado NO se pintan ocho tarjetas apagadas: se pinta lo unico que
+                // hay que hacer.
                 VStack(spacing: 16) {
-                    iconosCard
-                    marcadorCard
-                    lanzamientoCard
-                superficiesCard
-                    springboardCard
-                    barridoCard
-                    prefsCard
-                    headerCard
-                    diagnosticCard
-                    if gestalt.gestaltAccessible {
-                        applyBar
-                        searchBar
-                        tweaksList
-                    } else if gestalt.sinAppGroup {
-                        sinAppGroupCard
-                    } else if !gestalt.isLoading {
-                        loadPrompt
+                    if sb.contenedoresCache == nil {
+                        prepararCard
+                        iconosCard          // lo unico que funciona sin preparar nada
+                    } else {
+                        barraEstado
+                        temaCard            // la foto, UNA vez, para todos los destinos
+                        destinos
+                        deshacerCard
+                        iconosCard
                     }
+                    ajustesSistema
+                    herramientas
                 }
                 .padding(.horizontal)
                 .padding(.bottom, 30)
@@ -70,23 +76,23 @@ struct TweaksView: View {
                             Button {
                                 showForceConfirm = true
                             } label: {
-                                Label("Force Rewrite All", systemImage: "arrow.triangle.2.circlepath")
+                                Label("Reescribir todos los ajustes", systemImage: "arrow.triangle.2.circlepath")
                             }
                             Button {
                                 showImmutableConfirm = true
                             } label: {
-                                Label("Lock Plist (Immutable)", systemImage: "lock.shield")
+                                Label("Bloquear el fichero del sistema", systemImage: "lock.shield")
                             }
                             Button {
                                 showEligibilityConfirm = true
                             } label: {
-                                Label("Write AI Eligibility", systemImage: "brain")
+                                Label("Forzar Apple Intelligence", systemImage: "brain")
                             }
                             Divider()
                             Button {
                                 showRespringConfirm = true
                             } label: {
-                                Label("Respring", systemImage: "arrow.clockwise.circle")
+                                Label("Reiniciar la pantalla de inicio", systemImage: "arrow.clockwise.circle")
                             }
                         }
                         if gestalt.hasBackup {
@@ -94,17 +100,17 @@ struct TweaksView: View {
                             Button(role: .destructive) {
                                 showRestoreConfirm = true
                             } label: {
-                                Label("Restore Backup", systemImage: "arrow.uturn.backward")
+                                Label("Devolver los ajustes del sistema", systemImage: "arrow.uturn.backward")
                             }
                         }
                         Button {
                             gestalt.loadGestalt()
                         } label: {
-                            Label("Reload", systemImage: "arrow.clockwise")
+                            Label("Releer el fichero del sistema", systemImage: "arrow.clockwise")
                         }
                     } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.title3)
+                        Label("Sistema", systemImage: "gearshape.2")
+                            .font(.subheadline)
                     }
                 }
             }
@@ -201,7 +207,7 @@ struct TweaksView: View {
             }
 
             Button { bs.buscar(contenedores: sb.contenedoresCache) } label: {
-                Text(sb.contenedoresCache == nil ? "Hace falta el barrido primero" : "Buscar superficies temables")
+                Text(sb.contenedoresCache == nil ? "Prepara el telefono primero, arriba" : "Buscar superficies temables")
                     .fontWeight(.semibold)
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
             }
@@ -271,7 +277,7 @@ struct TweaksView: View {
                 .disabled(ts.trabajando)
             }
             if lz.foto == nil {
-                Text("Elige antes una foto en la tarjeta de imagen de lanzamiento: se usa la misma.")
+                Text("Elige una foto arriba, en Tu tema.")
                     .font(.caption2).foregroundStyle(.orange)
             }
         }
@@ -455,7 +461,6 @@ struct TweaksView: View {
             }
             .font(.caption)
 
-            temaControles
 
             Button { confirmarLZTodas = true } label: {
                 Text("Poner este tema en las \(lz.conImagenUtil) apps")
@@ -968,6 +973,193 @@ struct TweaksView: View {
         )
     }
 
+    // MARK: - La pantalla, por orden de recorrido
+
+    /// PASO 0. Mientras el telefono no este preparado, esto ES la pantalla.
+    ///
+    /// El boton que hay debajo es la llave de TODO lo demas: sin el, lanzamiento, superficies,
+    /// teclado y barrido estan apagados. Hasta ahora era el elemento mas pequeno de la pantalla,
+    /// un .bordered escondido al fondo de la quinta tarjeta, dentro de un informe de diagnostico.
+    /// Y los textos que explicaban por que lo demas estaba apagado decian "hace falta el barrido
+    /// primero", que manda a OTRA tarjeta y NO es lo que desbloquea: lo que desbloquea es esto.
+    private var prepararCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("Preparar el telefono", systemImage: "wand.and.stars")
+                .font(.headline)
+            Text("Para poner tus imagenes en el telefono, la app tiene que localizar antes las apps instaladas. Tarda un par de minutos y SOLO HACE FALTA UNA VEZ: queda guardado.")
+                .font(.caption).foregroundStyle(.secondary)
+            if sb.escaneando {
+                ProgressView(value: sb.progreso)
+                Text(sb.progresoTexto.isEmpty ? "Buscando..." : sb.progresoTexto)
+                    .font(.caption2).foregroundStyle(.secondary)
+                Text("No esta colgado: son cientos de carpetas y se piden de una en una.")
+                    .font(.caption2).foregroundStyle(.orange)
+            } else {
+                Button { sb.escanearContenedores() } label: {
+                    Label("Buscar las apps instaladas", systemImage: "magnifyingglass")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            }
+        }
+        .padding().background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    /// PASO 1. El estado, en DOS LINEAS y arriba del todo.
+    ///
+    /// Antes era la octava tarjeta, con un circulo de 80 puntos y un degradado, y contaba
+    /// "21 tweaks disponibles", que no es lo que nadie necesita saber al abrir. Lo que importa
+    /// es: esta preparada, y que tengo puesto ahora mismo.
+    private var barraEstado: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("Listo - \(sb.contenedoresCache?.count ?? 0) apps localizadas")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Button("Volver a buscar") { sb.escanearContenedores() }
+                    .font(.caption2).disabled(sb.escaneando || ts.trabajando || lz.trabajando)
+            }
+            if !resumenPuesto.isEmpty {
+                Text(resumenPuesto).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    /// Lo que el duenyo tiene puesto AHORA. Es lo que busca quien abre la app por decima vez.
+    private var resumenPuesto: String {
+        var p: [String] = []
+        let conTema = lz.apps.filter { lz.tieneRespaldo($0) }.count
+        if conTema > 0 { p.append("tema en \(conTema) apps") }
+        if mk.hayRespaldo { p.append("teclado tenido") }
+        let n = gestalt.tweakStates.filter { $0.isModified }.count
+        if n > 0 { p.append("\(n) ajustes del sistema") }
+        return p.isEmpty ? "" : "Tienes puesto: " + p.joined(separator: " - ")
+    }
+
+    /// PASO 2. EL TEMA, de la pantalla y no de una tarjeta.
+    ///
+    /// Esto estaba DENTRO de la tarjeta de imagen de lanzamiento, pero lo usan tambien las
+    /// superficies. Por eso habia un aviso naranja que decia "elige antes una foto en la tarjeta
+    /// de imagen de lanzamiento: se usa la misma". Ese aviso no era una instruccion, era la app
+    /// confesando que su propio arbol estaba mal. Al subir el tema aqui, el aviso no se reescribe:
+    /// se borra.
+    private var temaCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Tu tema", systemImage: "paintpalette.fill").font(.headline)
+            Text("Se elige UNA vez y vale para todos los sitios de abajo.")
+                .font(.caption).foregroundStyle(.secondary)
+            temaControles
+        }
+        .padding().background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    /// PASO 3. Donde ponerlo. Las dos probadas abiertas, lo nuevo plegado.
+    @ViewBuilder
+    private var destinos: some View {
+        Text("DONDE PONERLO").font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+        lanzamientoCard
+        marcadorCard
+        superficiesCard
+    }
+
+    /// PASO 4. El camino de vuelta, SIEMPRE a la vista cuando hay algo que deshacer.
+    ///
+    /// Antes "Devolver TODAS a su original" vivia dentro de lanzamientoControles, que solo se
+    /// pinta si lz.apps no esta vacio: habia que volver a buscar apps para poder deshacer. En un
+    /// aparato sin ordenador, deshacer no es una funcion secundaria.
+    @ViewBuilder
+    private var deshacerCard: some View {
+        let conTema = lz.apps.filter { lz.tieneRespaldo($0) }.count
+        if conTema > 0 || mk.hayRespaldo {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Deshacer", systemImage: "arrow.uturn.backward")
+                    .font(.headline).foregroundStyle(.orange)
+                Text("Cada sitio guarda copia de sus originales y se devuelven byte a byte.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if conTema > 0 {
+                    Button(role: .destructive) { confirmarLZTodasVuelta = true } label: {
+                        Label("Quitar el tema de las \(conTema) apps", systemImage: "arrow.uturn.backward")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered).disabled(lz.trabajando)
+                }
+                if mk.hayRespaldo {
+                    Button(role: .destructive) { mk.revertir() } label: {
+                        Label("Devolver el teclado a su color", systemImage: "arrow.uturn.backward")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered).disabled(mk.trabajando)
+                }
+                Text("Las superficies se devuelven desde su propia fila, en Donde ponerlo.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            .padding().background(Color(.secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+        }
+    }
+
+    /// Los ajustes de MobileGestalt. Es OTRA COSA distinta de las imagenes y ahora se lee como
+    /// otra cosa, en vez de ir seguido en el mismo scroll.
+    @ViewBuilder
+    private var ajustesSistema: some View {
+        DisclosureGroup(isExpanded: $abrirSistema) {
+            VStack(spacing: 12) {
+                if gestalt.gestaltAccessible {
+                    applyBar
+                    searchBar
+                    tweaksList
+                } else if gestalt.sinAppGroup {
+                    sinAppGroupCard
+                } else if !gestalt.isLoading {
+                    loadPrompt
+                }
+            }
+            .padding(.top, 8)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Label("Ajustes del sistema", systemImage: "gearshape.2.fill")
+                    .font(.headline)
+                Text(gestalt.gestaltAccessible
+                     ? "\(GestaltManager.allTweaks.count) ajustes. Algunos NO se pueden deshacer: cada uno lo dice."
+                     : "Hace falta cargar el fichero del sistema.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding().background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    /// Lo que solo MIDE y no cambia nada. Plegado y al fondo: es util una vez y luego estorba
+    /// en medio del recorrido de "quiero poner mi foto".
+    private var herramientas: some View {
+        DisclosureGroup(isExpanded: $abrirHerramientas) {
+            VStack(spacing: 16) {
+                barridoCard
+                prefsCard
+                springboardCard
+                diagnosticCard
+            }
+            .padding(.top, 8)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Label("Para curiosear", systemImage: "magnifyingglass.circle")
+                    .font(.headline)
+                Text("Inventarios y diagnosticos. SOLO LEEN, no cambian nada.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding().background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
     private var headerCard: some View {
         VStack(spacing: 14) {
             ZStack {
