@@ -676,9 +676,11 @@ static int mg_scan_section_for_ptr(const uint8_t *sect, size_t size, uintptr_t t
     // combinaciones de stride y desplazamiento discrepan, no hay forma de saber cual es la
     // buena, asi que se devuelve -1 y el que llama NO toca CacheData. Un indice menos es una
     // funcion que no va; un indice equivocado es un movil que no arranca.
-    int candidato = -1;
-    int distintos = 0;
-    int vistos = 0;
+    // __block: el bloque de abajo las modifica, y en Objective-C una variable capturada por un
+    // bloque es de solo lectura salvo que se marque asi.
+    __block int candidato = -1;
+    __block int distintos = 0;
+    __block int vistos = 0;
 
     void (^anota)(int, int, size_t, const char *, int) =
         ^(int v, int stride, size_t ei, const char *tipo, int off) {
