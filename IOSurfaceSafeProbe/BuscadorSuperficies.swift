@@ -92,12 +92,26 @@ final class BuscadorSuperficies: ObservableObject {
                   "/photos", "/camera", "/drafts", "/offlineimages", "/filestore",
                   "/media", "/attachments", "/adjuntos", "/received", "/downloads",
                   "/mensajes", "/documentos", "/scans", "/escaneos",
-                  "/library/sms", "/recordings"] where r.contains(s) {
+                  "/library/sms", "/recordings",
+                  // El barrido del 27-12 saco estas cuatro familias como "sin clasificar", y
+                  // .desconocida SI se deja tocar. Son datos del usuario, no apariencia:
+                  "/n_backup", "/editor-projects", "/saved-histories", "/cloud_project_uploads",
+                  // "/thumbs" sin la "nail": la misma app traia videos/thumbnails (que si se
+                  // reconocia) y Support/<id>/thumbs (que no), siendo lo mismo.
+                  "/thumbs",
+                  // Media de las conversaciones, por id de chat, y fotos de perfil de contactos.
+                  "/gallerymedia", "/spotlight-profile",
+                  // Material de grabacion y montaje a medio hacer.
+                  "/sampling/", "/autocut"] where r.contains(s) {
             return .personal
         }
         // Cache de red: se repuebla sola, asi que el tema no dura.
         for s in ["imagecache", "imagepipeline", "diskcache", "urlcache", "fscacheddata",
-                  "kingfisher", "pindiskcache", "imagedownloader", "/cask/"] where r.contains(s) {
+                  "kingfisher", "pindiskcache", "imagedownloader", "/cask/",
+                  // La lista de ignorar lleva "/Library/WebKit", pero el cache de red vive en
+                  // "/Library/Caches/WebKit", que no casa, y salia como candidato.
+                  "networkcache", "/webkit/", "ssnap_image_cache",
+                  "graphicscache", "/link presentation icons"] where r.contains(s) {
             return .cache
         }
         // Superficies de apariencia de verdad, las que salieron en el barrido de este aparato.
@@ -148,7 +162,13 @@ final class BuscadorSuperficies: ObservableObject {
         if b[0] == 0xAB, b[1] == 0x4B, b[2] == 0x54, b[3] == 0x58 { return "KTX" }
         if b[0] == 0x42, b[1] == 0x4F, b[2] == 0x56, b[3] == 0x41 { return "CAR" }
         if b[0] == 0x47, b[1] == 0x49, b[2] == 0x46 { return "GIF" }
-        if b.count >= 4, b[0] == 0x52, b[1] == 0x49, b[2] == 0x46, b[3] == 0x46 { return "WEBP" }
+        // RIFF es un contenedor, no un formato: los .bank de audio tambien lo son y se contaban
+        // como imagenes. El sello real del WEBP esta en los bytes 8..11.
+        if b[0] == 0x52, b[1] == 0x49, b[2] == 0x46, b[3] == 0x46 {
+            guard d.count >= 12 else { return nil }
+            let w = [UInt8](d[8..<12])
+            return (w == [0x57, 0x45, 0x42, 0x50]) ? "WEBP" : nil
+        }
         return nil
     }
 
