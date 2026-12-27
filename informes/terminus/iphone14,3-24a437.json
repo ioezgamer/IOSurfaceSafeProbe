@@ -8,7 +8,9 @@
     "text_exec_base": "0xfffffff00a1ac000",
     "text_exec_probe_size": "0x100000",
     "trace_ring_base": "0xfffffff00af0c280",
-    "trace_ring_counter": "0xfffffff00af24280"
+    "trace_ring_counter": "0xfffffff00af24280",
+    "scratch_base": "0xfffffff00af21280",
+    "scratch_size": "0x3000"
   },
   "ane_interface": "com.apple.driver.AppleH11ANEInterface",
   "build": "24A437",
@@ -48,7 +50,7 @@
   "kernel_sha256": "742714192f267bf7fbfe3de8c5437b534d7f305bf87c8b77c4d1ad9dd7446385",
   "machine": "iPhone14,3",
   "schema": 1,
-  "status": "scratch-base-REABIERTO-candidatos-sin-validar",
+  "status": "14-de-14-derivado-SIN-VALIDAR-EN-APARATO",
   "templates_validated": false,
   "derivation_notes": "13 de 14 campos derivados por firma cruzada contra el par conocido-bueno iPhone12,1 24B156, cuyo kernelcache reproduce exactamente las 9 direcciones del perfil validado. Cada campo verificado por un segundo agente que reimplemento el metodo desde cero y lo probo a ciegas sobre la referencia, reencontrando sus valores conocidos. NO EJECUTABLE: falta scratch_base.",
   "terminus_table_discrepancy": "La fila iphone12,8-24A446 de sources/krw/target_profile.m:331-343 dice planes 235/236/91/92 y readPostObjectLinkOffset=0, pero su binario da 237/251/93 y envelope en +0x2718. Hallazgo colateral; afecta a Terminus, no a este perfil.",
@@ -65,5 +67,24 @@
       "0xfffffff00af21280": "DUDOSO, sin refutar. Anillo de traza, regla R3, registros 1792..2047. Geometria identica a ipad16,1-24B156 y iphone19,4-24C65. La referencia desde 0xfffffff009a9bf4c que lo tumbo antes es la funcion ESCRITORA del anillo (0xfffffff009a9bf0c) y es la unica que lo toca; no hay lector. Incognita abierta: el ritmo de emision de registros, que no se puede acotar estaticamente porque el escritor es destino de llamada indirecta firmada.",
       "0xfffffff00aef0000": "DUDOSO, sin refutar, y NUEVO: ninguno de los cinco barridos previos lo habia mirado. Cola de FairPlayIOKit __DATA,__common, 0xda99 bytes sin una sola referencia estatica. Falta comprobar si __common se rellena en ejecucion."
     }
+  },
+  "scratch_base_derivacion": {
+    "valor": "0xfffffff00af21280, tamano 0x3000. En ejecucion con el slide verificado 0x33528000: 0xfffffff03e449280. El final cae exactamente en 0xfffffff00af24280, que es el contador del anillo, de modo que scratch ocupa los registros 1792..2047 del anillo de traza. Es la regla R3, el mismo patron que Terminus ya envia para ipad16,1-24B156 y iphone19,4-24C65.",
+    "por_que_se_descarto_antes": "Un barrido previo lo tumbo por \"una referencia desde 0xfffffff009a9bf4c\". Esa direccion es la funcion ESCRITORA del anillo, no un lector externo: su adrp x9,#0xfffffff00af0c000 / add x9,x9,#0x280 es como alcanza la base. Descartar el anillo por su propio escritor es descartarlo por existir.",
+    "el_escritor_es_inalcanzable": {
+      "funcion": "0xfffffff009a9bf0c, identificada por desensamblado: toma el contador en 0xfffffff00af24280, hace fetch-add, enmascara con 0x7ff (2048 ranuras), multiplica por 0x30, suma la base 0xfffffff00af0c280 y hace str q0,[x22].",
+      "ramas_directas": "CERO. Barrido de BL y B sobre todos los segmentos legibles del kernelcache.",
+      "punteros_encadenados": "CERO. Recorrido real de LC_DYLD_CHAINED_FIXUPS: 513305 ranuras, 125789 objetivos distintos, ptr_format 8, base 0xfffffff007004000.",
+      "adrp_add": "CERO pares ADRP+ADD que formen su direccion.",
+      "controles_que_validan_el_metodo": "Control de ramas: ml_static_mfree (0xfffffff00a3753cc) sale con 8 BL mas 4 B = 12. Control de punteros: el objetivo conocido 0xfffffff00a870810 aparece entre los objetivos, y en la PROPIA PAGINA del escritor hay 36 funciones que si son objetivo de puntero. Es decir: el metodo encuentra punteros a funcion en esa misma pagina, y al escritor no le encuentra ninguno."
+    },
+    "aviso_de_metodo": "Los barridos anteriores de este proyecto daban \"0 punteros de datos\" para todo porque buscaban la direccion virtual literal o sus 32 bits bajos. En este kernelcache los punteros guardados en datos son cadenas de fixups ARM64E_KERNEL: la palabra en fichero lleva el offset relativo a 0xfffffff007004000 y el salto al siguiente en los bits 51-61. Sin decodificar eso, un barrido no encuentra NINGUN puntero, nunca, para ninguna direccion. Ojo tambien con la estructura dyld_chained_starts_in_segment: empieza por un uint32 size, no por dos uint16.",
+    "comprobaciones_de_krw_m": "Pasa krw.m:1490-1507 entero. Canonica si. scratchSize 0x3000 no es menor que 0x3000. traceRingBase 0xfffffff00af0c280 mas 0x18000 = 0xfffffff00af24280, que no supera staticTop 0xfffffff00af4c000 (staticKernelBase 0xfffffff00700c000 mas imageSize 0x3f40000). scratchBase no es menor que staticKernelBase. staticScratchEnd 0xfffffff00af24280 no supera staticTop. Y alineado a 8, que es lo unico que krw.m exige (krw.m:5143).",
+    "lo_que_NO_esta_validado": "TODO lo de aguas abajo. Nada de esto se ha ejecutado contra el aparato. templates_validated sigue en false: las plantillas HWX para h14 no se han probado nunca en un A15. Y el analisis estatico no puede excluir un puntero calculado en ejecucion, aunque las ranuras de hook del modulo (0xfffffff00af07958 y 0x960) son zerofill, solo se leen y nunca se escriben."
+  },
+  "candidatos_descartados": {
+    "0xfffffff00ac90000": "REFUTADO. Ultima pagina de __PRELINK_INFO.",
+    "0xfffffff00aef0000": "REFUTADO. Cola de FairPlayIOKit __DATA,__common. La razon por la que parecia viva como candidata (\"0xda99 bytes sin una sola referencia estatica\") es cierta y no significa nada: el 98.7% de ese __common no tiene referencia estatica porque el kext alcanza sus globales por una tabla de punteros indexada en ejecucion, no por adrp. Y la tabla si apunta al hueco por su base: el slot 0xfffffff007f70598 contiene &0xfffffff00aeefac4, y 0xaeefac4 + 0x6804 = 0xaef62c8, con el candidato dentro.",
+    "barrido_sin_alinear": "CERO HONESTO. 37 tramos de 0x2758 o mas, a cero y sin referencias; 9 en zona prohibida; de los 28 restantes, 28 de 28 terminan a distancia CERO de una referencia y 20 empiezan a distancia UNO. Es la firma del interior de un objeto vivo, no de espacio muerto. Ademas el censo de las 637 secciones del area escribible demuestra que los unicos huecos de relleno de 0x2758 o mas son los dos ya prohibidos (__KLDDATA 0x3dbf y __BOOTDATA 0x33c8)."
   }
 }
