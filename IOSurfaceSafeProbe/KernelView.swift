@@ -315,7 +315,15 @@ struct KernelView: View {
     }
 
     private var piePagina: some View {
-        Text("El deslizamiento de KASLR por si solo no da lectura ni escritura de kernel. Es una de las piezas, y la unica que esta pantalla puede obtener sin un perfil de aparato. Terminus necesita ademas una entrada de 43 campos para la pareja exacta de aparato y build, que este aparato no tiene publicada.")
+        // ESTE TEXTO ESTABA DESFASADO.
+        //
+        // Decia que Terminus necesita una entrada de 43 campos "que este aparato no tiene
+        // publicada", y se quedaba ahi. Publicada no la tiene, es cierto: nadie la ha subido.
+        // Pero construida si, y la construimos nosotros. Esta en el repositorio, en
+        // informes/terminus/iphone14,3-24a437.json, con 13 de sus 14 campos medidos y cada uno
+        // verificado dos veces, la segunda a ciegas contra un aparato de referencia conocido.
+        // Dejar el texto antiguo hacia creer que no hay nada, cuando falta un campo.
+        Text("El deslizamiento de KASLR por si solo no da lectura ni escritura de kernel: es una pieza de tres. Esta es la que esta pantalla puede medir sola.\n\nLa segunda pieza, un fallo del kernel, esta localizada: el parser HWX del Neural Engine acepta un identificador de plano de 32 bits sin acotarlo. Apple lo arreglo en 27.3 beta 1. Tu build no lo tiene arreglado.\n\nLa tercera es el perfil de aparato, una entrada de 43 campos para esta pareja exacta de aparato y build. Nadie la ha publicado, pero esta construida en este repositorio: 13 de sus 14 campos medidos y verificados dos veces. Falta uno, scratch_base, y es lo unico que separa a este aparato de la lectura y escritura de kernel.")
             .font(.caption2).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
