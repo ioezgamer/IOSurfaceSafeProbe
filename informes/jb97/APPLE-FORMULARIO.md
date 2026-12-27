@@ -29,7 +29,17 @@ Unchecked plane-ID write in AppleH11ANEInterface HWX property dispatcher (proper
 
 ## 4. What is required to reproduce this issue?
 
-**Este campo tiene límite de caracteres.** Usá la versión que te acepte.
+**Si el tope aquí también es 1000**, usá esta (547 caracteres):
+
+```
+An iPhone 13 Pro Max (iPhone14,3) running iOS 27.0 (build 24A437), or alternatively the kernelcache extracted from iPhone14,3_27.0_24A437_Restore.ipsw (Apple CDN) and an arm64 disassembler.
+
+This finding is the result of static analysis of the shipped kernelcache. The unchecked store was NOT triggered on the device; the report documents the code path and its comparison against the patched build 24C69, where Apple has already added the missing bounds check.
+
+Kernelcache SHA-256: 742714192f267bf7fbfe3de8c5437b534d7f305bf87c8b77c4d1ad9dd7446385
+```
+
+Si aprieta más, las versiones cortas:
 
 Corta (93 caracteres):
 
@@ -179,21 +189,24 @@ The device remains on iOS 27.0 (24A437) and is available for any further verific
 No tenés un PoC funcional — el fallo nunca se disparó en el aparato, el análisis es estático.
 Marcar "Yes" sin adjuntar un exploit que funcione sería falso.
 
-**Este campo también tiene límite de caracteres.** Usá la que te acepte.
-
-Corta (95 caracteres):
+**Límite medido: 1000 caracteres.** Usá esta, que ocupa 978:
 
 ```
-Static analysis only; the only test device is non-restorable, so the fault was never triggered.
+No functional proof of concept is attached. The issue was identified by static analysis of the shipped kernelcache and confirmed by differential analysis against the patched build 24C69, where Apple has already added the missing bounds check. The unchecked store was never triggered on the device.
+
+The reason is practical, not technical: the only device available for this research is the researcher's personal iPhone 13 Pro Max, which is not restorable: there is no access to a computer, and this model is not covered by Apple's wireless restore. Triggering kernel memory corruption on it risks permanent loss of the device, so the work was deliberately stopped at static analysis.
+
+What was demonstrated on the physical device is the KASLR defeat described in the report, which is an independent technique included as context on exploitability.
+
+The researcher can assist with verification by any means that does not require triggering the fault on the only available device.
 ```
 
-Media (182 caracteres):
+Alternativas más cortas, por si algún campo aprieta más:
 
-```
-Static analysis only, confirmed by diffing 24A437 against the patched 24C69. The sole test device is the researcher's personal, non-restorable iPhone, so the fault was never triggered.
-```
+- 95 caracteres: `Static analysis only; the only test device is non-restorable, so the fault was never triggered.`
+- 182 caracteres: `Static analysis only, confirmed by diffing 24A437 against the patched 24C69. The sole test device is the researcher's personal, non-restorable iPhone, so the fault was never triggered.`
 
-La explicación completa (por si en algún momento hay sitio para ella):
+La explicación completa original (más larga que 1000, por si sirve en otro sitio):
 
 ```
 No functional proof of concept is attached. This issue was identified through static analysis
