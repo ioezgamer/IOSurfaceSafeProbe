@@ -173,12 +173,17 @@ final class MarcadorTheme: ObservableObject {
             guard let datos = fm.contents(atPath: respaldoDir + "/" + f) else { continue }
             if escribirEncima(d + "/" + f, datos) { hechas += 1 }
         }
-        try? fm.removeItem(atPath: respaldoDir)
-        hayRespaldo = false
+        // El respaldo solo se borra si se devolvio algo. Antes se borraba siempre y ademas el
+        // mensaje de hechas == 0 decia "No habia respaldo", que es falso: lo habia y se acababa
+        // de destruir. Con hayRespaldo = false fijo, el boton desaparecia encima.
+        if hechas > 0 {
+            try? fm.removeItem(atPath: respaldoDir)
+        }
+        hayRespaldo = fm.fileExists(atPath: respaldoDir)
         trabajando = false
         mensaje = hechas > 0
             ? "\(hechas) teclas devueltas a su arte original. Abre el marcador para verlo."
-            : "No habia respaldo. Si algo quedo mal, borrar la carpeta hace que iOS rehaga las teclas de fabrica."
+            : "No se devolvio ninguna tecla. La copia se conserva: vuelve a intentarlo."
     }
 
     /// Escribe sin crear: el fichero tiene que existir ya. Es la invariante de Facet.

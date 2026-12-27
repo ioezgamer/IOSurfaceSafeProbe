@@ -128,7 +128,7 @@ struct TweaksView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Rewrites ALL enabled tweaks to CacheExtra and keeps CacheData intact. Use this if tweaks show active but don't take effect.")
+                Text("Reescribe en CacheExtra todos los tweaks activos.\n\nESTE TEXTO DECIA 'keeps CacheData intact' Y ERA FALSO: tanto Aplicar como esto parchean dos ranuras DENTRO de CacheData. El indice de esas ranuras salia de una heuristica que devolvia el primer entero plausible que encontrara, sin comprobar nada; ahora se exige que todos los candidatos coincidan y que la ranura contenga ya un 0 o un 1, y si no se cumple NO se toca CacheData. Un tweak que no surte efecto es molesto; una ranura ajena corrompida la lee SpringBoard al arrancar.")
             }
             .confirmationDialog("Respring?", isPresented: $showRespringConfirm, titleVisibility: .visible) {
                 Button("Respring Now", role: .destructive) {
@@ -147,11 +147,11 @@ struct TweaksView: View {
                 Text("Searches for the eligibility container in SystemGroup and writes an AI eligibility override. This may not work if the eligibility daemon doesn't use a container path.")
             }
             .confirmationDialog("Lock Plist?", isPresented: $showImmutableConfirm, titleVisibility: .visible) {
-                Button("Set Immutable Flag") {
-                    gestalt.setImmutable()
-                }
                 Button("Clear Immutable Flag") {
                     gestalt.clearImmutable()
+                }
+                Button("Set Immutable Flag", role: .destructive) {
+                    gestalt.setImmutable()
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
@@ -208,7 +208,7 @@ struct TweaksView: View {
             }
             Button("Cancelar", role: .cancel) {}
         } message: {
-            Text("Se guarda copia byte a byte de cada imagen antes de tocar nada, y Restaurar las devuelve exactamente como estaban. Solo se cambia esta app.")
+            Text("Se guarda copia byte a byte de cada imagen antes de tocar nada, se comprueba que exista antes de escribir cada fichero, y se escribe a un temporal con rename encima, asi que ningun .ktx queda a medias. Si lo que llega al disco no coincide, se devuelve la copia en el acto. Solo se cambia esta app.\n\nDONDE VIVE LA COPIA, QUE IMPORTA: dentro del contenedor de ESTA app. Si la reinstalas con SideStore cada 7 dias y eso borra sus datos, la copia se va con ellos y las imagenes se quedan como esten. Restaura antes de reinstalar.")
         }
     }
 

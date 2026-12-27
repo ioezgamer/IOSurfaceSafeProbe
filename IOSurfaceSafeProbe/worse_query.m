@@ -666,6 +666,32 @@ static int mg_scan_section_for_ptr(const uint8_t *sect, size_t size, uintptr_t t
     static const int int16Offs[]  = { 0x26, 0x38, 0x3A, 0x24, 0x2A, 0x28, 0x20, 0 };
     static const int int32Offs[]  = { 0x24, 0x20, 0x28, 0x2C, 0x30, 0 };
 
+    // ANTES ESTO DEVOLVIA EL PRIMER ENTERO MENOR QUE 4096, probando 5 strides por 12
+    // desplazamientos, SIN COMPROBAR NADA. El que llama escribe 8 bytes en idx*8 de CacheData y
+    // marca esa ranura como valida, asi que un indice equivocado corrompe una entrada cualquiera
+    // de la cache de MobileGestalt, que lee SpringBoard al levantar la interfaz. Y pasaba en
+    // CADA aplicacion, fuera cual fuera el tweak.
+    //
+    // Ahora se recogen TODOS los candidatos y solo se devuelve uno si TODOS coinciden. Si dos
+    // combinaciones de stride y desplazamiento discrepan, no hay forma de saber cual es la
+    // buena, asi que se devuelve -1 y el que llama NO toca CacheData. Un indice menos es una
+    // funcion que no va; un indice equivocado es un movil que no arranca.
+    int candidato = -1;
+    int distintos = 0;
+    int vistos = 0;
+
+    void (^anota)(int, int, size_t, const char *, int) =
+        ^(int v, int stride, size_t ei, const char *tipo, int off) {
+        vistos++;
+        if (candidato < 0) {
+            candidato = v;
+        } else if (candidato != v) {
+            distintos++;
+        }
+        NSLog(@"[mg_cache] candidato: stride=%d entry=%zu %s@0x%X=%d",
+              stride, ei, tipo, off, v);
+    };
+
     for (int si = 0; strides[si]; si++) {
         int stride = strides[si];
         if ((size_t)stride > size) continue;
@@ -676,31 +702,32 @@ static int mg_scan_section_for_ptr(const uint8_t *sect, size_t size, uintptr_t t
             memcpy(&rawPtr, entry, 8);
             if ((rawPtr & 0x0000FFFFFFFFFFFF) != target) continue;
 
-            // Int16 offsets
             for (int ii = 0; int16Offs[ii]; ii++) {
                 int off = int16Offs[ii];
                 if (off + 2 > stride) continue;
                 int16_t v; memcpy(&v, entry + off, 2);
-                if (v >= 0 && v < 4096) {
-                    NSLog(@"[mg_cache] descriptor hit: stride=%d entry=%zu Int16@0x%X=%d",
-                          stride, ei, off, (int)v);
-                    return (int)v;
-                }
+                if (v >= 0 && v < 4096) anota((int)v, stride, ei, "Int16", off);
             }
-            // Int32 offsets
             for (int ii = 0; int32Offs[ii]; ii++) {
                 int off = int32Offs[ii];
                 if (off + 4 > stride) continue;
                 int32_t v; memcpy(&v, entry + off, 4);
-                if (v >= 0 && v < 4096) {
-                    NSLog(@"[mg_cache] descriptor hit: stride=%d entry=%zu Int32@0x%X=%d",
-                          stride, ei, off, (int)v);
-                    return (int)v;
-                }
+                if (v >= 0 && v < 4096) anota((int)v, stride, ei, "Int32", off);
             }
         }
     }
-    return -1;
+
+    if (vistos == 0) {
+        NSLog(@"[mg_cache] ningun candidato");
+        return -1;
+    }
+    if (distintos > 0) {
+        NSLog(@"[mg_cache] RECHAZADO: %d candidatos y no coinciden (%d discrepancias). "
+              @"No se toca CacheData.", vistos, distintos);
+        return -1;
+    }
+    NSLog(@"[mg_cache] indice %d, unanime entre %d candidatos", candidato, vistos);
+    return candidato;
 }
 
 static int mg_scan_descriptors(const char *sectName, const char *targetStr) {

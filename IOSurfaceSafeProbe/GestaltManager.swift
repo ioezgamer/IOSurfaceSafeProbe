@@ -573,6 +573,18 @@ class GestaltManager: ObservableObject {
             if !FileManager.default.fileExists(atPath: backupPath) {
                 try? FileManager.default.copyItem(atPath: path, toPath: backupPath)
             }
+            // Si la copia no existe despues de intentarla, NO se escribe. Antes el try? se
+            // tragaba el fallo y mas abajo se ponia hasBackup = true a secas, asi que la
+            // interfaz ensenaba el escudo de "Backup" sin que hubiera ninguna copia.
+            let hayCopia = FileManager.default.fileExists(atPath: backupPath)
+            if !hayCopia {
+                DispatchQueue.main.async {
+                    self.statusMessage = "SIN RESPALDO: no se pudo copiar el plist. No se escribe nada."
+                    self.hasBackup = false
+                    self.isLoading = false
+                }
+                return
+            }
 
             guard let plistData = FileManager.default.contents(atPath: path) else {
                 DispatchQueue.main.async {
@@ -625,6 +637,10 @@ class GestaltManager: ObservableObject {
                 }
             }
             plist["CacheExtra"] = extra
+            // La lista de bloqueados se rellenaba y no se usaba: se descartaban en silencio y
+            // el mensaje final pedia reiniciar como si se hubiera escrito algo.
+            let avisoBloqueados = bloqueados.isEmpty ? ""
+                : " BLOQUEADOS, no escritos: " + bloqueados.joined(separator: ", ") + "."
 
             // Step 2: Patch gate flags in CacheData (greenTea=false, notGreenTea=true)
             // This tells iOS to trust CacheExtra values instead of querying the daemon.
@@ -671,10 +687,14 @@ class GestaltManager: ObservableObject {
 
                 DispatchQueue.main.async {
                     self.modifiedCount = writeCount
-                    self.hasBackup = true
+                    self.hasBackup = FileManager.default.fileExists(atPath: backupPath)
                     self.hasCacheData = plist["CacheData"] != nil
                     self.cacheDataPatchInfo = cdStatus
-                    self.statusMessage = "CacheExtra: \(writeCount) (\(verified) ok). Gates: \(cdStatus). REBOOT required."
+                    // Si no se ha escrito NADA, no se pide reiniciar: antes decia "REBOOT
+                    // required" aunque lo unico seleccionado estuviera bloqueado.
+                    self.statusMessage = writeCount == 0
+                        ? "No se escribio ninguna clave.\(avisoBloqueados) Gates: \(cdStatus)."
+                        : "CacheExtra: \(writeCount) (\(verified) ok). Gates: \(cdStatus).\(avisoBloqueados) REBOOT required."
                     self.isLoading = false
                 }
             } catch {
@@ -715,20 +735,39 @@ class GestaltManager: ObservableObject {
         }
         let slotCount = size / 9
 
+        // Se trabaja sobre una COPIA y solo se devuelve si se pueden parchear LAS DOS ranuras.
+        // Antes se escribia directamente sobre data y se devolvia "OK" con una sola parcheada,
+        // que es justo el medio estado que esta app condena en otros sitios: greenTea a 0 sin
+        // notGreenTea a 1 deja la cache diciendo dos cosas incompatibles.
+        var copia = data
         var patched = 0
         var log = ""
 
         func patchSlot(key: String, label: String, value: UInt64) {
             let idx = Int(mg_cache_index(key))
             guard idx >= 0 && idx < slotCount else {
-                log += "\(label): not found (\(idx)) "
+                log += "\(label): sin indice fiable (\(idx)) "
                 return
             }
             let valueOff = idx * 8
             let validOff = slotCount * 8 + idx
-            data.replaceSubrange(valueOff ..< valueOff + 8,
-                                 with: withUnsafeBytes(of: value.littleEndian) { Data($0) })
-            data[validOff] = 1
+            guard validOff < copia.count, valueOff + 8 <= slotCount * 8 else {
+                log += "\(label): indice \(idx) fuera de rango "
+                return
+            }
+            // La ranura tiene que PARECER una bandera de puerta antes de tocarla. Si lo que hay
+            // ahi no es 0 ni 1, el indice apunta a otra cosa y escribir corromperia una entrada
+            // ajena de la cache. Es la comprobacion que faltaba.
+            let actualLE = copia.withUnsafeBytes {
+                $0.loadUnaligned(fromByteOffset: valueOff, as: UInt64.self)
+            }
+            guard actualLE <= 1 else {
+                log += "\(label): la ranura \(idx) vale \(actualLE), no es una bandera; no se toca "
+                return
+            }
+            copia.replaceSubrange(valueOff ..< valueOff + 8,
+                                  with: withUnsafeBytes(of: value.littleEndian) { Data($0) })
+            copia[validOff] = 1
             log += "\(label)=\(value)@\(idx) "
             patched += 1
         }
@@ -736,7 +775,14 @@ class GestaltManager: ObservableObject {
         patchSlot(key: kGreenTeaKey,    label: "greenTea",    value: 0)
         patchSlot(key: kNotGreenTeaKey, label: "notGreenTea", value: 1)
 
-        return patched > 0 ? "OK (\(log.trimmingCharacters(in: .whitespaces)))" : "FAIL: \(log)"
+        guard patched == 2 else {
+            // No se toca nada. Los tweaks se escriben igual en CacheExtra; lo unico que se
+            // pierde es el atajo de las banderas, que puede hacer que algun valor no se aplique.
+            // Eso es un tweak que no funciona, no un movil que no arranca.
+            return "NO TOCADO (\(patched)/2): \(log.trimmingCharacters(in: .whitespaces))"
+        }
+        data = copia
+        return "OK (\(log.trimmingCharacters(in: .whitespaces)))"
     }
 
     // MARK: - Respring
@@ -789,9 +835,21 @@ class GestaltManager: ObservableObject {
             }
 
             do {
+                // Antes esto era removeItem + copyItem: borraba el plist VIVO y luego copiaba.
+                // Si la copia fallaba entre medias, el aparato se quedaba sin
+                // com.apple.MobileGestalt.plist, y nada garantiza que iOS lo regenere.
+                // Ahora se leen los bytes del respaldo y se escriben de una vez con .atomic:
+                // el fichero nunca deja de existir, y si la lectura falla no se ha tocado nada.
+                guard let datos = FileManager.default.contents(atPath: backupPath),
+                      !datos.isEmpty else {
+                    DispatchQueue.main.async {
+                        self.statusMessage = "El respaldo no se puede leer o esta vacio. No se toca el plist."
+                        self.isLoading = false
+                    }
+                    return
+                }
                 chflags(path, 0)
-                try FileManager.default.removeItem(atPath: path)
-                try FileManager.default.copyItem(atPath: backupPath, toPath: path)
+                try (datos as NSData).write(toFile: path, options: .atomic)
                 DispatchQueue.main.async {
                     self.statusMessage = "Backup restored — REBOOT to take effect"
                     self.isLoading = false
@@ -808,24 +866,45 @@ class GestaltManager: ObservableObject {
 
     // MARK: - Bulk
 
-    func enableAll(in category: TweakCategory) {
+    /// Activar en bloque SALTA los peligrosos y los sin identificar. Poner una etiqueta de
+    /// riesgo en cada fila y dejar luego un boton que los activa todos de un toque seria
+    /// ponerle cerradura a la puerta y dejar la ventana abierta: hay 6 PELIGROSO y 8 SIN
+    /// IDENTIFICAR entre los 21. Quien quiera uno de esos, que lo active a mano y lea su
+    /// etiqueta. Devuelve los que no ha tocado, para poder decirlo en la interfaz.
+    @discardableResult
+    func enableAll(in category: TweakCategory) -> [String] {
+        var saltados: [String] = []
         for i in tweakStates.indices {
             guard tweakStates[i].tweak.category == category else { continue }
-            if case .bool = tweakStates[i].tweak.type {
-                tweakStates[i].currentValue = true
-                tweakStates[i].isModified = true
+            guard case .bool = tweakStates[i].tweak.type else { continue }
+            let r = tweakStates[i].tweak.riesgo
+            if r == .peligroso || r == .desconocido || tweakStates[i].tweak.destruyeEstructura {
+                saltados.append(tweakStates[i].tweak.name)
+                continue
             }
+            tweakStates[i].currentValue = true
+            tweakStates[i].isModified = true
         }
+        if !saltados.isEmpty {
+            statusMessage = "Saltados por riesgo (actívalos a mano si los quieres): "
+                + saltados.joined(separator: ", ")
+        }
+        return saltados
     }
 
+    /// Desactivar en bloque devuelve cada tweak a SU VALOR ORIGINAL, no a false. Antes ponia
+    /// false en todo, lo que ANADIA a CacheExtra claves que no estaban antes, incluidas las de
+    /// hardware que este modelo SI tiene: desactivar acababa declarando ausente algo presente.
     func disableAll(in category: TweakCategory) {
         for i in tweakStates.indices {
             guard tweakStates[i].tweak.category == category else { continue }
-            if case .bool = tweakStates[i].tweak.type {
-                tweakStates[i].currentValue = false
-                tweakStates[i].isModified = true
-            }
+            guard case .bool = tweakStates[i].tweak.type else { continue }
+            let original = tweakStates[i].originalValue
+            tweakStates[i].currentValue = original
+            tweakStates[i].isModified = (original as? Bool) != (tweakStates[i].currentValue as? Bool)
+                || (original == nil) != (tweakStates[i].currentValue == nil)
         }
+        statusMessage = "Devueltos a su valor original."
     }
 
     // MARK: - Eligibility

@@ -73,7 +73,19 @@ final class LanzamientoTheme: ObservableObject {
         }
         let w = u32(40), h = u32(44)
         guard w > 0, w < 20000, h > 0, h < 20000 else { return nil }
+        // Tope de pixeles. Sin el, una cabecera con 19999 x 19999 pide casi 400 millones de
+        // pixeles, que a 4 bytes son mas de 1,5 GB: iOS mata la app a mitad de aplicar, y con el
+        // camino anterior eso dejaba un .ktx truncado. Los .ktx reales de este aparato miden
+        // 3981336 bytes, asi que las dimensiones plausibles estan muy por debajo.
+        guard w * h <= 50_000_000 else { return nil }
         return (w, h)
+    }
+
+    /// La firma PNG de 8 bytes, igual que en el camino del teclado (MarcadorTheme.esPNG).
+    /// Aqui no habia NINGUNA validacion: lo que saliera de pintar() iba al disco sin mirarlo.
+    private nonisolated static func esPNG(_ d: Data) -> Bool {
+        guard d.count > 8, d.count <= 8 * 1024 * 1024 else { return false }
+        return Array(d.prefix(8)) == [137, 80, 78, 71, 13, 10, 26, 10]
     }
 
     /// Recorre los contenedores del barrido y se queda con los que tienen imagen de lanzamiento.
@@ -166,47 +178,88 @@ final class LanzamientoTheme: ObservableObject {
         let dir = respaldoBase + "/" + app.id
         let c = UIColor(color)
 
-        // COPIA PRIMERO, byte a byte. Si falla una sola, se deshace la copia y no se escribe nada.
-        if !fm.fileExists(atPath: dir) {
-            guard (try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)) != nil else {
+        // COPIA PRIMERO, Y POR FICHERO. Antes todo este bloque estaba dentro de
+        // `if !fm.fileExists(atPath: dir)`: en la SEGUNDA aplicacion no se copiaba nada, asi que
+        // una instantanea nueva que iOS hubiera generado entre medias se sobrescribia sin copia.
+        guard (try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)) != nil else {
+            trabajando = false
+            mensaje = "No se pudo crear la carpeta de copia. No se ha tocado nada."
+            return
+        }
+        func rutaCopia(_ im: Imagen) -> String {
+            dir + "/" + im.nombre.replacingOccurrences(of: "/", with: "__")
+        }
+        for im in utiles where !fm.fileExists(atPath: rutaCopia(im)) {
+            // Si un original no se puede LEER, se aborta. Antes era `continue`, y el bucle de
+            // escritura recorria la lista entera igual: se podia escribir encima de una imagen
+            // de la que no habia copia.
+            guard let orig = fm.contents(atPath: im.id), !orig.isEmpty,
+                  (try? orig.write(to: URL(fileURLWithPath: rutaCopia(im)), options: .atomic)) != nil else {
                 trabajando = false
-                mensaje = "No se pudo crear la carpeta de copia. No se ha tocado nada."
+                mensaje = "No se pudo copiar \(im.nombre). No se ha tocado nada."
                 return
-            }
-            for im in utiles {
-                guard let orig = fm.contents(atPath: im.id) else { continue }
-                let destino = dir + "/" + im.nombre.replacingOccurrences(of: "/", with: "__")
-                guard (try? orig.write(to: URL(fileURLWithPath: destino))) != nil else {
-                    try? fm.removeItem(atPath: dir)
-                    trabajando = false
-                    mensaje = "Fallo la copia de \(im.nombre). No se ha tocado nada."
-                    return
-                }
             }
         }
 
         var hechas = 0
         var fallos: [String] = []
+        var total = 0
         for im in utiles {
-            guard let png = pintar(im.ancho, im.alto, c) else { fallos.append(im.nombre); continue }
-            guard fm.fileExists(atPath: im.id),
-                  let h = FileHandle(forWritingAtPath: im.id) else { fallos.append(im.nombre); continue }
-            do {
-                try h.truncate(atOffset: 0)
-                try h.write(contentsOf: png)
-                fsync(h.fileDescriptor)
-                try h.close()
-                hechas += 1
-            } catch {
-                try? h.close()
-                fallos.append(im.nombre)
+            // Sin copia, no se escribe. Nunca. Es la invariante que la tarjeta promete.
+            guard fm.fileExists(atPath: rutaCopia(im)) else { fallos.append(im.nombre); continue }
+
+            // Las medidas se releen del fichero AHORA, no se usan las del escaneo: entre el
+            // escaneo y este momento iOS puede haber regenerado la instantanea con otro tamano.
+            // De paso, un fichero que ya no sea AAPL se cae solo por aqui.
+            guard let actual = fm.contents(atPath: im.id),
+                  let (w, h) = Self.medidas(actual) else { fallos.append(im.nombre); continue }
+            guard let png = pintar(w, h, c), Self.esPNG(png) else {
+                fallos.append(im.nombre); continue
             }
+
+            // Escritura atomica: a un temporal del mismo directorio y rename encima. Antes se
+            // truncaba el original a 0 y se escribia: entre las dos operaciones el .ktx medía
+            // CERO BYTES, y si fallaba a mitad se quedaba roto para siempre. Quien lo lee al
+            // levantar la interfaz es SpringBoard.
+            let tmp = im.id + ".iosp-tmp"
+            try? fm.removeItem(atPath: tmp)
+            guard fm.createFile(atPath: tmp, contents: nil),
+                  let th = FileHandle(forWritingAtPath: tmp) else {
+                try? fm.removeItem(atPath: tmp); fallos.append(im.nombre); continue
+            }
+            do {
+                try th.write(contentsOf: png)
+                fsync(th.fileDescriptor)
+                try th.close()
+            } catch {
+                try? th.close(); try? fm.removeItem(atPath: tmp)
+                fallos.append(im.nombre); continue
+            }
+            guard rename(tmp, im.id) == 0 else {
+                try? fm.removeItem(atPath: tmp); fallos.append(im.nombre); continue
+            }
+
+            // Se reler y se comprueba, como hace el camino del teclado. Si lo que quedo en disco
+            // no es el PNG que se quiso escribir, se devuelve la copia AHORA MISMO, sin esperar
+            // a que el usuario pulse Restaurar.
+            guard let comprobar = fm.contents(atPath: im.id), comprobar == png else {
+                if let copia = fm.contents(atPath: rutaCopia(im)) {
+                    try? (copia as NSData).write(toFile: im.id, options: .atomic)
+                }
+                fallos.append(im.nombre); continue
+            }
+            hechas += 1
+            total += png.count
         }
 
         trabajando = false
-        mensaje = fallos.isEmpty
-            ? "\(hechas) imagenes cambiadas en \(app.id). Abre la app para verlo. Si algo va raro, Restaurar lo devuelve byte a byte."
-            : "\(hechas) hechas, \(fallos.count) fallaron: \(fallos.prefix(2).joined(separator: ", "))"
+        if hechas == 0 {
+            mensaje = "No se cambio ninguna imagen. \(fallos.count) fallaron. La copia se conserva."
+        } else if fallos.isEmpty {
+            mensaje = "\(hechas) imagenes cambiadas en \(app.id). Abre la app para verlo. Restaurar las devuelve byte a byte."
+        } else {
+            mensaje = "\(hechas) cambiadas, \(fallos.count) sin tocar (sin copia, sin cabecera AAPL o fallo de escritura): \(fallos.prefix(2).joined(separator: ", ")). Ninguna quedo a medias."
+        }
         objectWillChange.send()
     }
 
@@ -233,9 +286,19 @@ final class LanzamientoTheme: ObservableObject {
                 vueltas += 1
             } catch { try? h.close() }
         }
-        try? fm.removeItem(atPath: dir)
+        // LA COPIA NO SE BORRA SI NO SE HA DEVUELTO TODO. Antes este removeItem estaba fuera de
+        // toda condicion: con vueltas = 0 se borraba igual, el boton Restaurar desaparecia, y
+        // los bytes originales (3981336 por fichero) ya no existian en ningun sitio. Era la
+        // unica salida sin ordenador, y se destruia sola.
         trabajando = false
-        mensaje = "\(vueltas) imagenes devueltas a su contenido original."
+        if vueltas == 0 {
+            mensaje = "NO se devolvio ninguna imagen. La copia se conserva: vuelve a intentarlo."
+        } else if vueltas < app.imagenes.count {
+            mensaje = "Devueltas \(vueltas) de \(app.imagenes.count). La copia se conserva porque faltan."
+        } else {
+            try? fm.removeItem(atPath: dir)
+            mensaje = "\(vueltas) imagenes devueltas a su contenido original."
+        }
         objectWillChange.send()
     }
 }
