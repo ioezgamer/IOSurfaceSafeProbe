@@ -11,6 +11,7 @@ jobs:
     steps:
       - name: Compile standalone diagnostic
         run: |
+          export DEVELOPER_DIR="$(ls -d /Applications/Xcode_26.*.app | sort -V | tail -1)/Contents/Developer"
           mkdir -p Payload/DualSync.app
           cat > Panel.swift <<'SWIFT'
           import SwiftUI
@@ -61,9 +62,9 @@ jobs:
                if index == 0 { try session.setCategory(.playback, mode:.default, options:.mixWithOthers) }
                else if index == 1 { try session.setCategory(.multiRoute, mode:.default, options:.allowBluetoothA2DP) }
                else {
-                 if #available(iOS 26.0, *) {
+                 if #available(iOS 26.2, *) {
                    try session.setCategory(.multiRoute, mode:.dualRoute, options:.allowBluetoothHFP)
-                 } else { snapshot("DualRoute requiere iOS 26"); return }
+                 } else { snapshot("DualRoute requiere iOS 26.2"); return }
                }
                try session.setActive(true)
                active = true
