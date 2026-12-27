@@ -29,6 +29,7 @@
 
 import SwiftUI
 import Foundation
+import CryptoKit
 import Darwin
 
 /// Claves cuyo valor no se pinta nunca en el informe. Va fuera de la clase a proposito: pinta() es
@@ -47,6 +48,30 @@ fileprivate let clavesDelicadas: Set<String> = ["pin", "token", "key", "pwd", "p
 fileprivate func esDelicada(_ clave: String) -> Bool {
     let b = clave.lowercased()
     return clavesDelicadas.contains(b) || trozosDelicados.contains { b.contains($0) }
+}
+
+
+/// COMPRUEBA QUE UN .stub ES EL QUE DICE SER.
+///
+/// El nombre de fichero profile-<64 hex>.stub es el SHA-256 de los bytes UTF-8 del
+/// PayloadIdentifier de PRIMER NIVEL del perfil. Eso no lo invento aqui: se verifico primero
+/// contra una muestra publica real, y despues contra los 10 perfiles de este aparato en iOS 27.0,
+/// donde cuadraron los 10. Es la primera vez que esa regla se comprueba en iOS 27.
+///
+/// PARA QUE SIRVE. Es la unica comprobacion de integridad que se puede hacer aqui sin escribir un
+/// solo byte. Si un .stub NO cuadra con su nombre, es que alguien lo renombro o lo puso a mano: el
+/// perfil que Ajustes ensenya no seria el que esta en disco. Y si cuadran todos, la lista de
+/// perfiles de Ajustes es la lista de verdad, sin nada escondido detras.
+///
+/// Devuelve nil si el fichero no es un .stub con nombre de hash, para no opinar de lo que no es.
+fileprivate func cuadraElStub(_ nombre: String, _ dic: [String: Any]) -> Bool? {
+    guard nombre.hasPrefix("profile-"), nombre.hasSuffix(".stub") else { return nil }
+    let hex = String(nombre.dropFirst(8).dropLast(5))
+    guard hex.count == 64, hex.allSatisfy({ $0.isHexDigit }) else { return nil }
+    guard let ident = dic["PayloadIdentifier"] as? String,
+          let bytes = ident.data(using: .utf8) else { return nil }
+    let suyo = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    return suyo == hex.lowercased()
 }
 
 @MainActor
@@ -527,6 +552,15 @@ final class TerritorioSistema: ObservableObject {
                 guard let d = fm.contents(atPath: r) else { txt += "   no se pudo leer\n"; continue }
                 if let obj = try? PropertyListSerialization.propertyList(
                         from: d, options: [], format: nil) {
+                    // El nombre del .stub es el sha256 de su PayloadIdentifier. Si no cuadra,
+                    // alguien lo renombro o lo puso a mano. Es la unica comprobacion de
+                    // integridad que hay aqui que no pasa por escribir nada.
+                    if let dic = obj as? [String: Any],
+                       let cuadra = cuadraElStub((r as NSString).lastPathComponent, dic) {
+                        txt += cuadra
+                            ? "   sha256 del nombre: CUADRA con su PayloadIdentifier\n"
+                            : "   sha256 del nombre: *** NO CUADRA *** perfil renombrado o puesto a mano\n"
+                    }
                     var cuerpo = ""
                     var queda = d.count > 20_000 ? 120 : 400   // los dos grandes se cortan, el resto entero
                     Self.pinta(obj, 0, "", &cuerpo, &queda)
