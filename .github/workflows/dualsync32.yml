@@ -1,0 +1,185 @@
+name: DualSync 3.2
+on:
+  push:
+    branches: [experiment/dualsync-audio]
+    paths: [.github/workflows/dualsync32.yml]
+permissions:
+  contents: write
+jobs:
+  ipa:
+    runs-on: xcode-27
+    steps:
+      - name: Compile standalone diagnostic
+        run: |
+          mkdir -p Payload/DualSync.app
+          cat > Panel.swift <<'SWIFT'
+          import SwiftUI
+          import AVFoundation
+          import AVKit
+          
+          struct PickerView: UIViewRepresentable {
+           func makeUIView(context: Context) -> AVRoutePickerView { AVRoutePickerView() }
+           func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+          }
+          @main struct DualSync: App {
+           var body: some Scene { WindowGroup { Panel() } }
+          }
+          import UniformTypeIdentifiers
+          import Combine
+          @MainActor final class Lab: ObservableObject {
+           let s = AVAudioSession.sharedInstance()
+           @Published var rows = [String]()
+           @Published var both = false
+           @Published var note = "Elegí un destino con el selector de iOS."
+           @Published var history = ""
+           @Published var file:Data?
+           @Published var title = ""
+           @Published var playing = false
+           var player: AVAudioPlayer?
+           var last = ""
+           var started:Date?
+           var confirmed = false
+           func add(_ line:String) {
+            history = String(("\(Date().ISO8601Format()) · \(line)\n"+history).prefix(18000))
+           }
+           func read(_ tag:String = "") {
+            let ports = s.currentRoute.outputs
+            let bt = ports.filter { $0.portType == .bluetoothA2DP }
+            let names = bt.map { $0.portName.lowercased().filter{$0.isLetter || $0.isNumber} }
+            let pair = Set(bt.map{$0.uid}).count >= 2 && names.contains{$0.contains("xtreme3")} && names.contains{$0.contains("flip7")}
+            let info = ports.map { "\($0.portName)\n\($0.portType.rawValue) · \($0.channels?.count ?? 0) canales" }
+            let live = player?.isPlaying == true
+            if live != playing { playing = live }
+            if pair != both { both = pair }
+            if info != rows { rows = info }
+            let now = "\(info.joined(separator:" / ")) · \(Int(s.sampleRate)) Hz · \(Int(s.outputLatency*1000)) ms · A2DP \(bt.count) · reproductor \(live)"
+            if now != last || !tag.isEmpty { add(tag+" "+now); last = now }
+            if pair && live {
+              if started == nil { started = Date() }
+              if !confirmed,let t = started, Date().timeIntervalSince(t) >= 3 {
+                add("Dos rutas JBL observadas durante 3 s. Verificar de oído."); confirmed = true
+              }
+            } else { started = nil; confirmed = false }
+           }
+           func activate() throws {
+             try s.setCategory(.playback,mode:.default,options:[.mixWithOthers])
+             try s.setActive(true)
+           }
+           func stop() {
+             player?.stop(); player = nil
+             try? s.setActive(false,options:.notifyOthersOnDeactivation)
+             note = "Reproducción detenida"; read("Fin")
+           }
+           func audio(_ data:Data, pulse:Bool) {
+             do {
+               player?.stop(); started = nil; confirmed = false
+               try activate()
+               let a = try AVAudioPlayer(data:data)
+               a.volume = pulse ? 0.24 : 0.65
+               a.numberOfLoops = pulse ? 9 : 0
+               guard a.play() else { note = "iOS rechazó la reproducción"; read(note); return }
+               player = a
+               note = pulse ? "Prueba de 10 s en curso" : "Reproduciendo archivo local"
+               read(note)
+             } catch { note = "Error de audio · \((error as NSError).code)"; add(note) }
+           }
+           func pulse() {
+             var d = Data()
+             func tag(_ t:String) { d.append(contentsOf:t.utf8) }
+             func put<T:FixedWidthInteger>(_ v:T) { withUnsafeBytes(of:v.littleEndian){d.append(contentsOf:$0)} }
+             tag("RIFF"); put(UInt32(96036)); tag("WAVEfmt "); put(UInt32(16)); put(UInt16(1)); put(UInt16(1)); put(UInt32(48000)); put(UInt32(96000)); put(UInt16(2)); put(UInt16(16)); tag("data"); put(UInt32(96000))
+             for i in 0..<48000 {
+              let x = Double(i)/48000.0
+              let fade = max(0.0,min(1.0,x*80,(0.22-x)*80))
+              put(Int16(9000 * fade * sin(2 * Double.pi * 540 * x)))
+             }
+             audio(d,pulse:true)
+           }
+           func load(_ result:Result<URL,Error>) {
+             do {
+               let u = try result.get()
+               let access = u.startAccessingSecurityScopedResource()
+               defer { if access { u.stopAccessingSecurityScopedResource() } }
+               guard let size = try u.resourceValues(forKeys:[.fileSizeKey]).fileSize, size <= 32000000 else { note = "Elegí un archivo de hasta 32 MB"; return }
+               file = try Data(contentsOf:u, options:.mappedIfSafe); title = u.lastPathComponent
+               note = "Archivo preparado"
+             } catch { note = "No se pudo abrir el archivo" }
+           }
+          }
+          struct Panel:View {
+           @StateObject var lab = Lab()
+           @State var choose = false
+           @State var source = "Tono"
+           let tick = Timer.publish(every:0.5,on:.main,in:.common).autoconnect()
+           var body:some View {
+           NavigationStack {
+           Form {
+           Section("Ruta de DualSync") {
+           HStack {
+           Label(lab.both ? "Dos JBL en la ruta" : "Sin dos JBL simultáneos",systemImage:"hifispeaker.2.fill").font(.headline)
+           Spacer()
+           PickerView().frame(width:50,height:48)
+           }
+           ForEach(lab.rows.indices,id:\.self) { i in Text(lab.rows[i]).font(.subheadline) }
+           Text("Los canales izquierdo y derecho de un JBL cuentan como una sola salida. La selección depende de iOS.").font(.caption)
+           }
+           Section("Reproducción local") {
+           Text(lab.note)
+           Button("Probar con pulsos · 10 s") { lab.pulse() }.buttonStyle(.borderedProminent)
+           Button("Elegir audio de Archivos · hasta 32 MB") { choose = true }
+           if let d = lab.file { Button("Reproducir "+lab.title) { lab.audio(d,pulse:false) } }
+           Button("Detener",role:.destructive) { lab.stop() }
+           Text("Bajá el volumen antes de probar. La app reproduce en la ruta del sistema. No captura ni duplica el audio de otras apps.").font(.caption)
+           }
+           Section("Comprobación de oído") {
+           Picker("Fuente",selection:$source) { ForEach(["Tono","Archivo","Spotify","YouTube","Apple Music"],id:\.self){ Text($0) } }
+           Menu("Registrar dónde se escucha") {
+           ForEach(["Flip 7","Xtreme 3","Ambos","Otro","Ninguno"],id:\.self) { v in Button(v) { lab.read("Manual · "+source+" · "+v) } }
+           }
+           }
+           Section("Informe local") {
+           ShareLink(item:"DualSync 3.2 · iOS "+UIDevice.current.systemVersion+"\n"+lab.history) { Label("Compartir registro",systemImage:"square.and.arrow.up") }
+           Text("Incluye nombres de dispositivos. No incluye el archivo de audio.").font(.caption)
+           Text(String(lab.history.prefix(1100))).font(.caption.monospaced())
+           Button("Borrar registro",role:.destructive) { lab.history = "" }
+           }
+           }.navigationTitle("DualSync 3.2")
+           }.fileImporter(isPresented:$choose,allowedContentTypes:[.audio]) { lab.load($0) }
+           .onAppear {lab.read("Inicio")}
+           .onReceive(tick) { _ in
+           if lab.playing && lab.player?.isPlaying != true {lab.stop()}
+           lab.read()
+           }
+           .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.routeChangeNotification).receive(on:RunLoop.main)) { n in
+           if (n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.intValue == 2 && lab.playing {lab.stop()}
+           lab.read("Cambio de ruta")
+           }
+           }
+          }
+          SWIFT
+          app=Payload/DualSync.app
+          xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -target arm64-apple-ios17.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" Panel.swift -o "$app/DualSync"
+          python3 - <<'PY'
+          import plistlib
+          plistlib.dump(dict(CFBundleExecutable='DualSync',CFBundleIdentifier='com.ioezgamer.dualsyncmedia',CFBundleName='DualSync',CFBundlePackageType='APPL',UIBackgroundModes=['audio'],CFBundleVersion='32',CFBundleShortVersionString='3.2',MinimumOSVersion='17.0',UIDeviceFamily=[1],CFBundleSupportedPlatforms=['iPhoneOS'],LSRequiresIPhoneOS=True,UILaunchScreen={}),open('Payload/DualSync.app/Info.plist','wb'))
+          PY
+          plutil -lint "$app/Info.plist"
+          codesign -fs - "$app"
+          codesign --verify "$app"
+          test -z "$(find "$app" -name '*.appex')"
+          if otool -L "$app/DualSync" | grep -q MediaDevice; then exit 1; fi
+          zip -qr DualSync32.ipa Payload
+          unzip -t DualSync32.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DualSync
+          path: DualSync32.ipa
+
+      - name: Publish and compare public download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create dualsync-v3.3.2 DualSync32.ipa --target "$GITHUB_SHA" --prerelease --title 'DualSync 3.2' --notes 'Prueba de rutas A2DP y reproductor local. Sin MediaDevice ni extensiones. No habilita dos salidas Bluetooth ni captura otras apps. Requiere firma.'
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GH_REPO/releases/download/dualsync-v3.3.2/DualSync32.ipa" -o check.ipa
+          cmp DualSync32.ipa check.ipa
