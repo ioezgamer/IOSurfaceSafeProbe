@@ -2,9 +2,9 @@ name: DualSync
 on:
   push:
     branches: [experiment/dualsync-audio]
-  workflow_dispatch:
+    paths: [.github/workflows/dualsync.yml]
 permissions:
-  contents: read
+  contents: write
 jobs:
   ipa:
     runs-on: macos-26
@@ -25,114 +25,156 @@ jobs:
           @main struct DualSync: App {
            var body: some Scene { WindowGroup { Panel() } }
           }
-          struct Panel: View {
-           let session = AVAudioSession.sharedInstance()
-           @Environment(\.scenePhase) var phase
-           @State var log = ""
-           @State var outputs = ""
-           @State var player: AVAudioPlayer?
-           @State var busy = false
-           @State var source = "Spotify"
-           @State var active = false
-           func snapshot(_ event: String) {
-             let route = session.currentRoute
-             outputs = route.outputs.map { "\($0.portName) · \($0.portType.rawValue) · \($0.channels?.count ?? 0) canales" }.joined(separator:"\n")
-             if outputs.isEmpty { outputs = "Sin salida visible" }
-             let entry = """
-             \(Date().ISO8601Format()) · \(event)
-             \(session.category.rawValue) / \(session.mode.rawValue) · opciones \(session.categoryOptions.rawValue)
-             \(outputs)
-             Entrada: \(route.inputs.map { $0.portType.rawValue }.joined(separator:", "))
-             \(Int(session.sampleRate)) Hz · latencia indicada \(Int(session.outputLatency*1000)) ms
-             """
-             log = String((entry + "\n\n" + log).prefix(48000))
+          @MainActor final class Lab: ObservableObject {
+           let s = AVAudioSession.sharedInstance()
+           @Published var report = ""
+           @Published var ports = ""
+           @Published var status = "En espera"
+           @Published var ids = [String:String]()
+           @Published var live = Set<String>()
+           @Published var running = false
+           @Published var service = "Spotify"
+           var task: Task<Void,Never>?
+           var engine: AVAudioEngine?
+           var previous = ""
+           var active = false
+           let names = ["Playback","MultiRoute","MultiRoute + A2DP","DualRoute","PlayAndRecord + A2DP"]
+           func note(_ msg:String) {
+             report = String(("\(Date().ISO8601Format()) · \(msg)\n"+report).prefix(65000))
+           }
+           func read(_ why:String = "") {
+             let out = s.currentRoute.outputs
+             let names = out.map { "\($0.portName) · \($0.portType.rawValue) · \($0.channels?.count ?? 0) canales" }.joined(separator:"\n")
+             let info = "\(names)\n\(s.sampleRate) Hz · \(Int(s.outputLatency*1000)) ms · \(s.outputNumberOfChannels) canales totales"
+             if ports != info { ports = info }
+             let keys = Set(out.map{$0.uid})
+             if live != keys { live = keys }
+             for o in out where ids[o.uid] == nil { ids[o.uid] = o.portName }
+             let state = "\(info)\n\(s.category.rawValue) / \(s.mode.rawValue) · opciones \(s.categoryOptions.rawValue) · activación solicitada \(active) · motor \(engine?.isRunning == true) · entrada \(s.currentRoute.inputs.map{$0.portName})"
+             if state != previous || !why.isEmpty { note(why+" "+state); previous = state }
+           }
+           func change(_ n:Notification) {
+             let code = (n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.intValue ?? -1
+             let reason = [0:"Desconocido",1:"Nuevo dispositivo",2:"Dispositivo retirado",3:"Categoría",4:"Redirección",6:"Reactivación",7:"Sin ruta",8:"Configuración"][code] ?? "\(code)"
+             read("Cambio · "+reason)
+           }
+           func releaseSession() {
+             engine?.stop(); engine = nil
+             if active {
+               do { try s.setActive(false,options:.notifyOthersOnDeactivation); active = false }
+               catch { note("Desactivación \(error as NSError)") }
+             }
            }
            func stop() {
-             player?.stop()
-             player = nil
-             if active {
-               do { try session.setActive(false, options: .notifyOthersOnDeactivation); active = false }
-               catch { snapshot("Error al liberar \(error as NSError)") }
-             }
+             task?.cancel(); task = nil; releaseSession(); running = false; status = "Finalizada"; read(status)
            }
-           func test(_ index: Int) {
-             stop()
-             let title = ["Playback","MultiRoute + A2DP","DualRoute"][index]
-             do {
-               if index == 0 { try session.setCategory(.playback, mode:.default, options:.mixWithOthers) }
-               else if index == 1 { try session.setCategory(.multiRoute, mode:.default, options:.allowBluetoothA2DP) }
-               else {
-                 if #available(iOS 26.2, *) {
-                   try session.setCategory(.multiRoute, mode:.dualRoute, options:.allowBluetoothHFP)
-                 } else { snapshot("DualRoute requiere iOS 26.2"); return }
+           func play(_ i:Int) throws {
+             switch i {
+             case 0: try s.setCategory(.playback,mode:.default,options:.mixWithOthers)
+             case 1: try s.setCategory(.multiRoute,mode:.default)
+             case 2: try s.setCategory(.multiRoute,mode:.default,options:.allowBluetoothA2DP)
+             case 3:
+               guard #available(iOS 26.2,*) else { note("Requiere iOS 26.2"); return }
+               try s.setCategory(.multiRoute,mode:.dualRoute,options:.allowBluetoothHFP)
+             default: try s.setCategory(.playAndRecord,mode:.default,options:.allowBluetoothA2DP)
+             }
+             try s.setActive(true); active = true; read("Activada")
+             let e = AVAudioEngine()
+             engine = e
+             let output = e.outputNode
+             let hw = output.outputFormat(forBus:0)
+             let count = Int(hw.channelCount)
+             guard count > 0, count <= 16, hw.sampleRate >= 8000, hw.sampleRate <= 192000,
+               let format = AVAudioFormat(standardFormatWithSampleRate:hw.sampleRate,channels:hw.channelCount),
+               let buf = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(hw.sampleRate)),
+               let data = buf.floatChannelData else { note("Formato no disponible"); return }
+             buf.frameLength = buf.frameCapacity
+             for f in 0..<Int(buf.frameLength) {
+               let t = Double(f)/hw.sampleRate
+               let v = Float(0.045*sin(2*Double.pi*523*t)*max(0,min(1,t*80,(0.25-t)*80)))
+               for c in 0..<count { data[c][f] = v }
+             }
+             let player = AVAudioPlayerNode()
+             e.attach(player); e.connect(player,to:output,format:format)
+             if let unit = output.audioUnit {
+               var latency:Float64 = 0
+               var size = UInt32(MemoryLayout<Float64>.size)
+               let result = AudioUnitGetProperty(unit,kAudioUnitProperty_Latency,kAudioUnitScope_Global,0,&latency,&size)
+               note("Audio Unit OSStatus \(result) · latencia AU ms \(result == 0 ? String(latency*1000) : "N/D")")
+               if s.currentRoute.outputs.count > 1 && count == s.outputNumberOfChannels {
+                 let map = (0..<count).map{Int32($0)}
+                 let rc = map.withUnsafeBytes { AudioUnitSetProperty(unit,kAudioOutputUnitProperty_ChannelMap,kAudioUnitScope_Input,0,$0.baseAddress!,UInt32($0.count)) }
+                 note("Mapa de canales OSStatus \(rc)")
                }
-               try session.setActive(true)
-               active = true
-               snapshot("\(title) activo · A2DP explícito \(session.categoryOptions.contains(.allowBluetoothA2DP))")
-             } catch { snapshot("\(title) rechazado · \(error as NSError)") }
+             }
+             player.scheduleBuffer(buf,at:nil,options:.loops)
+             try e.start(); player.play()
+             read("Tono en \(count) canales · \(s.currentRoute.outputs.count) salidas visibles")
            }
-           func request(_ index: Int) {
-             if index == 0 { test(index); return }
-             busy = true
-             AVAudioApplication.requestRecordPermission { allowed in
-               DispatchQueue.main.async {
-                 busy = false
-                 if allowed { test(index) } else { snapshot("Sin permiso de micrófono") }
+           func start(_ indices:[Int]) {
+             guard !running else { return }
+             running = true
+             task = Task {
+               if indices.contains(where:{$0 != 0}) {
+                 let ok = await AVAudioApplication.requestRecordPermission()
+                 if Task.isCancelled { return }
+                 if !ok { note("Sin permiso de micrófono"); stop(); return }
                }
+               for i in indices {
+                 if Task.isCancelled { return }
+                 status = names[i]; note("Inicio "+status)
+                 do { try play(i) } catch { read("Error \(error as NSError)") }
+                 for _ in 0..<(engine?.isRunning == true ? (indices.count == 1 ? 60 : 10) : 2) {
+                   do { try await Task.sleep(for:.milliseconds(500)) } catch { return }
+                   read()
+                 }
+                 releaseSession()
+               }
+               stop()
              }
            }
-           func tone() {
-             if !active { test(0) }
-             guard active else { return }
-             var data = Data()
-             func tag(_ s:String) { data.append(contentsOf:s.utf8) }
-             func put<T:FixedWidthInteger>(_ x:T) { withUnsafeBytes(of:x.littleEndian) { data.append(contentsOf:$0) } }
-             tag("RIFF"); put(UInt32(48036)); tag("WAVEfmt "); put(UInt32(16)); put(UInt16(1)); put(UInt16(1)); put(UInt32(48000)); put(UInt32(96000)); put(UInt16(2)); put(UInt16(16)); tag("data"); put(UInt32(48000))
-             for i in 0..<24000 {
-               let t = Double(i)/48000
-               put(Int16(3000 * sin(2 * Double.pi * 660 * t) * min(1,t*50,(0.5-t)*50)))
-             }
-             do {
-               player = try AVAudioPlayer(data:data)
-               snapshot(player?.play() == true ? "Tono iniciado" : "Tono rechazado")
-             } catch { snapshot("Tono · \(error)") }
-           }
+          }
+          struct Panel: View {
+           @StateObject var lab = Lab()
+           @Environment(\.scenePhase) var phase
            var body: some View {
            NavigationStack {
            Form {
-           Section("Salidas de esta app") {
-           HStack { Text(outputs); Spacer(); PickerView().frame(width:48,height:48) }
-           Button("Actualizar lectura") { snapshot("Manual") }
-           Text("El selector lo controla iOS. Solo se muestran las rutas de DualSync.").font(.footnote)
+           Section("Ruta actual de DualSync") {
+           HStack { Text("\(lab.live.count) salidas visibles").bold(); Spacer(); PickerView().frame(width:48,height:44) }
+           Text(lab.ports).font(.callout.monospacedDigit())
+           Text("Latencia informada por iOS. El selector muestra los destinos disponibles.").font(.caption)
            }
-           Section("Pruebas individuales") {
-           Text("Bajá el volumen y pausá la música. MultiRoute y DualRoute pueden interrumpir otras apps y requieren permiso de micrófono. No se graba audio.").font(.footnote)
-           Button("1. Reproducción normal") { request(0) }
-           Button("2. MultiRoute + A2DP") { request(1) }
-           Button("3. DualRoute") { request(2) }
-           Button("Emitir tono de medio segundo") { tone() }
-           Button("Finalizar prueba") { stop(); snapshot("Finalizada") }
-           }.disabled(busy)
-           Section("Comprobación manual") {
-           Text("Finalizá la prueba, reproducí música en la app elegida y anotá dónde la escuchaste.").font(.footnote)
-           Picker("Fuente",selection:$source) { ForEach(["Spotify","YouTube","Apple Music","Tono"],id:\.self) { Text($0) } }
-           Menu("Registrar lo que escuché") {
-           ForEach(["Xtreme 3","Flip 7","Ambos","Ninguno"],id:\.self) { result in Button(result) { snapshot("Manual · \(source) · \(result)") } }
+           Section("Historial de dispositivos") {
+           ForEach(lab.ids.keys.sorted(),id:\.self) { id in
+           HStack { Text(lab.ids[id] ?? ""); Spacer(); Text(lab.live.contains(id) ? "En ruta" : "Visto antes").foregroundStyle(.secondary) }
            }
            }
-           Section("Registro local") {
-           ShareLink(item:"DualSync · iOS \(UIDevice.current.systemVersion)\n"+log) { Label("Compartir informe",systemImage:"square.and.arrow.up") }
-           Text("Incluye nombres de dispositivos. Exportá antes de cerrar.").font(.footnote)
-           Text(log).font(.caption.monospaced()).textSelection(.enabled)
-           Button("Borrar registro",role:.destructive) { log = "" }
+           Section("Pruebas · "+lab.status) {
+           Text("Bajá el volumen. Se emiten pulsos por todos los canales expuestos. Algunas pruebas interrumpen música y requieren permiso de micrófono. No se graba audio.").font(.footnote)
+           if lab.running { Button("Detener",role:.destructive) { lab.stop() } }
+           else {
+           Button("Ejecutar las cinco pruebas") { lab.start(Array(0..<5)) }.buttonStyle(.borderedProminent)
+           ForEach(0..<5,id:\.self) { i in Button(lab.names[i]+" · 30 s") { lab.start([i]) } }
            }
-           }.navigationTitle("DualSync")
-           }.onAppear { snapshot("Inicio") }
-           .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.routeChangeNotification).receive(on:RunLoop.main)) { _ in snapshot("Cambio de ruta") }
-           .onChange(of:phase) { _, next in
-           if next == .background { stop() }
-           if next == .active { snapshot("Regreso") }
            }
+           Section("Observación manual") {
+           Picker("Fuente",selection:$lab.service) { ForEach(["Spotify","YouTube","Apple Music","Tono"],id:\.self) { Text($0) } }
+           Menu("¿Dónde sonó?") { ForEach(["Xtreme 3","Flip 7","Ambos","iPhone","Ninguno"],id:\.self) { x in Button(x) { lab.note("Manual · "+lab.service+" · "+x) } } }
+           }
+           Section("Registro · incluye nombres de dispositivos") {
+           ShareLink(item:"DualSync 2.0 · iOS "+UIDevice.current.systemVersion+"\n"+lab.report) { Text("Compartir informe") }
+           Text(String(lab.report.prefix(1800))).font(.caption.monospaced())
+           Button("Borrar historial",role:.destructive) { lab.report = ""; lab.ids = [:]; lab.read() }
+           }
+           }.navigationTitle("DualSync 2.0")
+           }
+           .onAppear { lab.read("Inicio") }
+           .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.routeChangeNotification).receive(on:RunLoop.main)) { lab.change($0) }
+           .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification).receive(on:RunLoop.main)) { n in
+           if (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.intValue == 1 { lab.stop(); lab.note("Interrupción") }
+           }
+           .onChange(of:phase) { _, p in lab.read("Fase \(p)") }
            }
           }
           SWIFT
@@ -140,7 +182,7 @@ jobs:
           xcrun --sdk iphoneos swiftc -swift-version 5 -parse-as-library -target arm64-apple-ios17.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" Panel.swift -o "$app/DualSync"
           python3 - <<'PY'
           import plistlib
-          plistlib.dump(dict(CFBundleExecutable='DualSync',CFBundleIdentifier='com.ioezgamer.dualsyncprobe',CFBundleName='DualSync',CFBundlePackageType='APPL',CFBundleVersion='1',CFBundleShortVersionString='1.0',MinimumOSVersion='17.0',UIDeviceFamily=[1],CFBundleSupportedPlatforms=['iPhoneOS'],LSRequiresIPhoneOS=True,UILaunchScreen={},NSMicrophoneUsageDescription='Permite probar rutas de entrada y salida sin guardar audio.'),open('Payload/DualSync.app/Info.plist','wb'))
+          plistlib.dump(dict(CFBundleExecutable='DualSync',CFBundleIdentifier='com.ioezgamer.dualsyncprobe',CFBundleName='DualSync',CFBundlePackageType='APPL',UIBackgroundModes=['audio'],CFBundleVersion='2',CFBundleShortVersionString='2.0',MinimumOSVersion='17.0',UIDeviceFamily=[1],CFBundleSupportedPlatforms=['iPhoneOS'],LSRequiresIPhoneOS=True,UILaunchScreen={},NSMicrophoneUsageDescription='Permite probar rutas de entrada y salida sin guardar audio.'),open('Payload/DualSync.app/Info.plist','wb'))
           PY
           plutil -lint "$app/Info.plist"
           codesign -fs - "$app"
@@ -151,3 +193,12 @@ jobs:
         with:
           name: DualSync
           path: DualSync.ipa
+
+      - name: Publish and compare public download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create dualsync-v2.0.0 DualSync.ipa --target "$GITHUB_SHA" --prerelease --title 'DualSync 2.0' --notes 'Pruebas de canales y rutas disponibles en iOS. Requiere firma con SideStore. No garantiza dos salidas Bluetooth.'
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GH_REPO/releases/download/dualsync-v2.0.0/DualSync.ipa" -o check.ipa
+          cmp DualSync.ipa check.ipa
