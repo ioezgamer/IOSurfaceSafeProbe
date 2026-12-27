@@ -207,7 +207,7 @@ struct TweaksView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.teal)
-            .disabled(bs.buscando || sb.contenedoresCache == nil)
+            .disabled(bs.buscando || ts.trabajando || sb.contenedoresCache == nil)
 
             if !ts.mensaje.isEmpty {
                 Text(ts.mensaje).font(.caption).foregroundStyle(.secondary)
@@ -233,7 +233,7 @@ struct TweaksView: View {
             Text("Ninguna superficie tematizable. Las de la lista son datos tuyos o cache de red.")
                 .font(.caption2).foregroundStyle(.secondary)
         } else {
-            Text("\(utiles.count) se pueden tematizar. Elige una y se le pinta la misma foto del apartado de arriba, respetando el formato y las medidas de cada fichero.")
+            Text("\(utiles.count) se pueden tematizar\(utiles.count > 40 ? "; se listan las 40 primeras" : ""). Elige una y se le pinta la misma foto del apartado de arriba, respetando el formato y las medidas de cada fichero. Las marcadas SIN CLASIFICAR no se sabe lo que son: el buscador dice que se puede escribir ahi, nada mas.")
                 .font(.caption2).foregroundStyle(.secondary)
             ForEach(utiles.prefix(40)) { s in
                 Button {
@@ -246,6 +246,14 @@ struct TweaksView: View {
                             Text((s.id as NSString).lastPathComponent)
                                 .font(.system(size: 9, design: .monospaced))
                                 .foregroundStyle(.secondary).lineLimit(1)
+                            // La clase y los formatos, a la vista. La fila solo ponia el nombre
+                            // de la app, asi que una carpeta sin clasificar y una reconocida se
+                            // veian igual. Y si no hay PNG ni JPEG no hay nada que componer.
+                            Text(s.clase == .tematizable
+                                 ? s.tipos
+                                 : "SIN CLASIFICAR · \(s.tipos)")
+                                .font(.system(size: 8))
+                                .foregroundStyle(s.clase == .tematizable ? .secondary : .orange)
                         }
                         Spacer()
                         Text("\(s.ficheros)").font(.caption2).foregroundStyle(.secondary)
@@ -257,7 +265,11 @@ struct TweaksView: View {
                     .padding(.vertical, 5)
                 }
                 .buttonStyle(.plain)
-                .disabled(ts.trabajando || lz.foto == nil)
+                // Solo ts.trabajando. Antes tambien exigia lz.foto != nil, y como el boton
+                // "Devolver los originales" vive DENTRO de este dialogo, al cerrar la app se
+                // perdia la foto (vive solo en memoria) y ya no habia forma de llegar a la
+                // restauracion. El camino de vuelta no puede depender de haber elegido foto.
+                .disabled(ts.trabajando)
             }
             if lz.foto == nil {
                 Text("Elige antes una foto en la tarjeta de imagen de lanzamiento: se usa la misma.")
@@ -291,7 +303,7 @@ struct TweaksView: View {
                         .frame(maxWidth: .infinity).padding(.vertical, 10)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(lz.buscando || sb.contenedoresCache == nil)
+                .disabled(lz.buscando || ts.trabajando || sb.contenedoresCache == nil)
             } else {
                 lanzamientoControles
             }
@@ -329,8 +341,10 @@ struct TweaksView: View {
         .confirmationDialog(superficieElegida.map { "\($0.app)?" } ?? "Tematizar?",
                             isPresented: $confirmarSuperficie, titleVisibility: .visible) {
             if let s = superficieElegida {
-                Button("Pintar las \(s.ficheros) imagenes", role: .destructive) {
-                    if let f = lz.foto { ts.aplicar(s, foto: f, encajar: lz.encajar) }
+                if lz.foto != nil {
+                    Button("Pintar las \(s.ficheros) imagenes", role: .destructive) {
+                        if let f = lz.foto { ts.aplicar(s, foto: f, encajar: lz.encajar) }
+                    }
                 }
                 if ts.tieneRespaldo(s) {
                     Button("Devolver los originales") { ts.restaurar(s) }
@@ -339,7 +353,7 @@ struct TweaksView: View {
             Button("Cancelar", role: .cancel) {}
         } message: {
             if let s = superficieElegida {
-                Text("\(s.id)\n\n\(s.ficheros) ficheros \(s.tipos). Se copian TODOS antes de tocar ninguno, y si una sola copia falla no se escribe nada. Cada imagen se compone a las medidas de su propio original y en su mismo formato, se escribe a un temporal y se renombra encima, y se relee para comprobarla.\n\nEsto NO esta probado en esta carpeta: el buscador dice que se puede escribir, no que la app lo vaya a dibujar bien. Si queda raro, Devolver los originales lo deshace byte a byte.")
+                Text("\(s.id)\n\n[\(s.clase.etiqueta)] \(s.ficheros) ficheros \(s.tipos). Solo se componen PNG y JPEG; cualquier otro formato se salta sin tocarlo.\n\nSe copian TODOS antes de tocar ninguno, y si una sola copia falla no se escribe nada. Cada imagen se compone a las medidas de su propio original y en su mismo formato, se escribe a un temporal y se renombra encima, y se relee para comprobarla.\n\nEsto NO esta probado en esta carpeta: el buscador dice que se puede escribir, no que la app lo vaya a dibujar bien. Si queda raro, Devolver los originales lo deshace byte a byte.")
             }
         }
         .confirmationDialog("Devolver TODAS a su original?",
@@ -633,7 +647,7 @@ struct TweaksView: View {
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(br.corriendo || sb.contenedoresCache == nil)
+            .disabled(br.corriendo || ts.trabajando || sb.contenedoresCache == nil)
 
             if sb.contenedoresCache == nil {
                 Text("Antes hay que escanear contenedores en la tarjeta de arriba.")

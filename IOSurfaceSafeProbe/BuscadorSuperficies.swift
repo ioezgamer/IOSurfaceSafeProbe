@@ -49,6 +49,12 @@ final class BuscadorSuperficies: ObservableObject {
         case cache
         /// No se sabe lo que es.
         case desconocida
+        /// Ya la lleva otro apartado de esta app, o es de la app misma. NO se toca desde aqui:
+        /// tematizar sobre lo que ya tematizo el apartado de lanzamiento guardaria como
+        /// "original" la imagen YA cambiada, y entonces no quedaria ninguna copia del original
+        /// de verdad. Y la carpeta de respaldos vive en el contenedor de esta app, que el
+        /// buscador tambien recorre: pintar encima de ella destruiria las copias de todo.
+        case gestionada
 
         var etiqueta: String {
             switch self {
@@ -56,8 +62,13 @@ final class BuscadorSuperficies: ObservableObject {
             case .personal:    return "TUS DATOS"
             case .cache:       return "cache de red"
             case .desconocida: return "sin clasificar"
+            case .gestionada:  return "ya la lleva otro apartado"
             }
         }
+        /// .desconocida SI se deja tocar, a proposito: el aparato tiene superficies utiles que
+        /// ninguna lista de palabras va a reconocer, y dejarlas fuera seria renunciar a ellas.
+        /// Lo que no puede pasar es que no se note: la fila y el dialogo dicen la clase, para
+        /// que "sin clasificar" se lea antes de pulsar y no despues.
         var seDejaTocar: Bool { self == .tematizable || self == .desconocida }
     }
 
@@ -65,9 +76,23 @@ final class BuscadorSuperficies: ObservableObject {
     /// y no "tematizable", porque lo que esta en juego es escribir encima de ficheros ajenos.
     nonisolated static func clasificar(_ ruta: String) -> Clase {
         let r = ruta.lowercased()
+        // PRIMERO lo que ya lleva otro apartado o es de esta misma app. Va delante de todo
+        // porque "splashboard" tambien casa la lista de tematizables de mas abajo, y ahi la
+        // gestiona el apartado de imagen de lanzamiento con su propio respaldo.
+        for s in ["superficie-respaldo", "eligibility-respaldo", "/lanzamiento-respaldo",
+                  "/iosurfacesafeprobe", "com.ioezgamer", "/splashboard/snapshots",
+                  "/telephonyui"] where r.contains(s) {
+            return .gestionada
+        }
         // Datos del usuario. Pintar encima de esto seria destruir sus fotos o sus documentos.
+        // Sin barra final: la ruta que llega aqui es la de la carpeta HOJA, y
+        // deletingLastPathComponent nunca deja barra al final, asi que "/drafts/" no casaba
+        // .../Documents/Drafts, que es justo la carpeta que se ofrecia como superficie.
         for s in ["/documents/jpeg", "/thumbnails", "/document/thumbnails", "/dcim",
-                  "/photos", "/camera", "/drafts/", "/offlineimages", "/filestore/"] where r.contains(s) {
+                  "/photos", "/camera", "/drafts", "/offlineimages", "/filestore",
+                  "/media", "/attachments", "/adjuntos", "/received", "/downloads",
+                  "/mensajes", "/documentos", "/scans", "/escaneos",
+                  "/library/sms", "/recordings"] where r.contains(s) {
             return .personal
         }
         // Cache de red: se repuebla sola, asi que el tema no dura.
@@ -97,6 +122,15 @@ final class BuscadorSuperficies: ObservableObject {
     /// Carpetas que NO interesan: son cache que iOS regenera, o datos de la app, no apariencia.
     /// Sin este filtro el informe sale con miles de entradas de caches de imagenes de red
     /// (fotos de perfil descargadas, miniaturas) que no son superficies del sistema.
+    /// El contenedor de ESTA app. El buscador recorre /var/mobile/Containers/Data/Application
+    /// entero, y el propio esta ahi dentro: sin esto, la carpeta de respaldos salia en la lista
+    /// como una superficie mas (tiene PNG, es escribible, no casa ningun patron), y pintar
+    /// encima de ella habria destruido las copias de todas las demas.
+    private nonisolated static var contenedorPropio: String {
+        let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path ?? ""
+        return (d as NSString).deletingLastPathComponent
+    }
+
     private static let ignorar = [
         "/Library/Caches/com.apple.", "/tmp/", "/Library/HTTPStorages",
         "/Library/WebKit", "/Library/Cookies", "/.com.apple.mobile_container_manager",
@@ -149,6 +183,7 @@ final class BuscadorSuperficies: ObservableObject {
             var halladas: [Superficie] = []
             var cortados = 0
 
+            let propio = Self.contenedorPropio
             for (i, c) in cs.enumerated() {
                 if i % 5 == 0 {
                     let pct = Double(i) / Double(cs.count)
@@ -163,6 +198,9 @@ final class BuscadorSuperficies: ObservableObject {
                         self.estado = "Contenedor \(hechos) de \(n), \(cuantas) superficies"
                     }
                 }
+                // El contenedor de esta misma app se salta entero: dentro viven los respaldos
+                // de todo lo demas, y salian en la lista como una superficie mas.
+                if !propio.isEmpty, c.hasPrefix(propio) || propio.hasPrefix(c) { continue }
                 // Se concede JUSTO ANTES de recorrer: el barrido enseno que las extensiones de
                 // sandbox no se conservan todas.
                 guard wq_grant(c) else { continue }
@@ -230,8 +268,9 @@ final class BuscadorSuperficies: ObservableObject {
                 switch s.clase {
                 case .tematizable: return 0
                 case .desconocida: return 1
-                case .cache:       return 2
-                case .personal:    return 3
+                case .gestionada:  return 2
+                case .cache:       return 3
+                case .personal:    return 4
                 }
             }
             halladas.sort {
