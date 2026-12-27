@@ -5,7 +5,6 @@ import PhotosUI
 struct TweaksView: View {
     @StateObject private var gestalt = GestaltManager.shared
     @StateObject private var sb = AlcanceProbe()
-    @StateObject private var gp = GlobalPrefsManager()
     @StateObject private var mk = MarcadorTheme()
     @StateObject private var br = BarridoContenedores()
     @StateObject private var pf = PrefsProbe()
@@ -13,6 +12,7 @@ struct TweaksView: View {
     @State private var confirmarLZ = false
     @State private var confirmarLZTodas = false
     @State private var fotoItem: PhotosPickerItem?
+    @StateObject private var bs = BuscadorSuperficies()
     @State private var confirmarMK = false
     @State private var confirmarGP = false
     @State private var confirmarRevertirGP = false
@@ -37,7 +37,7 @@ struct TweaksView: View {
                     iconosCard
                     marcadorCard
                     lanzamientoCard
-                    globalPrefsCard
+                superficiesCard
                     springboardCard
                     barridoCard
                     prefsCard
@@ -171,6 +171,46 @@ struct TweaksView: View {
     // no depende de ningun fallo y no se rompe cuando Apple parchea nada. Va la primera, y
     // separada de la de MobileGestalt, porque son cosas distintas: gestalt NO toca iconos.
     /// Imagen de lanzamiento: lo que se ve al abrir una app y su tarjeta en el conmutador.
+    /// Busca por su cuenta todas las carpetas de imagenes escribibles del aparato. Es la
+    /// respuesta a "mas tweaks": en vez de ir adivinando cual es la siguiente superficie, que
+    /// la app las encuentre todas.
+    private var superficiesCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Buscar mas superficies", systemImage: "scope")
+                    .font(.headline)
+                Spacer()
+                if bs.buscando { ProgressView() }
+            }
+
+            Text("Los dos tweaks que funcionan en este aparato, el teclado del marcador y la imagen de lanzamiento, se encontraron a mano. Los dos funcionan por el mismo motivo: son FICHEROS DE IMAGEN que iOS lee directo del disco, no preferencias. Cualquier otra carpeta de imagenes escribible es, por lo mismo, otro tweak posible.\n\nEsto recorre los contenedores y saca todas. SOLO LEE: no escribe, no toca, no renombra. Lo que encuentre es una lista de candidatos, no de tweaks probados.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            if bs.buscando {
+                ProgressView(value: bs.progreso)
+                Text(bs.estado).font(.caption).foregroundStyle(.secondary)
+            } else if !bs.estado.isEmpty {
+                Text(bs.estado).font(.caption).foregroundStyle(.secondary)
+            }
+
+            Button { bs.buscar(contenedores: sb.contenedoresCache) } label: {
+                Text(sb.contenedoresCache == nil ? "Hace falta el barrido primero" : "Buscar superficies temables")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.teal)
+            .disabled(bs.buscando || sb.contenedoresCache == nil)
+
+            if !bs.informe.isEmpty {
+                bloqueCopiable(bs.informe, titulo: "Superficies")
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
     private var lanzamientoCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -602,93 +642,6 @@ struct TweaksView: View {
     }
 
     /// Tweaks del dominio global del usuario. Esto SI escribe, con respaldo por clave.
-    private var globalPrefsCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("Ajustes de SpringBoard", systemImage: "slider.horizontal.3")
-                    .font(.headline)
-                Spacer()
-                if gp.cargando || gp.aplicando { ProgressView() }
-            }
-
-            if !gp.mensaje.isEmpty {
-                Text(gp.mensaje).font(.caption)
-                    .foregroundStyle(gp.alcanzable ? Color.secondary : Color.orange)
-            }
-
-            if gp.estados.isEmpty {
-                Text("MEDIDO EN ESTE APARATO: la fuga de esta app no autoriza /var/mobile/Library/Preferences, asi que estos tweaks NO se pueden aplicar aqui. El codigo esta completo y falla sin tocar nada. Haria falta un segundo canal (el blobswap que usa Erosion) que esta app no lleva. Se deja para que el sondeo lo confirme en tu caso.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Button("Leer ajustes actuales") { gp.cargar() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(gp.cargando)
-            } else {
-                ForEach(Array(Set(gp.estados.map(\.tweak.grupo))).sorted(), id: \.self) { grupo in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(grupo.uppercased())
-                            .font(.caption2).fontWeight(.semibold).foregroundStyle(.secondary)
-                        ForEach(gp.estados.filter { $0.tweak.grupo == grupo }) { e in
-                            Toggle(isOn: Binding(
-                                get: { e.deseado },
-                                set: { _ in gp.alternar(e.id) })) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    HStack(spacing: 5) {
-                                        Text(e.tweak.titulo).font(.subheadline)
-                                        if e.cambiado {
-                                            Circle().fill(.orange).frame(width: 6, height: 6)
-                                        }
-                                    }
-                                    Text(e.tweak.detalle).font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }
-                            .disabled(gp.aplicando)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                HStack(spacing: 10) {
-                    Button { confirmarGP = true } label: {
-                        Text(gp.pendientes > 0 ? "Aplicar \(gp.pendientes)" : "Sin cambios")
-                            .fontWeight(.semibold)
-                            .frame(maxWidth: .infinity).padding(.vertical, 9)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(gp.pendientes == 0 || gp.aplicando)
-
-                    if gp.pendientes > 0 {
-                        Button("Descartar") { gp.descartar() }
-                            .buttonStyle(.bordered).disabled(gp.aplicando)
-                    }
-                }
-
-                if gp.hayRespaldo {
-                    Button(role: .destructive) { confirmarRevertirGP = true } label: {
-                        Text("Revertir todo a como estaba").font(.caption)
-                    }
-                    .disabled(gp.aplicando)
-                }
-
-                Text("Tras aplicar hace falta respring. Aviso: un REINICIO limpio puede deshacer el cambio, porque cfprefsd vuelca su copia en memoria al apagar y pisa el fichero.")
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-        }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .alert("Escribir en .GlobalPreferences.plist", isPresented: $confirmarGP) {
-            Button("Aplicar", role: .destructive) { gp.aplicar() }
-            Button("Cancelar", role: .cancel) { }
-        } message: {
-            Text("Se modifican \(gp.pendientes) claves de un fichero vivo del sistema. Antes se guarda el valor anterior de cada una, y despues se relee para verificar. Si la verificacion falla se te dice y no se sigue.")
-        }
-        .alert("Revertir todo", isPresented: $confirmarRevertirGP) {
-            Button("Revertir", role: .destructive) { gp.revertirTodo() }
-            Button("Cancelar", role: .cancel) { }
-        } message: {
-            Text("Cada clave que esta app toco vuelve a su valor anterior, o se borra si antes no existia. No se toca ninguna clave ajena al catalogo.")
-        }
-    }
 
     /// Que alcanza de verdad la fuga de sandbox en SpringBoard. Solo sondea: no escribe.
     private var springboardCard: some View {
