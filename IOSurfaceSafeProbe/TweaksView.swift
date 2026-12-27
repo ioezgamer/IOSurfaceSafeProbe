@@ -1125,8 +1125,8 @@ struct TweaksView: View {
             Text("Escribe un texto que sale en la pantalla de bloqueo, debajo de la hora. Normalmente esto lo pone un perfil de configuracion y hace falta que el aparato este SUPERVISADO; el tuyo no lo esta. Aqui se escribe el fichero directamente.\n\nEs el sitio mas seguro que hemos encontrado para escribir: un plist de UNA clave, sin tamanyos ni desplazamientos que puedan mentir. Lo peor que puede pasar es que la nota no salga. Se guarda copia del original antes de tocarlo, y si la copia falla no se escribe nada.")
                 .font(.caption).foregroundStyle(.secondary)
 
-            Text(nota.estado).font(.caption2)
-                .foregroundStyle(nota.alcanzable ? .secondary : .orange)
+            let tintaNota: Color = nota.alcanzable ? .secondary : .orange
+            Text(nota.estado).font(.caption2).foregroundStyle(tintaNota)
 
             if !nota.puesto.isEmpty {
                 Text("Puesto ahora: " + nota.puesto)
