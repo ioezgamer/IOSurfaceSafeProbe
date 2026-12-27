@@ -20,7 +20,7 @@ jobs:
           from pathlib import Path
           import plistlib
           p=Path('project.yml')
-          p.write_text(p.read_text().replace('ai.nemut.mdepass','com.ioezgamer.dualsyncmedia').replace('MARKETING_VERSION: "1.0.0"','MARKETING_VERSION: "3.0.0"').replace('CURRENT_PROJECT_VERSION: "1"','CURRENT_PROJECT_VERSION: "3"'))
+          p.write_text(p.read_text().replace('ai.nemut.mdepass','com.ioezgamer.dualsyncmedia').replace('MARKETING_VERSION: "1.0.0"','MARKETING_VERSION: "3.1.0"').replace('CURRENT_PROJECT_VERSION: "1"','CURRENT_PROJECT_VERSION: "31"'))
           for p in Path('Sources').rglob('*'):
            if p.suffix in ['.m','.swift','.h','.plist','.entitlements']:
             p.write_text(p.read_text().replace('ai.nemut.mdepass','com.ioezgamer.dualsyncmedia').replace('"Passthrough"','"DualSync 3"'))
@@ -34,7 +34,8 @@ jobs:
               @State private var logText = ""
               @State private var last = ""
               @State private var jbl = 0
-              @State private var sent = false
+              @State private var audit = ""
+              @State private var events = ""
               private var embedded: Bool {
                   ["Extensions","PlugIns"].contains { dir in
                       let url = Bundle.main.bundleURL.appendingPathComponent(dir)
@@ -42,6 +43,9 @@ jobs:
                   }
               }
               private func poll() {
+                  for event in Trace31.read() {
+                      events = String(("\(Date().ISO8601Format()) "+event+"\n"+events).prefix(5000))
+                  }
                   io.tick()
                   let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
                   let names = outputs.map { "\($0.portName) · \($0.portType.rawValue)" }
@@ -55,6 +59,15 @@ jobs:
               var body: some View {
                   NavigationStack {
                       Form {
+                          Section("Firma y perfil · MediaDevice") {
+                              Text(audit).font(.footnote.monospaced()).textSelection(.enabled)
+                              Text("Lectura local de permisos XML. No valida la firma ni confirma autorización de iOS. La app base puede declarar una lista vacía. Revisá sobre todo la extensión.").font(.caption)
+                              Button("Volver a comprobar") { audit = Audit31.report() }
+                          }
+                          Section("Eventos de la extensión") {
+                              Text(Trace31.listener < 0 ? "Canal de eventos no disponible" : (events.isEmpty ? "Sin eventos recibidos" : events)).font(.caption.monospaced())
+                              Text("Abrí el selector de audio y regresá. iOS puede limitar el canal local. La ausencia de eventos no prueba que la extensión no arrancó.").font(.caption)
+                          }
                           Section("MediaDevice · experimental") {
                               Label(embedded ? "Extensión incluida" : "Falta la extensión", systemImage: embedded ? "shippingbox" : "exclamationmark.triangle")
                               LabeledContent("Enlace local",value:io.listening ? "Disponible" : "Inactivo")
@@ -77,16 +90,138 @@ jobs:
                               Text("Si llegan tramas, mové el filtro para comprobar que escuchás el audio procesado.").font(.caption)
                           }
                           Section("Informe local") {
-                              ShareLink(item:"DualSync 3.0 · iOS \(UIDevice.current.systemVersion) · tramas \(io.received)\n"+logText) { Label("Compartir diagnóstico",systemImage:"square.and.arrow.up") }
+                              ShareLink(item:"DualSync 3.1 · iOS \(UIDevice.current.systemVersion) · tramas \(io.received)\n"+audit+"\nEventos\n"+events+"\n"+logText) { Label("Compartir diagnóstico",systemImage:"square.and.arrow.up") }
                               Text("Incluye nombres de dispositivos. No incluye audio.").font(.caption)
                               Text("Basado en MDE Passthrough · satomasahiro2005 · MIT-0").font(.caption2)
                           }
-                      }.navigationTitle("DualSync 3.0")
-                  }.onReceive(ticker) { _ in poll() }
+                      }.navigationTitle("DualSync 3.1")
+                  }.onAppear { audit = Audit31.report(); poll() }.onReceive(ticker) { _ in poll() }
               }
           }
           '''
           p.write_text(s)
+          Path('Sources/Shared/Trace31.swift').write_text(r'''import Foundation
+          import Darwin
+          
+          enum Trace31 {
+           static let events = ["Inicio de extensión","Descubrimiento iniciado","Error al crear destino","Destino anunciado","Descubrimiento detenido","Activación solicitada","Error de registro del controlador","Inicio de muestras","Fin de muestras","Desactivación"]
+           static func address<T>(_ run:(UnsafePointer<sockaddr>,socklen_t)->T)->T {
+              var a = sockaddr_in()
+              a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+              a.sin_family = sa_family_t(AF_INET)
+              a.sin_port = UInt16(47131).bigEndian
+              a.sin_addr.s_addr = inet_addr("127.0.0.1")
+              return withUnsafePointer(to:&a) { p in
+                p.withMemoryRebound(to:sockaddr.self,capacity:1) { run($0,socklen_t(MemoryLayout<sockaddr_in>.size)) }
+              }
+           }
+           static func emit(_ code:UInt8) {
+              let fd = socket(AF_INET,SOCK_DGRAM,0)
+              guard fd >= 0 else { return }
+              defer { close(fd) }
+              var b = code
+              _ = address { sendto(fd,&b,1,MSG_DONTWAIT,$0,$1) }
+           }
+           static let listener:Int32 = {
+              let fd = socket(AF_INET,SOCK_DGRAM,0)
+              guard fd >= 0 else { return -1 }
+              if address({ Darwin.bind(fd,$0,$1) }) != 0 { close(fd); return -1 }
+              return fd
+           }()
+           static func read()->[String] {
+              guard listener >= 0 else { return [] }
+              var list = [String]()
+              for _ in 0..<32 {
+                 var b:UInt8 = 0
+                 guard recv(listener,&b,1,MSG_DONTWAIT) == 1 else { break }
+                 if Int(b) < events.count { list.append(events[Int(b)]) }
+              }
+              return list
+           }
+          }''')
+          Path('Sources/App/Audit31.swift').write_text(r'''import Foundation
+          enum Audit31 {
+           static let key = "com.apple.developer.media-device-extension"
+           static let proto = "media-device-protocol.com.ioezgamer.dualsyncmedia"
+           typealias Dict = [String:Any]
+           static func plist(_ d:Data)->Dict? {
+             (try? PropertyListSerialization.propertyList(from:d,options:[],format:nil)) as? Dict
+           }
+           static func signed(_ url:URL)->Dict? {
+             guard let d = try? Data(contentsOf:url,options:.mappedIfSafe) else {return nil}
+             func u(_ i:Int,_ big:Bool = false)->Int {
+               guard i >= 0, i+4 <= d.count else {return 0}
+               let x = d.withUnsafeBytes { $0.loadUnaligned(fromByteOffset:i,as:UInt32.self) }
+               return Int(big ? x.bigEndian : x.littleEndian)
+             }
+             guard u(0) == 0xfeedfacf else {return nil}
+             var pos = 32
+             for _ in 0..<min(4096,u(16)) {
+               let len = u(pos+4)
+               guard len >= 8, pos+len <= d.count else {return nil}
+               if u(pos) == 0x1d {
+                  let start = u(pos+8)
+                  guard u(start,true) == 0xfade0cc0 else {return nil}
+                  for i in 0..<min(256,u(start+8,true)) {
+                     let idx = start+12+i*8
+                     guard u(idx,true) == 5 else {continue}
+                     let o = start+u(idx+4,true)
+                     let end = o+u(o+4,true)
+                     if u(o,true) == 0xfade7171 && end > o+8 && end <= d.count {
+                        return plist(d.subdata(in:o+8..<end))
+                     }
+                  }
+                  return nil
+               }
+               pos += len
+             }
+             return nil
+           }
+           static func describe(_ dict:Dict?)->String {
+              guard let dict else {return "Sin lectura XML"}
+              guard let value = dict[key] else {return "Permiso ausente"}
+              guard let a = value as? [String] else {return "Formato distinto"}
+              if a.isEmpty {return "Lista vacía"}
+              if a.contains(proto) {return "Protocolo incluido"}
+              return a.contains("*") ? "Comodín" : "Otro protocolo"
+           }
+           static func check(_ dir:URL,ext:Bool)->String {
+             guard let data = try? Data(contentsOf:dir.appendingPathComponent("Info.plist")), let info = plist(data),let name = info["CFBundleExecutable"] as? String else {return "Info.plist ilegible"}
+             var lines = ["Firma · "+describe(signed(dir.appendingPathComponent(name)))]
+             if ext {
+                let point = (info["EXAppExtensionAttributes"] as? Dict)?["EXExtensionPointIdentifier"] as? String
+                let types = info["UTExportedTypeDeclarations"] as? [Dict] ?? []
+                let ok = point == "com.apple.media-device-extension" && types.contains { ($0["UTTypeIdentifier"] as? String) == proto }
+                lines.append(ok ? "Declaración MediaDevice correcta" : "Revisar declaración MediaDevice")
+             }
+             if let d = try? Data(contentsOf:dir.appendingPathComponent("embedded.mobileprovision")),
+                let start = d.range(of:Data("<plist".utf8)),let end = d.range(of:Data("</plist>".utf8),in:start.upperBound..<d.count),
+                let profile = plist(d.subdata(in:start.lowerBound..<end.upperBound)) {
+                lines.append("Perfil · "+describe(profile["Entitlements"] as? Dict))
+                if let date = profile["ExpirationDate"] as? Date {lines.append((date < Date() ? "Vencido " : "Vence ")+date.formatted())}
+             } else {lines.append("Perfil ausente o sin XML legible")}
+             return lines.joined(separator:"\n")
+           }
+           static func report()->String {
+              let main = Bundle.main.bundleURL
+              var s = "APP\n"+check(main,ext:false)
+              for folder in ["Extensions","PlugIns"] {
+                 let urls = (try? FileManager.default.contentsOfDirectory(at:main.appendingPathComponent(folder),includingPropertiesForKeys:nil)) ?? []
+                 for u in urls where u.pathExtension == "appex" {s += "\n\nEXTENSIÓN\n"+check(u,ext:true)}
+              }
+              return s
+           }
+          }''')
+          p=Path('Sources/Extension/PassthroughExtension.swift')
+          s=p.read_text()
+          for i,k in enumerate(['PassthroughExtension init','func startDeviceDiscovery() {','guard let dev = localDevice else {','routingManager.foundDevice(dev)','func stopDeviceDiscovery() {','log.notice("activateDevice features','log.error("AudioServerPlugIn','func startRealtimeSampleDelivery(session: MediaOutputSession) {','func stopRealtimeSampleDelivery(session: MediaOutputSession) {','log.notice("deactivateDevice")']):
+           lines=s.splitlines()
+           j=next(j for j,l in enumerate(lines) if k in l)
+           lines.insert(j+(i in [0,1,2,3,4,7,8]),'        Trace31.emit('+str(i)+')')
+           s='\n'.join(lines)+'\n'
+          p.write_text(s)
+          p=Path('Sources/Extension/Info.plist')
+          p.write_text(p.read_text().replace('Passthrough','DualSync 3'))
           PY
           which xcodegen || brew install xcodegen
           xcodegen generate
@@ -102,13 +237,13 @@ jobs:
           codesign -fs - --entitlements Sources/App/App.entitlements "$app"
           codesign --verify --deep "$app"
           codesign -d --entitlements - "$ext" | grep com.apple.developer.media-device-extension
-          zip -qr DualSync3.ipa Payload
-          unzip -t DualSync3.ipa
-          shasum -a 256 DualSync3.ipa
+          zip -qr DualSync31.ipa Payload
+          unzip -t DualSync31.ipa
+          shasum -a 256 DualSync31.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: DualSync3
-          path: DualSync3.ipa
+          path: DualSync31.ipa
   publish:
     needs: build
     runs-on: ubuntu-latest
@@ -123,6 +258,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create dualsync-v3.0.0 DualSync3.ipa --target "$GITHUB_SHA" --prerelease --title 'DualSync 3.0 · MediaDevice' --notes 'Prueba experimental para iOS 27 basada en https://github.com/satomasahiro2005/ios27-media-device-passthrough (MIT-0). Requiere firma y autorización MediaDevice. Conservar la extensión. Sin garantía de compatibilidad con SideStore ni de dos salidas Bluetooth.'
-          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GH_REPO/releases/download/dualsync-v3.0.0/DualSync3.ipa" -o check.ipa
-          cmp DualSync3.ipa check.ipa
+          gh release create dualsync-v3.1.0 DualSync31.ipa --target "$GITHUB_SHA" --prerelease --title 'DualSync 3.1 · MediaDevice' --notes 'Prueba experimental para iOS 27 basada en https://github.com/satomasahiro2005/ios27-media-device-passthrough (MIT-0). Requiere firma y autorización MediaDevice. Conservar la extensión. Sin garantía de compatibilidad con SideStore ni de dos salidas Bluetooth.'
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GH_REPO/releases/download/dualsync-v3.1.0/DualSync31.ipa" -o check.ipa
+          cmp DualSync31.ipa check.ipa
