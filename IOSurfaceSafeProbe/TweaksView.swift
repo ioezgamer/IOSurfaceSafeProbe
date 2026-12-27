@@ -15,6 +15,7 @@ struct TweaksView: View {
     @State private var fotoItem: PhotosPickerItem?
     @StateObject private var bs = BuscadorSuperficies()
     @StateObject private var ts = TemaSuperficie()
+    @StateObject private var tsis = TerritorioSistema()
     @State private var abrirSistema = false
     @State private var abrirHerramientas = false
     @State private var superficieElegida: BuscadorSuperficies.Superficie?
@@ -1138,11 +1139,44 @@ struct TweaksView: View {
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
+    /// EL TERRITORIO DEL SISTEMA. Es lo unico de la app que mira fuera de los contenedores de
+    /// apps normales. La fuga concede cuatro prefijos mas que no habiamos recorrido nunca, y el
+    /// barrido los descartaba a proposito: los grupos de los demonios del sistema, los
+    /// contenedores de los propios demonios, las extensiones (teclados, widgets, compartir) y
+    /// los datos del sistema.
+    private var territorioCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Territorio del sistema", systemImage: "building.columns.fill")
+                .font(.headline)
+            Text("Hasta ahora todo lo que hace esta app vive en contenedores de apps normales. La fuga alcanza ademas los grupos de los demonios del sistema, los contenedores de los demonios y las extensiones, y eso no se ha recorrido nunca: el barrido los descartaba a proposito.\n\nLa lista se saca con fsgetpath, que NO pasa por la caja de arena, asi que sale entera en vez de adivinar nombres. SOLO LEE: no escribe ni un byte.")
+                .font(.caption).foregroundStyle(.secondary)
+            if tsis.corriendo {
+                ProgressView(value: tsis.progreso)
+                Text(tsis.estado).font(.caption2).foregroundStyle(.secondary)
+            } else {
+                Button { tsis.mirar() } label: {
+                    Label("Mirar el territorio del sistema", systemImage: "building.columns")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                if !tsis.estado.isEmpty {
+                    Text(tsis.estado).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            if !tsis.informe.isEmpty {
+                bloqueCopiable(tsis.informe, titulo: "Territorio")
+            }
+        }
+        .padding().background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
     /// Lo que solo MIDE y no cambia nada. Plegado y al fondo: es util una vez y luego estorba
     /// en medio del recorrido de "quiero poner mi foto".
     private var herramientas: some View {
         DisclosureGroup(isExpanded: $abrirHerramientas) {
             VStack(spacing: 16) {
+                territorioCard
                 barridoCard
                 prefsCard
                 springboardCard
