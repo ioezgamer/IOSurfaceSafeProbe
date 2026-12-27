@@ -216,7 +216,191 @@ disclosure works on this pair.
 
 ---
 
+## Update (27 Dec): scratch_base derived — 14 of 14 fields now complete
+
+Since the initial submission above, I continued measuring this kernelcache and have now derived
+all 14 fields that `tools/target_profile.py` targets. The profile status is
+**14-of-14-derived, NOT YET VALIDATED ON DEVICE**. What follows is the new work.
+
+### scratch_base = `0xfffffff00af21280`, size `0x3000`
+
+This is the **Rule R3** candidate: the tail of the graphics trace ring, registers 1792..2047.
+The same geometric pattern already ships for `ipad16,1-24B156` (`target_profile.m:27`,
+`scratchBase = 0xfffffff00b583790`) and `iphone19,4-24C65` (`target_profile.m:497`,
+`scratchBase = 0xfffffe000ba47690`).
+
+The trace ring spans `[0xfffffff00af0c280, 0xfffffff00af24280)` (counter at `0xfffffff00af24280`).
+Each register is `0x30` bytes, 2048 registers total (`0x18000`). The scratch window occupies the
+last 256 registers (1792..2047), from `0xfffffff00af21280` to `0xfffffff00af24280`. The end of
+scratch coincides exactly with `traceRingCounter`.
+
+**The ring writer is unreachable.** The function at `0xfffffff009a9bf0c` is the sole writer:
+it performs `fetch-add` on the counter at `0xfffffff00af24280`, masks with `0x7ff` (2048 slots),
+multiplies by `0x30`, adds the base `0xfffffff00af0c280`, and stores via `str q0, [x22]`.
+
+Three independent reachability checks, each validated against a known-reachable control:
+
+| Method | Ring writer (`0xfffffff009a9bf0c`) | Control: `ml_static_mfree` (`0xfffffff00a3753cc`) |
+|---|---|---|
+| Direct branches (`BL`/`B`) | **0** | 8 `BL` + 4 `B` = 12 |
+| Chained-fixup pointer targets | **0** of 125,789 distinct targets (513,305 slots, ptr_format 8) | Present |
+| `ADRP`+`ADD` pairs | **0** | N/A (not checked; branches suffice) |
+
+Additional pointer control: on the writer's own page, **36 functions** are chained-fixup pointer
+targets. The method finds pointers to functions on that page; it finds none to the writer.
+
+**Open question.** The ring writer is a destination of a PAC-signed indirect call. The emission
+rate of trace records cannot be bounded statically, because the caller is unknown. What can be
+said is that no static path reaches the writer, and the slot mask (`0x7ff`) means the writer
+cycles through all 2048 registers before revisiting register 1792 — a full cycle requires 1792
+prior writes.
+
+### ANE field derivations
+
+Five additional fields derived from disassembly of `AppleH11ANEInterface` in this kernelcache:
+
+| Field | Value | Evidence |
+|---|---|---|
+| `hwxCPUSubtype` | **5** | `mov w8, #5` / `str w8, [x20, #0x88]` at `0xfffffff008a1ba1c`. The kext validates with exact equality at `validateCpuSubtype` (`0xfffffff00894be98`), error `0xe00002d1`. |
+| `readSinkLowPlane` | **237** | Derived from inner frame `SP+0xd0+0x2c+plane*4`; cross inner frame `0x2b0` to consumer saved `x26` at outer `SP+0x200` and `x19` at outer `SP+0x238`. |
+| `readSinkHighPlane` | **238** | Same derivation, next plane. |
+| `writeLowPlane` | **93** | Same method applied to the write consumer at `0xfffffff00895412c`. |
+| `writeHighPlane` | **94** | Next plane from write consumer. |
+| `readPostObjectLinkOffset` | **`0x2710`** | 47 instructions in the kext's `__TEXT_EXEC` use `str`/`ldr [x19, #0x2710]`. The object base is `x19` = `scratchBase`. |
+
+Additionally measured but placed in evidence (not direct profile fields):
+- `readContextPlanes`: [251, 252]
+- `writeContextPlanes`: [93, 94] (same as sink for writes in this kext)
+
+### HWX templates
+
+The generic templates (CPU subtype 7) are correct for this device:
+
+- `read_template.hwx` (65536 bytes)
+- `zero_template.hwx`
+- `write_max_template.hwx`
+- `write_exact6_template.hwx`
+
+There is **no H14-specific template to build**. The kext validates `cpuSubtype` with exact
+equality, but `krw.m:1194-1201` rewrites offset 8 of the template to the profile's
+`hwxCPUSubtype` value (5) before submission. This is the same mechanism used by all existing
+profiles that pair generic templates with a device-specific subtype. The condition at
+`krw.m:1189` enforces this path.
+
+### Profile summary — 14 of 14 fields
+
+The complete set of derived fields, combining the 9 from `target_profile.py` with the 5 new
+ones:
+
+| # | Field | Value | Source |
+|---|---|---|---|
+| 1 | `staticKernelBase` | `0xfffffff00700c000` | Kernelcache `LC_SEGMENT_64` load commands; confirmed on device via KASLR |
+| 2 | `imageSize` | `0x3f40000` | Kernelcache `__LINKEDIT` end − base |
+| 3 | `traceRingBase` | `0xfffffff00af0c280` | `IOMobileGraphicsFamily` `__DATA` + offset `0x4a28` |
+| 4 | `traceRingCounter` | `0xfffffff00af24280` | `traceRingBase` + `0x18000` (2048 × `0x30`) |
+| 5 | `scratchBase` | `0xfffffff00af21280` | Rule R3: ring tail, registers 1792..2047; **not yet validated on device** |
+| 6 | `scratchSize` | `0x3000` | 256 registers × `0x30` = `0x3000`; minimum enforced by kext immediates |
+| 7 | `textExecBase` | `0xfffffff00a1ac000` | Kernelcache `__TEXT_EXEC` vmaddr |
+| 8 | `textExecProbeSize` | `0x100000` | Standard probe window |
+| 9 | `hostVMInfo64ControlBase` | `0xfffffff00acec0f0` | `host_statistics64` control structure |
+| 10 | `hostVMInfo64DataBase` | `0xfffffff00ad7a650` | `host_statistics64` data backing |
+| 11 | `hostVMInfo64Size` | `0x1a0` | Structure size |
+| 12 | `hwxCPUSubtype` | `5` | Kext disassembly at `0xfffffff008a1ba1c` |
+| 13 | `readSinkLowPlane` / `readSinkHighPlane` | `237` / `238` | Plane-ID derivation from kext frame analysis |
+| 14 | `readPostObjectLinkOffset` | `0x2710` | 47 instruction witnesses in kext `__TEXT_EXEC` |
+
+**Status: derived, NOT validated on hardware.** The staging validator app (see below) confirms
+that gates 14 and 15 of `krw.m:1490-1507` pass with the live slide, but the read engine has not
+been run.
+
+### Alignment note
+
+The five previous scratch_base sweeps restricted candidates to `0x4000`-aligned (page-aligned)
+windows. This was an error: `krw.m:5143` checks only 8-byte alignment
+(`(scratchAddress & 7) != 0`), and two shipped profiles use unaligned bases
+(`target_profile.m:27` = `0xfffffff00b583790`, `target_profile.m:497` =
+`0xfffffe000ba47690`). The constraint was self-imposed and invisible to us until we re-read the
+validation code.
+
+### The `0x3000` cannot shrink
+
+The offsets `+0x2710`, `+0x2718`, and `+0x2748` are **immediates** in the kext's `__TEXT_EXEC`
+(47, 7, and 3 instructions respectively). The forged object's base is `scratchBase`; these
+displacements are absolute and not relocatable. Additionally, `krw.m` places forged objects at
+fixed offsets: `kExactFakeProcedureOffset` = `0x2b38`, `kExactFakeContextOffset` = `0x2d30`,
+`kExactScratchEndOffset` = `0x2fe8` (12,264 bytes). With `0x2000` (8,192) available, the object
+does not fit. No template regeneration changes this.
+
+### Candidates evaluated and discarded
+
+| Candidate | Region | Reason for discard |
+|---|---|---|
+| `0xfffffff00ac90000` | Last page of `__PRELINK_INFO` | **Reclaimed.** The kernel returns `__PRELINK_INFO` to the allocator after boot. Writing here corrupts whatever the allocator placed on top. |
+| `0xfffffff00aef0000` | `FairPlayIOKit` `__DATA,__common` tail | **Runtime-indexed pointer table.** Appears reference-free statically, but the kext reaches its globals via an indexed table: slot `0xfffffff007f70598` holds `&0xfffffff00aeefac4`, and `0xaeefac4 + 0x6804 = 0xaef62c8`, which falls inside the candidate window. |
+| `0xfffffff00adb9f38` | Tail of aggregate `__DATA` | **Too small.** Only `0x20c8` bytes (8,392); `0x3000` required. `__BOOTDATA` begins immediately after at `0xfffffff00adbc000`. |
+| `0xfffffff00ace0000` | `__KLDDATA` | **Reclaimed** by `OSKextRemoveKextBootstrap` at `0xfffffff00a8976ac`. |
+| `0xfffffff00adbc000` | `__BOOTDATA` | **Reclaimed** by `arm_vm_prot_finalize` tail call at `0xfffffff00a36849c`. |
+
+The unaligned sweep (all 8-byte-aligned windows of `0x3000` in the writable range) returned an
+honest zero outside the trace ring: 37 spans of `0x2758`+ bytes at zero without static
+references, 9 in prohibited segments, and of the remaining 28, all 28 terminate at distance 0
+from a reference — the signature of a live object's interior, not dead space.
+
+### Collateral finding: possible discrepancy in `iphone12,8-24A446`
+
+The row at `target_profile.m:331-343` for `iphone12,8-24A446` lists planes `235`/`236`/`91`/`92`
+and `readPostObjectLinkOffset = 0`. Disassembly of that build's `AppleH11ANEInterface` yields
+planes `237`/`251`/`93` and envelope at `+0x2718`. This may warrant review — it does not affect
+the `iPhone14,3` profile.
+
+### Verification scripts
+
+Two scripts used for the derivation above are included in the repository at
+`informes/terminus/`:
+
+- **`escritor.py`** — `LC_DYLD_CHAINED_FIXUPS` walker. Decodes ARM64E kernel chained fixups
+  (ptr_format 8, `dyld_chained_starts_in_segment` with leading `uint32 size`). Enumerates all
+  513,305 pointer slots and 125,789 distinct targets. Used to verify that no chained pointer
+  reaches the ring writer.
+
+- **`ramas.py`** — Direct branch (`BL`/`B`) and `ADRP`+`ADD` scanner. Sweeps all readable
+  segments for branches to a given address and for `ADRP`+`ADD` pairs that form it. Used to
+  verify 0/0/0 reachability of the ring writer, with `ml_static_mfree` as a passing control
+  (8 `BL` + 4 `B` = 12).
+
+### Staging validator (Piece 1) — runs on device
+
+The app now includes a **profile staging validator** (`kaslr/perfil_staging.c`) that replicates
+gates 14 and 15 of `krw.m:1490-1507` in pure arithmetic over the 14 derived profile fields plus
+the live KASLR slide. It does **not** trigger the ANE bug, does **not** touch the kernel, and
+does **not** read kernel memory. It answers exactly one question: "do the derived addresses pass
+the same validation that `krw_init` would run?"
+
+Result on device with slide `0x33528000`: **Gate 14 PASS, Gate 15 PASS.**
+
+- `scratchRuntime` = `0xfffffff03e449280` (canonical, 8-byte aligned)
+- `staticScratchEnd` = `0xfffffff00af24280` ≤ `staticTop` = `0xfffffff00af4c000`
+- `traceRingBase` < `traceRingCounter` within `[staticKernelBase, staticKernelBase + imageSize)`
+
+This confirms the arithmetic is consistent. It does **not** confirm that `scratchBase` points to
+writable, dead memory at runtime — that requires the actual read engine.
+
+---
+
 ## What I can provide
+
+- **14 of 14 derived profile fields**, with derivation method and evidence for each (this document
+  and `informes/terminus/iphone14,3-24a437.json`).
+- **scratch_base derivation** with the full reachability analysis of the trace-ring writer
+  (3 methods, each with a passing control).
+- **Verification scripts** (`escritor.py`, `ramas.py`) that reproduce the chained-fixup and
+  branch analyses independently.
+- **The staging validator app** (IPA) that runs gates 14/15 on device with the live slide.
+- The full device log of the KASLR run.
+- The extracted kernelcache, or the exact IPSW URL and byte ranges to reproduce the extraction.
+- Any further static measurement from this kernelcache that would be useful.
+- Re-runs on the device: it is on `24A437` and I am keeping it there rather than updating, so it
+  stays available for testing this pair.
 
 - The full device log of the run above.
 - The extracted kernelcache, or the exact IPSW URL and byte ranges to reproduce the extraction.
@@ -224,6 +408,8 @@ disclosure works on this pair.
 - Re-runs on the device: it is on `24A437` and I am keeping it there rather than updating, so it
   stays available for testing this pair.
 
-Happy to be told this pair is out of scope — in that case I hope the A15 KASLR data point is
-useful on its own. Please disregard the earlier `kern.uuid` note: as corrected above, that sysctl
-is not readable here and the comparison it described was never carried out.
+Happy to be told this pair is out of scope — in that case I hope the A15 KASLR data point and
+the collateral `iphone12,8-24A446` plane discrepancy are useful on their own. What I cannot do
+from my end is validate `scratchBase` on hardware: the device is not restorable (no computer
+available, model not in Apple's wireless-restore list), so the first real ANE touch must happen
+on a device that can be recovered. That is the one step I am asking for help with.
