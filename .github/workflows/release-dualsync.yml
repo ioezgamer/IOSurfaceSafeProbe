@@ -1,0 +1,26 @@
+name: Publish DualSync
+on:
+  push:
+    branches: [experiment/dualsync-audio]
+    paths: [.github/workflows/release-dualsync.yml]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Publish verified IPA and verify download
+        run: |
+          set -eu
+          gh run download 52032751048 -n DualSync
+          hash=00fc145cef98c026fc6386941487a653abecb8303ca7f0407127806f88994a41
+          echo "$hash  DualSync.ipa" | sha256sum -c -
+          gh release create dualsync-v1.0.0 DualSync.ipa --target ee6c33257b483aacba31b8345541a90ed0521556 --prerelease --title 'DualSync 1.0 experimental' --notes 'Diagnóstico de rutas de audio para iPhone. Requiere firma con SideStore. No sincroniza dos altavoces.'
+          url="https://github.com/$GH_REPO/releases/download/dualsync-v1.0.0/DualSync.ipa"
+          curl -fsSL --retry 4 --retry-all-errors "$url" -o check.ipa
+          cmp DualSync.ipa check.ipa
+          echo "Verified $url"
