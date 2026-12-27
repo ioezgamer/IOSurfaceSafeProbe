@@ -18,11 +18,37 @@
     "host_stats_signature": "0xfffffff00a1f4a48",
     "host_stats_variant": "umull",
     "trace_counter_offset": "0x1ca28",
-    "trace_ring_offset": "0x4a28"
+    "trace_ring_offset": "0x4a28",
+    "h11_parser": "0xfffffff008a42554",
+    "h11_plane_helper": "0xfffffff008969a00",
+    "h11_plane_caller": "0xfffffff00896857c",
+    "h11_write_consumer": "0xfffffff00895412c",
+    "h11_read_low_store": "0xfffffff008951858",
+    "h11_read_high_store": "0xfffffff008951860",
+    "hwx_cpu_subtype": 5,
+    "read_sink_planes": [
+      237,
+      238
+    ],
+    "read_context_planes": [
+      251,
+      252
+    ],
+    "write_sink_planes": [
+      93,
+      94
+    ],
+    "read_plane_derivation": "inner SP+0xd0+0x2c+plane*4; cross inner frame 0x2b0 to consumer saved x26 at outer SP+0x200 and x19 at outer SP+0x238",
+    "read_post_object_link_offset": "0x2710",
+    "templates": "read_template + zero_template + write_max_template + write_exact6_template (genericos, cpusubtype 7). NO usar read_h12/zero_h12/zero_h18.",
+    "scratch_base": "NO_ENCONTRADO",
+    "scratch_derivation": "NO APLICABLE con scratchSize 0x3000. __DATA,__bss acaba en 0xfffffff00adb9f38 y el segmento __DATA acaba en 0xfffffff00adbc000: solo 0x2000 bytes de relleno alineado a pagina en 0xfffffff00adba000. segment_end-0x3000 = 0xfffffff00adb9000 solapa 0xf38 bytes de __bss VIVO (el kernel escribe en 0xfffffff00adb9e10 desde 0xfffffff00aa1d710). krw.m:1497 rechaza scratchSize < 0x3000 y krw.m:3107 exige que la plantilla lleve 0x3000 grabado en el offset 0xbd0, asi que no se puede bajar a 0x2000."
   },
   "kernel_sha256": "742714192f267bf7fbfe3de8c5437b534d7f305bf87c8b77c4d1ad9dd7446385",
   "machine": "iPhone14,3",
   "schema": 1,
-  "status": "candidate",
-  "templates_validated": false
+  "status": "bloqueado-por-scratch-base",
+  "templates_validated": false,
+  "derivation_notes": "13 de 14 campos derivados por firma cruzada contra el par conocido-bueno iPhone12,1 24B156, cuyo kernelcache reproduce exactamente las 9 direcciones del perfil validado. Cada campo verificado por un segundo agente que reimplemento el metodo desde cero y lo probo a ciegas sobre la referencia, reencontrando sus valores conocidos. NO EJECUTABLE: falta scratch_base.",
+  "terminus_table_discrepancy": "La fila iphone12,8-24A446 de sources/krw/target_profile.m:331-343 dice planes 235/236/91/92 y readPostObjectLinkOffset=0, pero su binario da 237/251/93 y envelope en +0x2718. Hallazgo colateral; afecta a Terminus, no a este perfil."
 }
