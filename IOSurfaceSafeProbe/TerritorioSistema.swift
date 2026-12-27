@@ -58,6 +58,30 @@ final class TerritorioSistema: ObservableObject {
         let bytes: Int
         let tipo: String          // leido de la cabecera, no de la extension
         let escribible: Bool
+        let uid: UInt32           // LA MEDIDA QUE DECIDE TODO, ver abajo
+        let gid: UInt32
+        let modo: UInt16
+        let banderas: UInt32      // UF_IMMUTABLE y companyia
+    }
+
+    /// POR QUE uid/gid/modo. Apple lo dice con todas las letras: los permisos del sistema de
+    /// ficheros son el acceso MAXIMO que una app puede llegar a tener SI ADEMAS su caja de arena lo
+    /// permite. Son dos capas en Y, no en O. wq_grant levanta la mitad de caja de arena y no mueve
+    /// ni un bit de la mitad POSIX. Asi que un fichero de root en modo 600 sigue cerrado para
+    /// nosotros (uid 501) por mucho alcance que tengamos, y eso ya se ha medido en otro aparato con
+    /// iOS 27.2: dentro de los grupos del sistema el metadata plist es uid 0 modo 600 y la app
+    /// recibe errno 13. Pero NO todo el grupo es root:600 en ese mismo registro hay una escritura
+    /// sin root que funciono. La unica forma de saber cual es cual aqui es mirarlo.
+    private nonisolated static func modoTexto(_ m: UInt16) -> String {
+        let p = m & 0o777
+        var t = ""
+        for i in [6, 3, 0] {
+            let d = (p >> UInt16(i)) & 7
+            t += (d & 4) != 0 ? "r" : "-"
+            t += (d & 2) != 0 ? "w" : "-"
+            t += (d & 1) != 0 ? "x" : "-"
+        }
+        return t
     }
 
     @Published private(set) var corriendo = false
@@ -337,7 +361,9 @@ final class TerritorioSistema: ObservableObject {
                             let rel = String(r.dropFirst(min(r.count, z.id.count + 1)))
                             todo.append(Hallazgo(
                                 id: r, zona: z.identidad, rel: rel, bytes: Int(st.st_size),
-                                tipo: Self.tipo(r) ?? "", escribible: access(r, W_OK) == 0))
+                                tipo: Self.tipo(r) ?? "", escribible: access(r, W_OK) == 0,
+                                uid: st.st_uid, gid: st.st_gid,
+                                modo: UInt16(st.st_mode & 0o7777), banderas: st.st_flags))
                         }
                     }
                 }
@@ -349,6 +375,8 @@ final class TerritorioSistema: ObservableObject {
             txt += "\(todo.count) ficheros. SOLO SE HA LEIDO.\n"
             let esc = todo.filter { $0.escribible }.count
             txt += "\(esc) de esos ficheros admiten escritura segun el kernel (access W_OK).\n"
+            txt += "uid 501 somos nosotros (mobile). uid 0 es root: esos NO se pueden escribir, "
+            txt += "por mucho alcance de caja de arena que tengamos.\n"
             if !negadas.isEmpty {
                 txt += "\nNO SE PUDO ABRIR (\(negadas.count)):\n"
                 for n in negadas.prefix(40) { txt += "  \(n)\n" }
@@ -365,7 +393,9 @@ final class TerritorioSistema: ObservableObject {
                 for f in fs.prefix(120) {
                     let kb = f.bytes >= 1024 ? "\(f.bytes / 1024) KB" : "\(f.bytes) B"
                     txt += "  \(f.escribible ? "W" : "-") \(kb.padding(toLength: 10, withPad: " ", startingAt: 0))"
-                    txt += "\(f.tipo.isEmpty ? "" : "[" + f.tipo + "] ")\(f.rel)\n"
+                    txt += "uid=\(f.uid) gid=\(f.gid) \(Self.modoTexto(f.modo))"
+                    txt += f.banderas != 0 ? " flags=\(String(f.banderas, radix: 16))" : "         "
+                    txt += "  \(f.tipo.isEmpty ? "" : "[" + f.tipo + "] ")\(f.rel)\n"
                 }
                 if fs.count > 120 { txt += "  ... y \(fs.count - 120) mas\n" }
             }
