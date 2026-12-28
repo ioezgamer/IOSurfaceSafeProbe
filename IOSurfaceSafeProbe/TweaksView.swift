@@ -264,7 +264,16 @@ struct TweaksView: View {
             Text("Ninguna superficie tematizable. Las de la lista son datos tuyos o cache de red.")
                 .font(.caption2).foregroundStyle(.secondary)
         } else {
-            Text("\(utiles.count) se pueden tematizar\(utiles.count > 40 ? "; se listan las 40 primeras" : ""). Elige una y se le pinta la misma foto del apartado de arriba, respetando el formato y las medidas de cada fichero. Las marcadas SIN CLASIFICAR no se sabe lo que son: el buscador dice que se puede escribir ahi, nada mas.")
+            Text("TOCA UNA FILA para pintarle encima la foto que elegiste en «Tu tema», arriba del todo. Se respetan el formato y las medidas de cada fichero, y se copian TODOS antes de tocar ninguno.")
+                .font(.caption2).foregroundStyle(.secondary)
+            // El aviso va ANTES de la lista. Puesto detras, habia que pasar las 40 filas para
+            // enterarse de que sin foto no se puede hacer nada.
+            if lz.foto == nil {
+                Label("Primero elige una foto arriba, en «Tu tema». Sin eso, tocar una fila no hace nada.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
+            Text("\(utiles.count) se pueden tematizar\(utiles.count > 40 ? "; se listan las 40 primeras" : ""). Las marcadas SIN CLASIFICAR no se sabe lo que son: el buscador dice que se puede escribir ahi, nada mas.")
                 .font(.caption2).foregroundStyle(.secondary)
             ForEach(Array(utiles.prefix(40))) { s in
                 Button {
@@ -294,6 +303,10 @@ struct TweaksView: View {
                             Image(systemName: "arrow.uturn.backward.circle.fill")
                                 .font(.caption).foregroundStyle(.green)
                         }
+                        // La fila era texto y un numero: se leia como resultado de busqueda, no
+                        // como algo que lleva a ningun sitio.
+                        Image(systemName: "chevron.right")
+                            .font(.caption2).foregroundStyle(.tertiary)
                     }
                     .padding(.vertical, 5)
                 }
@@ -303,10 +316,6 @@ struct TweaksView: View {
                 // perdia la foto (vive solo en memoria) y ya no habia forma de llegar a la
                 // restauracion. El camino de vuelta no puede depender de haber elegido foto.
                 .disabled(ts.trabajando)
-            }
-            if lz.foto == nil {
-                Text("Elige una foto arriba, en Tu tema.")
-                    .font(.caption2).foregroundStyle(.orange)
             }
         }
     }
