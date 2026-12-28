@@ -131,6 +131,10 @@ struct TweaksView: View {
                     }
                 }
             }
+            .task {
+                // Lo que antes corria en el init del @StateObject, ahora aqui y asincrono.
+                await nota.mirar()
+            }
             .onAppear {
                 Rastro.pon("onAppear: entra")
                 iconos.refrescar()
@@ -1325,7 +1329,7 @@ struct TweaksView: View {
             Text(nota.puesto.isEmpty ? "Puesto ahora: (vacio)" : "Puesto ahora: " + nota.puesto)
                 .font(.caption).fontWeight(.medium)
 
-            Button { nota.mirar() } label: {
+            Button { Task { await nota.mirar() } } label: {
                 Label("Volver a leerlo", systemImage: "arrow.clockwise")
                     .frame(maxWidth: .infinity)
             }

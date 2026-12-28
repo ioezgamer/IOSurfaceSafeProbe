@@ -22,6 +22,7 @@
 
 import Foundation
 import Darwin
+import os
 
 enum Rastro {
 
@@ -38,7 +39,13 @@ enum Rastro {
     /// por senal no vacia los buffers, y una linea que se quedo en memoria no sirve de nada:
     /// justo la ultima, que es la que dice donde murio, seria la que se pierde.
     static func pon(_ linea: String) {
-        let s = String(format: "%.3f  %@\n", Date().timeIntervalSince1970, linea)
+        // Los dos verdugos posibles mandan SIGKILL y ninguno se puede capturar: el vigilante,
+        // por tener el hilo principal parado, y jetsam, por memoria. Se distinguen por este
+        // numero: si va cayendo hasta cerca de cero, fue jetsam; si se queda alto y el rastro
+        // se corta en seco, fue el vigilante.
+        let libre = os_proc_available_memory() / (1024 * 1024)
+        let s = String(format: "%.3f  [%ld MB libres]  %@\n",
+                       Date().timeIntervalSince1970, libre, linea)
         guard let d = s.data(using: .utf8) else { return }
         candado.lock()
         defer { candado.unlock() }

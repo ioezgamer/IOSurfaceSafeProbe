@@ -50,29 +50,52 @@ final class NotaBloqueo: ObservableObject {
     @Published private(set) var puesto = ""          // lo que hay ahora en el aparato
     @Published private(set) var alcanzable = false
 
-    init() { mirar() }
+    /// VACIO A PROPOSITO. Aqui habia `init() { mirar() }`, y eso resulto ser el problema.
+    ///
+    /// El init de un @StateObject lo ejecuta SwiftUI al instalar la vista, en el hilo
+    /// principal, o sea justo al tocar la pestana. Y mirar() empezaba por concede(), que son
+    /// dos wq_grant: cada uno con createDirectory, flock, renameatx_np, symlinkat y una ida y
+    /// vuelta por XPC a containermanagerd. Con el contenedor frio de una instalacion nueva eso
+    /// tarda, y un hilo principal parado demasiado tiempo lo mata el vigilante de iOS con
+    /// SIGKILL, que no se puede capturar.
+    ///
+    /// Encaja con lo que dijo el rastro: se escribio "=== arranque ===" y NADA mas. Ni
+    /// "body: entra", ni ninguna linea "MUERE POR". Si hubiera sido un fallo del codigo, uno
+    /// de los seis manejadores habria escrito. El silencio es la prueba: lo mato el sistema.
+    ///
+    /// Y explica por que una build iba y la siguiente no sin haber tocado este fichero: contra
+    /// un vigilante no hay determinismo, solo un reloj que unas veces se pasa y otras no.
+    init() {}
 
     private nonisolated static func concede() {
         _ = wq_grant(grupo)
         _ = wq_grant(carpeta)
     }
 
-    /// Lee el fichero y cuenta que hay. No escribe.
-    func mirar() {
-        Self.concede()
-        var st = stat()
-        guard lstat(Self.ruta, &st) == 0, let d = FileManager.default.contents(atPath: Self.ruta) else {
-            alcanzable = false
-            estado = "No se llega al fichero. El kernel no concedio, o no existe."
-            return
-        }
-        alcanzable = access(Self.ruta, W_OK) == 0
-        let dic = (try? PropertyListSerialization.propertyList(from: d, options: [], format: nil))
-                    as? [String: Any]
-        puesto = (dic?[Self.clave] as? String) ?? ""
-        estado = alcanzable
-            ? "\(st.st_size) B, uid=\(st.st_uid), se puede escribir."
-            : "\(st.st_size) B, uid=\(st.st_uid), SOLO LECTURA."
+    /// Lee el fichero y cuenta que hay. No escribe. Todo lo que bloquea (la concesion y la
+    /// lectura) corre FUERA del hilo principal; aqui solo se publica el resultado.
+    func mirar() async {
+        let ruta = Self.ruta, clave = Self.clave
+        Rastro.pon("NotaBloqueo.mirar: empieza (wq_grant fuera del principal)")
+        let r = await Task.detached(priority: .userInitiated) { () -> (Bool, String, String) in
+            Self.concede()
+            var st = stat()
+            guard lstat(ruta, &st) == 0,
+                  let d = FileManager.default.contents(atPath: ruta) else {
+                return (false, "No se llega al fichero. El kernel no concedio, o no existe.", "")
+            }
+            let w = access(ruta, W_OK) == 0
+            let dic = (try? PropertyListSerialization.propertyList(from: d, options: [],
+                                                                   format: nil)) as? [String: Any]
+            let e = w
+                ? "\(st.st_size) B, uid=\(st.st_uid), se puede escribir."
+                : "\(st.st_size) B, uid=\(st.st_uid), SOLO LECTURA."
+            return (w, e, (dic?[clave] as? String) ?? "")
+        }.value
+        Rastro.pon("NotaBloqueo.mirar: termina")
+        alcanzable = r.0
+        estado = r.1
+        puesto = r.2
     }
 
 
