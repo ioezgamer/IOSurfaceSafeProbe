@@ -60,13 +60,51 @@ final class LanzamientoTheme: ObservableObject {
     @Published var color: Color = .indigo
     /// La foto que el usuario elige de su carrete. Es lo que convierte esto en un tema de
     /// verdad y no en un tinte: lo que se ve al abrir CUALQUIER app pasa a ser tu imagen.
-    @Published var foto: UIImage?
+    ///
+    /// SE GUARDA EN DISCO, y la falta de eso era un defecto serio: vivia solo en memoria, asi
+    /// que al cerrar la app la eleccion desaparecia. Al volver a abrir, «Tu tema» salia vacio y
+    /// tocar una superficie no pintaba nada, sin que la pantalla dijera que era por eso.
+    @Published var foto: UIImage? { didSet { guardarFoto() } }
     /// Como se compone la imagen final.
-    @Published var modo: Modo = .color
+    @Published var modo: Modo = .color {
+        didSet { UserDefaults.standard.set(modo.rawValue, forKey: "tema.modo") }
+    }
     /// Si la foto se ENCAJA entera (con fondo desenfocado detras) o LLENA recortando.
     /// Encajar por defecto: la primera prueba real fue un logo cuadrado sobre una instantanea
     /// de 9:19.5, y llenar se comio los lados hasta dejar el nombre cortado.
-    @Published var encajar = true
+    @Published var encajar = true {
+        didSet { UserDefaults.standard.set(encajar, forKey: "tema.encajar") }
+    }
+
+    /// Donde queda la foto elegida entre una sesion y la siguiente.
+    private var rutaFotoGuardada: String {
+        let fm = FileManager.default
+        let d = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.path
+            ?? NSTemporaryDirectory()
+        try? fm.createDirectory(atPath: d, withIntermediateDirectories: true)
+        return d + "/tema-foto.jpg"
+    }
+
+    private func guardarFoto() {
+        let r = rutaFotoGuardada
+        guard let f = foto else {
+            try? FileManager.default.removeItem(atPath: r)
+            return
+        }
+        // Calidad alta: de aqui se componen TODAS las superficies, y cada fichero se vuelve a
+        // comprimir al escribirse, asi que la perdida se acumula.
+        guard let d = f.jpegData(compressionQuality: 0.95) else { return }
+        try? d.write(to: URL(fileURLWithPath: r), options: .atomic)
+    }
+
+    init() {
+        // Los didSet no corren en init, asi que esto no vuelve a escribir lo que acaba de leer.
+        if let d = FileManager.default.contents(atPath: rutaFotoGuardada),
+           let i = UIImage(data: d) { foto = i }
+        let u = UserDefaults.standard
+        if let m = u.string(forKey: "tema.modo"), let mm = Modo(rawValue: m) { modo = mm }
+        if u.object(forKey: "tema.encajar") != nil { encajar = u.bool(forKey: "tema.encajar") }
+    }
 
     enum Modo: String, CaseIterable, Identifiable {
         case color, foto, rotulo
