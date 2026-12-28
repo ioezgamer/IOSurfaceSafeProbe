@@ -243,9 +243,6 @@ struct TweaksView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
-    /// Las superficies que de verdad se pueden tematizar, tocables. Las clasificadas como datos
-    /// del usuario no salen aqui: pintar encima de sus fotos seria destruirlas.
-    @ViewBuilder
     /// La fila ponia solo el ultimo tramo de la ruta, y asi dos carpetas distintas con el mismo
     /// nombre final salian identicas: WhatsApp aparecia DOS VECES como "light", siendo una
     /// WallpaperV3/light y la otra WallpaperV4/light, sin forma de saber cual era cual. Pasaba
@@ -258,6 +255,9 @@ struct TweaksView: View {
         return r.isEmpty ? (s.id as NSString).lastPathComponent : r
     }
 
+    /// Las superficies que de verdad se pueden tematizar, tocables. Las clasificadas como datos
+    /// del usuario no salen aqui: pintar encima de sus fotos seria destruirlas.
+    @ViewBuilder
     private var superficiesTocables: some View {
         let utiles = bs.superficies.filter { $0.escribible && $0.clase.seDejaTocar }
         if utiles.isEmpty {
