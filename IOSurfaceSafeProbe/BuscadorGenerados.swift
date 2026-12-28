@@ -47,6 +47,11 @@ final class BuscadorGenerados: ObservableObject {
         let escribible: Bool
         let puntos: Int
         let razones: [String]
+        /// Para poder tematizar desde aqui hace falta la raiz del contenedor.
+        let contenedor: String
+        /// La clase del otro buscador. Sin esto, esta tarjeta podria acabar ofreciendo las
+        /// fotos del usuario: la puntuacion de "generado aqui" no sabe nada de eso.
+        let clase: BuscadorSuperficies.Clase
         /// Lo que delataba a los fondos de WhatsApp: 2145 KB entre 86 ficheros son 25 KB cada
         /// uno, que no es un fondo de pantalla sino su miniatura.
         var mediaKB: Int { ficheros > 0 ? (bytes / ficheros) / 1024 : 0 }
@@ -153,7 +158,8 @@ final class BuscadorGenerados: ObservableObject {
 
         // La firma mas fuerte, y la de SplashBoard: la carpeta lleva dentro el identificador de
         // una app que esta instalada AQUI. Eso no puede venir en un paquete de servidor.
-        if let bid = instalados.first(where: { !$0.isEmpty && hoja.contains($0) }) {
+        if let bid = instalados.filter({ !$0.isEmpty && hoja.contains($0) })
+                                .max(by: { $0.count < $1.count }) {
             p += 4
             huellaLocalFuerte = true
             razones.append("lleva el bundle id de una app instalada (\(bid))")
@@ -189,7 +195,8 @@ final class BuscadorGenerados: ObservableObject {
 
         // --- En contra: huellas de haber venido de un servidor ---
 
-        for s in ["/zip/", "/bundle/", "/effects/", "/updated/", "/download",
+        for s in ["/zip/", "/bundle/", "/bundle-store/", "/node_modules/",
+                  "/effects/", "/updated/", "/download",
                   "networkcache", "fscacheddata", "imagecache", "diskcache",
                   "/soundbanks", "imagepipeline"] where r.contains(s) {
             p -= 4
@@ -280,6 +287,14 @@ final class BuscadorGenerados: ObservableObject {
                         if Self.descartar.contains(where: { ruta.contains($0) }) {
                             en.skipDescendants(); continue
                         }
+                        // Library ya cubre Caches y Application Support, que llevan presupuesto
+                        // propio y se recorren antes. Sin esto salia todo duplicado y el
+                        // presupuesto de Library se iba en repetir trabajo.
+                        if raiz == "Library",
+                           ruta.contains("/Library/Caches/")
+                            || ruta.contains("/Library/Application Support/") {
+                            en.skipDescendants(); continue
+                        }
                         guard (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory)
                                 == false else { continue }
                         guard let fh = FileHandle(forReadingAtPath: ruta) else { continue }
@@ -310,6 +325,11 @@ final class BuscadorGenerados: ObservableObject {
                     }
                     for (carpeta, e) in porCarpeta {
                         guard e.n >= 2 else { continue }
+                        // Datos del usuario fuera, sin discusion y antes de puntuar: que una
+                        // carpeta la haya fabricado el aparato no la hace tocable si lo que
+                        // tiene dentro son sus fotos.
+                        let clase = BuscadorSuperficies.clasificar(carpeta)
+                        guard clase != .personal else { continue }
                         let (p, razones) = Self.puntuar(ruta: carpeta, nombres: e.nombres,
                                                         instalados: instalados,
                                                         anchoPantalla: px, altoPantalla: py)
@@ -321,7 +341,8 @@ final class BuscadorGenerados: ObservableObject {
                             tipos: e.tipos.sorted().joined(separator: "+"),
                             ancho: e.w, alto: e.h,
                             escribible: access(carpeta, W_OK) == 0,
-                            puntos: p, razones: razones))
+                            puntos: p, razones: razones,
+                            contenedor: c, clase: clase))
                     }
                 }
             }

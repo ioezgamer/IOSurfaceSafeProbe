@@ -148,7 +148,13 @@ final class BuscadorSuperficies: ObservableObject {
     private static let ignorar = [
         "/Library/Caches/com.apple.", "/tmp/", "/Library/HTTPStorages",
         "/Library/WebKit", "/Library/Cookies", "/.com.apple.mobile_container_manager",
-        "/Library/Application Support/Google", "/Library/Caches/fsCachedData",
+        // Era "/Library/Application Support/Google" entero, para cortar ruido. Se llevaba por
+        // delante Chrome/<id>/Snapshots, que es justo lo que el buscador de generados saco con
+        // 6 puntos: 108 JPEG a 1284x2253 y 987 KB de media, compuestos aqui para esta pantalla.
+        // El ruido que se queria cortar esta en las caches, no en las instantaneas.
+        "/Library/Application Support/Google/Chrome/Default",
+        "/Library/Application Support/GoogleAnalytics",
+        "/Library/Caches/fsCachedData",
     ]
 
     /// Firmas de cabecera. Un fichero se cuenta por lo que ES, no por como se llama: en este
