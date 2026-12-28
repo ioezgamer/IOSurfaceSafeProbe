@@ -13,6 +13,9 @@ struct TweaksView: View {
     @State private var confirmarLZTodas = false
     @State private var confirmarLZTodasVuelta = false
     @State private var fotoItem: PhotosPickerItem?
+    @State private var discoImg: UIImage?
+    @State private var discoDe: BuscadorSuperficies.Superficie?
+    @State private var discoMsg = ""
     @StateObject private var bs = BuscadorSuperficies()
     @StateObject private var bg = BuscadorGenerados()
     @StateObject private var ts = TemaSuperficie()
@@ -282,6 +285,32 @@ struct TweaksView: View {
         return c.id
     }
 
+    /// Lee un fichero REAL de la carpeta y lo dibuja. Hasta ahora no habia forma de saber que
+    /// se habia escrito: solo se veia lo que la app decidiera dibujar despues, y eso no basta.
+    /// Pintamos 108 instantaneas de Chrome y dos pestañas salieron negras; negro puede ser
+    /// nuestra pintura o puede ser que la pagina sea ChatGPT en modo oscuro, y mirando la app
+    /// las dos cosas son identicas. Leyendo el fichero se acaba la discusion.
+    private func leerDelDisco(_ s: BuscadorSuperficies.Superficie) {
+        discoDe = s
+        discoImg = nil
+        discoMsg = ""
+        guard wq_grant(s.id) else {
+            discoMsg = "El permiso de sandbox ya no esta. Vuelve a buscar superficies."
+            return
+        }
+        let ruta = s.id + "/" + s.muestra
+        guard let d = FileManager.default.contents(atPath: ruta) else {
+            discoMsg = "No se pudo leer \(s.muestra)."
+            return
+        }
+        guard let i = UIImage(data: d) else {
+            discoMsg = "\(s.muestra) son \(d.count) bytes que UIImage no sabe dibujar. "
+                + "Los KTX de SplashBoard son asi: se pueden pintar pero no previsualizar."
+            return
+        }
+        discoImg = i
+    }
+
     private func detalleSuperficie(_ s: BuscadorSuperficies.Superficie) -> String {
         "\(s.id)\n\n[\(s.clase.etiqueta)] \(s.ficheros) ficheros \(s.tipos). Solo se componen PNG y JPEG; cualquier otro formato se salta sin tocarlo.\n\nSe copian TODOS antes de tocar ninguno, y si una sola copia falla no se escribe nada. Cada imagen se compone a las medidas de su propio original y en su mismo formato, se escribe a un temporal y se renombra encima, y se relee para comprobarla.\n\nEsto NO esta probado en esta carpeta: el buscador dice que se puede escribir, no que la app lo vaya a dibujar bien. Si queda raro, Devolver los originales lo deshace byte a byte."
     }
@@ -361,9 +390,33 @@ struct TweaksView: View {
             }
             Text("\(utiles.count) se pueden tematizar\(utiles.count > 40 ? "; se listan las 40 primeras" : ""). Las marcadas SIN CLASIFICAR no se sabe lo que son: el buscador dice que se puede escribir ahi, nada mas.")
                 .font(.caption2).foregroundStyle(.secondary)
+            if let s = discoDe {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("LO QUE HAY EN EL DISCO AHORA MISMO")
+                        .font(.system(size: 9)).fontWeight(.bold).foregroundStyle(.secondary)
+                    Text("\(s.app) · \(s.muestra)")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                    if let i = discoImg {
+                        Image(uiImage: i).resizable().aspectRatio(contentMode: .fit)
+                            .frame(maxHeight: 200)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        Text("\(Int(i.size.width))x\(Int(i.size.height)) leidos del fichero")
+                            .font(.system(size: 9)).foregroundStyle(.secondary)
+                    } else if !discoMsg.isEmpty {
+                        Text(discoMsg).font(.caption2).foregroundStyle(.orange)
+                    }
+                    Button("Volver a leer del disco") { leerDelDisco(s) }
+                        .font(.caption).buttonStyle(.bordered)
+                }
+                .padding(8)
+                .background(Color(.tertiarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
             ForEach(Array(utiles.prefix(40))) { s in
                 Button {
                     superficieElegida = s
+                    leerDelDisco(s)
                     confirmarSuperficie = true
                 } label: {
                     HStack(spacing: 8) {

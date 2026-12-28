@@ -154,10 +154,13 @@ final class TemaSuperficie: ObservableObject {
         let fmt = UIGraphicsImageRendererFormat.default()
         fmt.scale = 1
         fmt.opaque = jpeg                 // un JPEG no tiene transparencia
+        // Estos dos guard salian desde DENTRO del renderer, que ya habia creado el lienzo. Una
+        // foto ilegible no devolvia nil: devolvia un lienzo vacio, o sea un JPEG NEGRO, y se
+        // escribia encima del original igual que si fuera bueno. Un fallo de lectura no puede
+        // acabar en pintura, asi que ahora se comprueba ANTES y no se compone nada.
+        guard let cg = foto.cgImage, cg.width > 0, cg.height > 0 else { return nil }
+        let fw = CGFloat(cg.width), fh = CGFloat(cg.height)
         let img = UIGraphicsImageRenderer(size: r.size, format: fmt).image { ctx in
-            guard let cg = foto.cgImage else { return }
-            let fw = CGFloat(cg.width), fh = CGFloat(cg.height)
-            guard fw > 0, fh > 0 else { return }
             if !jpeg { UIColor.clear.setFill() } else { UIColor.black.setFill() }
             ctx.fill(r)
             let e = encajar ? min(r.width / fw, r.height / fh) : max(r.width / fw, r.height / fh)
