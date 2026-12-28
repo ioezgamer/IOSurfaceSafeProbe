@@ -56,17 +56,27 @@ struct TweaksView: View {
                 // este preparado NO se pintan ocho tarjetas apagadas: se pinta lo unico que
                 // hay que hacer.
                 VStack(spacing: 16) {
+                    let _ = Rastro.hito("body: entra, preparado=\(sb.contenedoresCache != nil)")
                     if sb.contenedoresCache == nil {
+                        let _ = Rastro.hito("body: prepararCard")
                         prepararCard
+                        let _ = Rastro.hito("body: iconosCard (sin preparar)")
                         iconosCard          // lo unico que funciona sin preparar nada
                     } else {
+                        let _ = Rastro.hito("body: barraEstado")
                         barraEstado
+                        let _ = Rastro.hito("body: temaCard")
                         temaCard            // la foto, UNA vez, para todos los destinos
+                        let _ = Rastro.hito("body: destinos")
                         destinos
+                        let _ = Rastro.hito("body: deshacerCard")
                         deshacerCard
+                        let _ = Rastro.hito("body: iconosCard")
                         iconosCard
                     }
+                    let _ = Rastro.hito("body: notaCard")
                     notaCard
+                    let _ = Rastro.hito("body: ajustesSistema")
                     ajustesSistema
                     herramientas
                 }
@@ -122,8 +132,11 @@ struct TweaksView: View {
                 }
             }
             .onAppear {
+                Rastro.pon("onAppear: entra")
                 iconos.refrescar()
+                Rastro.pon("onAppear: iconos.refrescar() volvio")
                 gestalt.loadGestalt()
+                Rastro.pon("onAppear: gestalt.loadGestalt() volvio")
             }
             .overlay { loadingOverlay }
             .confirmationDialog("Aplicar los cambios?", isPresented: $showApplyConfirm, titleVisibility: .visible) {

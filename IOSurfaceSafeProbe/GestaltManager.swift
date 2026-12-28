@@ -387,7 +387,12 @@ class GestaltManager: ObservableObject {
                 return
             }
 
-            self.plistPath = path
+            // plistPath no es @Published ni la clase es @MainActor, asi que escribirla desde
+            // este hilo de fondo mientras el body la lee (TweaksView, tarjeta de diagnostico)
+            // es una carrera sobre una referencia no atomica: retain/release de ARC desde dos
+            // hilos acaba en over-release. Que hoy haya un gate que casi siempre lo tape no lo
+            // convierte en correcto.
+            DispatchQueue.main.async { self.plistPath = path }
             let diagText = mg_diag()
             print("[Gestalt] mg_diag:\n\(diagText)")
             DispatchQueue.main.async {
@@ -405,7 +410,7 @@ class GestaltManager: ObservableObject {
                 }
                 return
             }
-            self.originalPlistData = plistData
+            DispatchQueue.main.async { self.originalPlistData = plistData }
             print("[Gestalt] Plist data: \(plistData.count) bytes")
 
             guard let plist = try? PropertyListSerialization.propertyList(
