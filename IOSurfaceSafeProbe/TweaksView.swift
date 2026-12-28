@@ -282,6 +282,10 @@ struct TweaksView: View {
         return c.id
     }
 
+    private func detalleSuperficie(_ s: BuscadorSuperficies.Superficie) -> String {
+        "\(s.id)\n\n[\(s.clase.etiqueta)] \(s.ficheros) ficheros \(s.tipos). Solo se componen PNG y JPEG; cualquier otro formato se salta sin tocarlo.\n\nSe copian TODOS antes de tocar ninguno, y si una sola copia falla no se escribe nada. Cada imagen se compone a las medidas de su propio original y en su mismo formato, se escribe a un temporal y se renombra encima, y se relee para comprobarla.\n\nEsto NO esta probado en esta carpeta: el buscador dice que se puede escribir, no que la app lo vaya a dibujar bien. Si queda raro, Devolver los originales lo deshace byte a byte."
+    }
+
     private var superficiesCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -387,8 +391,10 @@ struct TweaksView: View {
                         }
                         // La fila era texto y un numero: se leia como resultado de busqueda, no
                         // como algo que lleva a ningun sitio.
-                        Image(systemName: "chevron.right")
-                            .font(.caption2).foregroundStyle(.tertiary)
+                        Image(systemName: lz.foto == nil
+                              ? "exclamationmark.circle" : "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(lz.foto == nil ? Color.orange : Color.secondary)
                     }
                     .padding(.vertical, 5)
                 }
@@ -477,7 +483,12 @@ struct TweaksView: View {
             Button("Cancelar", role: .cancel) {}
         } message: {
             if let s = superficieElegida {
-                Text("\(s.id)\n\n[\(s.clase.etiqueta)] \(s.ficheros) ficheros \(s.tipos). Solo se componen PNG y JPEG; cualquier otro formato se salta sin tocarlo.\n\nSe copian TODOS antes de tocar ninguno, y si una sola copia falla no se escribe nada. Cada imagen se compone a las medidas de su propio original y en su mismo formato, se escribe a un temporal y se renombra encima, y se relee para comprobarla.\n\nEsto NO esta probado en esta carpeta: el buscador dice que se puede escribir, no que la app lo vaya a dibujar bien. Si queda raro, Devolver los originales lo deshace byte a byte.")
+                // Sin foto el boton de pintar no se pinta, y antes el cuadro no lo decia: se
+                // abria con Cancelar como unica salida y sin explicar por que. Un callejon sin
+                // salida no es una medida de seguridad, es un fallo.
+                Text(lz.foto == nil
+                     ? "NO HAY FOTO ELEGIDA, y por eso aqui solo esta Cancelar.\n\nCierra esto, sube del todo hasta «Tu tema», elige la foto, y vuelve a esta fila.\n\n" + detalleSuperficie(s)
+                     : detalleSuperficie(s))
             }
         }
         .confirmationDialog("Devolver TODAS a su original?",
