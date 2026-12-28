@@ -246,6 +246,18 @@ struct TweaksView: View {
     /// Las superficies que de verdad se pueden tematizar, tocables. Las clasificadas como datos
     /// del usuario no salen aqui: pintar encima de sus fotos seria destruirlas.
     @ViewBuilder
+    /// La fila ponia solo el ultimo tramo de la ruta, y asi dos carpetas distintas con el mismo
+    /// nombre final salian identicas: WhatsApp aparecia DOS VECES como "light", siendo una
+    /// WallpaperV3/light y la otra WallpaperV4/light, sin forma de saber cual era cual. Pasaba
+    /// igual con los tres "frames"/"Common"/"background" de una misma app y con los dos "Image"
+    /// de apps distintas. Se muestra la ruta dentro del contenedor, que es lo que las separa.
+    private func rutaDentroDelContenedor(_ s: BuscadorSuperficies.Superficie) -> String {
+        var r = s.id
+        if r.hasPrefix(s.contenedor) { r = String(r.dropFirst(s.contenedor.count)) }
+        while r.hasPrefix("/") { r = String(r.dropFirst()) }
+        return r.isEmpty ? (s.id as NSString).lastPathComponent : r
+    }
+
     private var superficiesTocables: some View {
         let utiles = bs.superficies.filter { $0.escribible && $0.clase.seDejaTocar }
         if utiles.isEmpty {
@@ -262,9 +274,12 @@ struct TweaksView: View {
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(s.app).font(.caption).fontWeight(.medium).lineLimit(1)
-                            Text((s.id as NSString).lastPathComponent)
+                            Text(rutaDentroDelContenedor(s))
                                 .font(.system(size: 9, design: .monospaced))
                                 .foregroundStyle(.secondary).lineLimit(1)
+                                // Por delante: la cola es la que distingue, y es la que no se
+                                // puede perder al truncar.
+                                .truncationMode(.head)
                             // La clase y los formatos, a la vista. La fila solo ponia el nombre
                             // de la app, asi que una carpeta sin clasificar y una reconocida se
                             // veian igual. Y si no hay PNG ni JPEG no hay nada que componer.
