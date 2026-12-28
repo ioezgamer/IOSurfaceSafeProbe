@@ -14,6 +14,7 @@ struct TweaksView: View {
     @State private var confirmarLZTodasVuelta = false
     @State private var fotoItem: PhotosPickerItem?
     @StateObject private var bs = BuscadorSuperficies()
+    @StateObject private var bg = BuscadorGenerados()
     @StateObject private var ts = TemaSuperficie()
     @StateObject private var tsis = TerritorioSistema()
     @StateObject private var nota = NotaBloqueo()
@@ -200,6 +201,87 @@ struct TweaksView: View {
     /// Busca por su cuenta todas las carpetas de imagenes escribibles del aparato. Es la
     /// respuesta a "mas tweaks": en vez de ir adivinando cual es la siguiente superficie, que
     /// la app las encuentre todas.
+    /// Caches GENERADOS por el aparato, que es otra busqueda que "carpetas con imagenes".
+    private var generadosCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Caches generados aqui", systemImage: "cpu")
+                    .font(.headline)
+                Spacer()
+                if bg.buscando { ProgressView() }
+            }
+
+            Text("Tematizar los fondos de WhatsApp no se vio por ningun lado, y mirando los nombres de fichero de las 27 superficies «de apariencia» todas resultaron ser contenido DESCARGADO: paquetes con nombre UUID, carpetas por numero de version, campanas. Lo descargado el servidor lo repone.\n\nLas dos que SI funcionan aqui no se bajan de ningun lado: TelephonyUI-10 lo dibuja el Telefono y las instantaneas de SplashBoard las hace SpringBoard. Esto busca esa clase: puntua cada carpeta por huellas de haberse fabricado en este aparato (bundle id de app instalada, indice de generacion, escena, escala o pixeles de esta pantalla) y resta las de descarga.\n\nCada candidata trae SUS RAZONES, para que la puntuacion se pueda discutir. SOLO LEE.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            if bg.buscando {
+                ProgressView(value: bg.progreso)
+                Text(bg.estado).font(.caption2).foregroundStyle(.secondary)
+            } else if !bg.estado.isEmpty {
+                Text(bg.estado).font(.caption).foregroundStyle(.secondary)
+            }
+
+            ForEach(Array(bg.candidatas.prefix(25))) { c in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("\(c.puntos) pts").font(.caption2).fontWeight(.bold)
+                            .foregroundStyle(c.puntos >= 4 ? Color.green : Color.secondary)
+                        Text(c.app).font(.caption).fontWeight(.medium).lineLimit(1)
+                        Spacer()
+                        Text("\(c.ficheros) · \(c.mediaKB) KB")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Text(rutaDentroDelContenedor2(c))
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                    ForEach(c.razones, id: \.self) { r in
+                        Text("· " + r).font(.system(size: 8)).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            if !bg.informe.isEmpty {
+                DisclosureGroup("Informe completo (copiable)") {
+                    Text(bg.informe)
+                        .font(.system(size: 9, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.caption)
+            }
+
+            Button { bg.buscar(contenedores: sb.contenedoresCache) } label: {
+                Text(bg.candidatas.isEmpty ? "Buscar caches generados" : "Volver a buscar")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(bg.buscando || ts.trabajando || sb.contenedoresCache == nil)
+
+            if sb.contenedoresCache == nil {
+                Text("Antes hay que escanear contenedores, arriba.")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func rutaDentroDelContenedor2(_ c: BuscadorGenerados.Candidata) -> String {
+        // La ruta ya viene absoluta; se recorta por el marcador de contenedor, que es donde
+        // empieza lo que distingue una carpeta de otra.
+        if let r = c.id.range(of: "/Application/") {
+            let resto = String(c.id[r.upperBound...])
+            // Fuera el UUID del contenedor, que no dice nada.
+            if let barra = resto.firstIndex(of: "/") {
+                return String(resto[resto.index(after: barra)...])
+            }
+        }
+        return c.id
+    }
+
     private var superficiesCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -1105,6 +1187,7 @@ struct TweaksView: View {
             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
         lanzamientoCard
         marcadorCard
+        generadosCard
         superficiesCard
     }
 
