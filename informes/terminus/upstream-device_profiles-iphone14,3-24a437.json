@@ -1,0 +1,64 @@
+{
+  "addresses": {
+    "host_vm_info64_control_base": "0xfffffff00acec0f0",
+    "host_vm_info64_data_base": "0xfffffff00ad7a650",
+    "host_vm_info64_size": "0x1a0",
+    "image_size": "0x3f40000",
+    "static_kernel_base": "0xfffffff00700c000",
+    "text_exec_base": "0xfffffff00a1ac000",
+    "text_exec_probe_size": "0x100000",
+    "trace_ring_base": "0xfffffff00af0c280",
+    "trace_ring_counter": "0xfffffff00af24280"
+  },
+  "ane_interface": "com.apple.driver.AppleH11ANEInterface",
+  "build": "24A437",
+  "evidence": {
+    "graphics_data_base": "0xfffffff00af07858",
+    "graphics_data_size": "0x1ca48",
+    "host_stats_signature": "0xfffffff00a1f4a48",
+    "host_stats_variant": "umull",
+    "h11_parser": "0xfffffff008a42554",
+    "h11_plane_helper": "0xfffffff008969a00",
+    "h11_plane_caller": "0xfffffff00896857c",
+    "h11_write_consumer": "0xfffffff00895412c",
+    "h11_read_low_store": "0xfffffff008951858",
+    "h11_read_high_store": "0xfffffff008951860",
+    "hwx_cpu_subtype": 5,
+    "read_sink_planes": [
+      237,
+      238
+    ],
+    "read_context_planes": [
+      251,
+      252
+    ],
+    "write_sink_planes": [
+      93,
+      94
+    ],
+    "read_plane_derivation": "inner SP+0xd0+0x2c+plane*4; cross inner frame 0x2b0 to consumer saved x26 at outer SP+0x200 and x19 at outer SP+0x238",
+    "read_post_object_link_offset": "0x2710",
+    "scratch_base": "0xfffffff00af21280",
+    "scratch_size": "0x3000",
+    "scratch_derivation": "trace-ring tail, slots 1792..2047: scratchBase = traceRingCounter - 0x3000. Same R3 geometry as ipad16,1-24B156 and iphone19,4-24C65, supported by krw.m:3234-3240. The ring writer at 0xfffffff009a9bf0c is the only code that references the window, and it is statically unreachable: zero direct branches, zero chained-fixup pointers (full LC_DYLD_CHAINED_FIXUPS walk, 513305 slots / 125789 targets, ptr_format 8) and zero ADRP+ADD pairs form its address. Controls: ml_static_mfree at 0xfffffff00a3753cc yields 12 branches, and 36 functions on the writer's own page are pointer targets.",
+    "scratch_size_is_not_reducible": "kExactFakeProcedureOffset 0x2b38, kExactFakeContextOffset 0x2d30 and kExactScratchEndOffset 0x2fe8 are fixed in krw.m, and the ANE parser pins the post-object link at +0x2710. Those offsets are immediates in the kext __TEXT_EXEC (witnesses 0xfffffff0089426ec, 0xfffffff008951808, 0xfffffff008942eb8), so no regenerated template moves them.",
+    "templates": "generic cpusubtype-7 read_template, zero_template, write_max_template and write_exact6_template. Do not use read_h12/zero_h12/zero_h18. The kext validates cpusubtype by exact equality (validateCpuSubtype at 0xfffffff00894be98, error 0xe00002d1) and h14 is 5, set at 0xfffffff008a1ba1c; krw.m:1194-1201 rewrites template offset 8 to the profile value, so a 5 reaches the kext.",
+    "trace_counter_offset": "0x1ca28",
+    "trace_ring_offset": "0x4a28"
+  },
+  "kaslr": {
+    "resolver": "sources/kaslr vendored unmodified; kslide_resolve passed on first run",
+    "slide": "0x33528000",
+    "runtime_kernel_base": "0xfffffff03a534000",
+    "resolution_seconds": 159,
+    "votes": "87:14",
+    "note": "static_kernel_base above is confirmed against the running device by this run. First A15 data point for the resolver."
+  },
+  "kernel_sha256": "742714192f267bf7fbfe3de8c5437b534d7f305bf87c8b77c4d1ad9dd7446385",
+  "machine": "iPhone14,3",
+  "notes": "All 14 profile fields are derived; none of the downstream path has been executed on the device. scratch_base in particular is a static derivation and has never been validated on hardware. Collateral finding, unrelated to this profile: the iphone12,8-24A446 row at sources/krw/target_profile.m:331-343 lists planes 235/236/91/92 and readPostObjectLinkOffset 0, but that build's binary gives 237/251/93 with the envelope at +0x2718.",
+  "runtime_validated": false,
+  "schema": 1,
+  "status": "offsets-verified",
+  "templates_validated": false
+}

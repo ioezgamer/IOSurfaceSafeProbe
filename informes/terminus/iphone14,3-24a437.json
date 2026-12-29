@@ -1,0 +1,90 @@
+{
+  "addresses": {
+    "host_vm_info64_control_base": "0xfffffff00acec0f0",
+    "host_vm_info64_data_base": "0xfffffff00ad7a650",
+    "host_vm_info64_size": "0x1a0",
+    "image_size": "0x3f40000",
+    "static_kernel_base": "0xfffffff00700c000",
+    "text_exec_base": "0xfffffff00a1ac000",
+    "text_exec_probe_size": "0x100000",
+    "trace_ring_base": "0xfffffff00af0c280",
+    "trace_ring_counter": "0xfffffff00af24280",
+    "scratch_base": "0xfffffff00af21280",
+    "scratch_size": "0x3000"
+  },
+  "ane_interface": "com.apple.driver.AppleH11ANEInterface",
+  "build": "24A437",
+  "evidence": {
+    "graphics_data_base": "0xfffffff00af07858",
+    "graphics_data_size": "0x1ca48",
+    "host_stats_signature": "0xfffffff00a1f4a48",
+    "host_stats_variant": "umull",
+    "trace_counter_offset": "0x1ca28",
+    "trace_ring_offset": "0x4a28",
+    "h11_parser": "0xfffffff008a42554",
+    "h11_plane_helper": "0xfffffff008969a00",
+    "h11_plane_caller": "0xfffffff00896857c",
+    "h11_write_consumer": "0xfffffff00895412c",
+    "h11_read_low_store": "0xfffffff008951858",
+    "h11_read_high_store": "0xfffffff008951860",
+    "hwx_cpu_subtype": 5,
+    "read_sink_planes": [
+      237,
+      238
+    ],
+    "read_context_planes": [
+      251,
+      252
+    ],
+    "write_sink_planes": [
+      93,
+      94
+    ],
+    "read_plane_derivation": "inner SP+0xd0+0x2c+plane*4; cross inner frame 0x2b0 to consumer saved x26 at outer SP+0x200 and x19 at outer SP+0x238",
+    "read_post_object_link_offset": "0x2710",
+    "templates": "read_template + zero_template + write_max_template + write_exact6_template (genericos, cpusubtype 7). NO usar read_h12/zero_h12/zero_h18.",
+    "scratch_base": "NO_ENCONTRADO",
+    "scratch_derivation": "NO_ENCONTRADO tras barrido exhaustivo por tres vias independientes, cada una validada antes sobre el par conocido-bueno (las tres reencuentran 0xfffffff00ad9d000 en el iPhone12,1). Dentro del rango que exige krw.m:1500-1506, [0xfffffff00700c000, 0xfffffff00af4c000), solo hay cuatro ventanas escribibles de 0x3000 alineadas a pagina, y las cuatro caen: __KLDDATA (0xfffffff00ace5000), __BOOTDATA (0xfffffff00ade9000) y __PRELINK_INFO (0xfffffff00ac91000) estan limpias de referencias pero el kernel DEVUELVE esos tres segmentos al asignador tras el arranque (la funcion de lockdown en 0xfffffff00a36835c lee sus globales de base/tamano y los pasa al reclamador 0xfffffff00aa1f268 con size>>14 paginas), asi que escribir ahi corrompe lo que el asignador haya puesto encima, no memoria muerta; y la cola de __DATA (0xfffffff00adba000) esta limpia de verdad pero mide 0x2000. Se probaron tambien las otras dos reglas que usan perfiles que SI funcionan: R2, cola anonima antes de __LINKINFO (iphone19,x), aqui mide 0xbd0 porque los 251 __DATA de kexts estan empaquetados con huecos de 0xc bytes; y R3, traceRingCounter-0x3000 dentro del anillo de traza (ipad16,1, iphone19,4-24C65, soportada por krw.m:3234-3240), que aqui cae en memoria viva de IOMobileGraphicsFamily con referencia desde 0xfffffff009a9bf4c.",
+    "por_que_no_se_puede_encoger_a_0x2000": "CORRECCION de una explicacion anterior: el 0x3000 del offset 0xbd0 de write_exact6_template.hwx NO es el tamano del scratch, es LC_SYMTAB.stroff (en el offset 0x3000 del fichero hay una tabla de cadenas: 'auxiliary', 'rt_op_map_planar___auxiliary__t1_ane_0'). El requisito real es geometrico y mas duro: krw.m coloca los objetos forjados en offsets fijos dentro de la ventana, kExactFakeProcedureOffset 0x2b38, kExactFakeContextOffset 0x2d30 y kExactScratchEndOffset 0x2fe8 (12264 bytes), y el parser del ANE impone el enlace post-objeto en +0x2710 (9996 bytes). Con 0x2000 (8192) disponibles faltan 4072 bytes para el objeto y 1804 solo para llegar al enlace. Regenerar la plantilla no lo arregla: el objeto no cabe."
+  },
+  "kernel_sha256": "742714192f267bf7fbfe3de8c5437b534d7f305bf87c8b77c4d1ad9dd7446385",
+  "machine": "iPhone14,3",
+  "schema": 1,
+  "status": "14-de-14-derivado-SIN-VALIDAR-EN-APARATO",
+  "templates_validated": false,
+  "derivation_notes": "13 de 14 campos derivados por firma cruzada contra el par conocido-bueno iPhone12,1 24B156, cuyo kernelcache reproduce exactamente las 9 direcciones del perfil validado. Cada campo verificado por un segundo agente que reimplemento el metodo desde cero y lo probo a ciegas sobre la referencia, reencontrando sus valores conocidos. NO EJECUTABLE: falta scratch_base.",
+  "terminus_table_discrepancy": "La fila iphone12,8-24A446 de sources/krw/target_profile.m:331-343 dice planes 235/236/91/92 y readPostObjectLinkOffset=0, pero su binario da 237/251/93 y envelope en +0x2718. Hallazgo colateral; afecta a Terminus, no a este perfil.",
+  "correcciones_27dic": {
+    "por_que_se_reabre": "El cierre anterior se apoyaba en un barrido que solo consideraba ventanas de 0x3000 ALINEADAS A PAGINA. Esa restriccion no la exige nada. La validacion de krw.m:1490-1507 no comprueba alineacion en ninguna linea, y Terminus ya envia dos perfiles con scratchBase sin alinear: target_profile.m:27 = 0xfffffff00b583790 y target_profile.m:497 = 0xfffffe000ba47690. Luego los cinco barridos previos buscaron en un espacio mas estrecho que el real. Consecuencia geometrica que lo agrava: una ventana alineada de 0x3000 falla si hay UNA sola referencia en cualquiera de sus tres paginas, de modo que puede existir un tramo muerto de casi 0x4000 que no contenga ninguna ventana alineada y que por construccion fuera invisible.",
+    "el_0x3000_no_se_puede_encoger": "Confirmado por dos agentes independientes sobre el kernelcache. Los offsets +0x2710 (47 instrucciones), +0x2718 (7) y +0x2748 (3) son INMEDIATOS en el __TEXT_EXEC de com.apple.driver.AppleH11ANEInterface. El objeto forjado es el x19 de esas funciones y su base es scratch_base, luego los desplazamientos son absolutos y no reubicables. Testigos: 0xfffffff0089426ec str x9,[x19,#0x2710]; 0xfffffff008951808 ldr x0,[x19,#0x2710]; 0xfffffff008942eb8 str x8,[x19,#0x2748]. Ninguna plantilla .hwx los mueve, de generica o a medida. NO hay plantilla h14 que construir.",
+    "reclamador_mal_identificado": "La nota anterior llamaba reclamador a 0xfffffff00aa1f268. Es FALSO: es una puerta SPTM con selector 0x14 (mov x16,#0x14 seguido de GENTER), con 5 llamantes, los cinco en arm_vm_prot_finalize. El reclamador real es ml_static_mfree en 0xfffffff00a3753cc, identificado por sus propias cadenas de panico (pmap.c, kvtophys_nofail).",
+    "orden_de_riesgo_invertido": "__KLDDATA (0xfffffff00ace0000/0x8000) SI se devuelve al asignador, por OSKextRemoveKextBootstrap en 0xfffffff00a8976ac. __BOOTDATA (0xfffffff00adbc000/0x44000) SI, por la llamada de cola de arm_vm_prot_finalize en 0xfffffff00a36849c. Esos dos son los PELIGROSOS: escribir ahi es la clase de fallo que puede no recuperarse. El analisis anterior los trataba como limpios.",
+    "cola_de_DATA_medida_de_nuevo": "Mide 0x20c8 (8392 bytes), de 0xfffffff00adb9f38 a 0xfffffff00adbc000, no 0x2000. Sigue siendo insuficiente, y ademas lo que viene justo detras NO es hueco: __BOOTDATA empieza exactamente en 0xfffffff00adbc000, pegado. PROHIBIDA como candidata.",
+    "cpusubtype_resuelto_a_favor": "El kext SI valida el cpusubtype con igualdad exacta: validateCpuSubtype en 0xfffffff00894be98, error 0xe00002d1. El valor de h14 es 5, puesto en 0xfffffff008a1ba1c con mov w8,#5 / str w8,[x20,#0x88]. Terminus reescribe el offset 8 de la plantilla al valor del perfil en krw.m:1194-1201, asi que al kext le llega un 5. Usar las plantillas genericas de cpusubtype 7 con hwx_cpu_subtype 5 es correcto, y ademas forzado por la condicion de krw.m:1189. EL PERFIL NO TENIA UN SEGUNDO PROBLEMA.",
+    "el_fallo_no_es_gratis": "MEDIDO, y corrige una afirmacion de seguridad que circulaba en los informes: krw.m:3051-3052 guarda la DIRECCION DESTINO de la escritura arbitraria DENTRO de la propia ventana de scratch (procedure+0x118 y procedure+0x120, con procedure = scratch+0x2b38). Si algo pisa la ventana a media operacion, el destino se vuelve basura y el resultado no es un panico limpio sino una escritura arbitraria del kernel a una direccion al azar. Ningun candidato debe ejecutarse mientras no exista un camino de validacion que falle ANTES de ese punto.",
+    "candidatos": {
+      "0xfffffff00ac90000": "REFUTADO. Ultima pagina de __PRELINK_INFO. La premisa de que __PRELINK_INFO no se reclama fue tumbada por la revision.",
+      "0xfffffff00af21280": "DUDOSO, sin refutar. Anillo de traza, regla R3, registros 1792..2047. Geometria identica a ipad16,1-24B156 y iphone19,4-24C65. La referencia desde 0xfffffff009a9bf4c que lo tumbo antes es la funcion ESCRITORA del anillo (0xfffffff009a9bf0c) y es la unica que lo toca; no hay lector. Incognita abierta: el ritmo de emision de registros, que no se puede acotar estaticamente porque el escritor es destino de llamada indirecta firmada.",
+      "0xfffffff00aef0000": "DUDOSO, sin refutar, y NUEVO: ninguno de los cinco barridos previos lo habia mirado. Cola de FairPlayIOKit __DATA,__common, 0xda99 bytes sin una sola referencia estatica. Falta comprobar si __common se rellena en ejecucion."
+    }
+  },
+  "scratch_base_derivacion": {
+    "valor": "0xfffffff00af21280, tamano 0x3000. En ejecucion con el slide verificado 0x33528000: 0xfffffff03e449280. El final cae exactamente en 0xfffffff00af24280, que es el contador del anillo, de modo que scratch ocupa los registros 1792..2047 del anillo de traza. Es la regla R3, el mismo patron que Terminus ya envia para ipad16,1-24B156 y iphone19,4-24C65.",
+    "por_que_se_descarto_antes": "Un barrido previo lo tumbo por \"una referencia desde 0xfffffff009a9bf4c\". Esa direccion es la funcion ESCRITORA del anillo, no un lector externo: su adrp x9,#0xfffffff00af0c000 / add x9,x9,#0x280 es como alcanza la base. Descartar el anillo por su propio escritor es descartarlo por existir.",
+    "el_escritor_es_inalcanzable": {
+      "funcion": "0xfffffff009a9bf0c, identificada por desensamblado: toma el contador en 0xfffffff00af24280, hace fetch-add, enmascara con 0x7ff (2048 ranuras), multiplica por 0x30, suma la base 0xfffffff00af0c280 y hace str q0,[x22].",
+      "ramas_directas": "CERO. Barrido de BL y B sobre todos los segmentos legibles del kernelcache.",
+      "punteros_encadenados": "CERO. Recorrido real de LC_DYLD_CHAINED_FIXUPS: 513305 ranuras, 125789 objetivos distintos, ptr_format 8, base 0xfffffff007004000.",
+      "adrp_add": "CERO pares ADRP+ADD que formen su direccion.",
+      "controles_que_validan_el_metodo": "Control de ramas: ml_static_mfree (0xfffffff00a3753cc) sale con 8 BL mas 4 B = 12. Control de punteros: el objetivo conocido 0xfffffff00a870810 aparece entre los objetivos, y en la PROPIA PAGINA del escritor hay 36 funciones que si son objetivo de puntero. Es decir: el metodo encuentra punteros a funcion en esa misma pagina, y al escritor no le encuentra ninguno."
+    },
+    "aviso_de_metodo": "Los barridos anteriores de este proyecto daban \"0 punteros de datos\" para todo porque buscaban la direccion virtual literal o sus 32 bits bajos. En este kernelcache los punteros guardados en datos son cadenas de fixups ARM64E_KERNEL: la palabra en fichero lleva el offset relativo a 0xfffffff007004000 y el salto al siguiente en los bits 51-61. Sin decodificar eso, un barrido no encuentra NINGUN puntero, nunca, para ninguna direccion. Ojo tambien con la estructura dyld_chained_starts_in_segment: empieza por un uint32 size, no por dos uint16.",
+    "comprobaciones_de_krw_m": "Pasa krw.m:1490-1507 entero. Canonica si. scratchSize 0x3000 no es menor que 0x3000. traceRingBase 0xfffffff00af0c280 mas 0x18000 = 0xfffffff00af24280, que no supera staticTop 0xfffffff00af4c000 (staticKernelBase 0xfffffff00700c000 mas imageSize 0x3f40000). scratchBase no es menor que staticKernelBase. staticScratchEnd 0xfffffff00af24280 no supera staticTop. Y alineado a 8, que es lo unico que krw.m exige (krw.m:5143).",
+    "lo_que_NO_esta_validado": "TODO lo de aguas abajo. Nada de esto se ha ejecutado contra el aparato. templates_validated sigue en false: las plantillas HWX para h14 no se han probado nunca en un A15. Y el analisis estatico no puede excluir un puntero calculado en ejecucion, aunque las ranuras de hook del modulo (0xfffffff00af07958 y 0x960) son zerofill, solo se leen y nunca se escriben."
+  },
+  "candidatos_descartados": {
+    "0xfffffff00ac90000": "REFUTADO. Ultima pagina de __PRELINK_INFO.",
+    "0xfffffff00aef0000": "REFUTADO. Cola de FairPlayIOKit __DATA,__common. La razon por la que parecia viva como candidata (\"0xda99 bytes sin una sola referencia estatica\") es cierta y no significa nada: el 98.7% de ese __common no tiene referencia estatica porque el kext alcanza sus globales por una tabla de punteros indexada en ejecucion, no por adrp. Y la tabla si apunta al hueco por su base: el slot 0xfffffff007f70598 contiene &0xfffffff00aeefac4, y 0xaeefac4 + 0x6804 = 0xaef62c8, con el candidato dentro.",
+    "barrido_sin_alinear": "CERO HONESTO. 37 tramos de 0x2758 o mas, a cero y sin referencias; 9 en zona prohibida; de los 28 restantes, 28 de 28 terminan a distancia CERO de una referencia y 20 empiezan a distancia UNO. Es la firma del interior de un objeto vivo, no de espacio muerto. Ademas el censo de las 637 secciones del area escribible demuestra que los unicos huecos de relleno de 0x2758 o mas son los dos ya prohibidos (__KLDDATA 0x3dbf y __BOOTDATA 0x33c8)."
+  }
+}

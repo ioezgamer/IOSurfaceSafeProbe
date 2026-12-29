@@ -9,6 +9,12 @@ import SwiftUI
 
 @main
 struct IOSurfaceSafeProbeApp: App {
+    init() {
+        // Lo primero de todo: si la app muere antes de pintar nada, que quede escrito.
+        Rastro.empezarDeCero()
+        Rastro.instalarCazador()
+    }
+
     var body: some Scene {
         WindowGroup {
             MainTabView()
@@ -38,6 +44,12 @@ struct MainTabView: View {
                     Label("Research", systemImage: "shield.lefthalf.filled.badge.checkmark")
                 }
                 .tag(2)
+
+            KernelView()
+                .tabItem {
+                    Label("Kernel", systemImage: "cpu.fill")
+                }
+                .tag(3)
         }
         .tint(.purple)
     }

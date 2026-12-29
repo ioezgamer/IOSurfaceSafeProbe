@@ -626,5 +626,73 @@ void iosurface_kaslr_timing_oracle(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnu
 /// JB87 — Definitive KASLR: statistical timing + IOSurface kernel timing + mach_msg oracle
 void iosurface_kaslr_definitive(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
 
+/// JB88 — KASLR census: build identity + full sysctl MIB walk + dirfd enumeration + sandbox_check matrix
+void iosurface_kaslr_census(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB89 — KASLR follow-up: sandbox_check filter-13 control + sysctl enumeration by OID
+/// + IOServiceOpen re-test + CrashReporter re-enumeration + kern.slide read by OID
+void iosurface_kaslr_followup(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB90 — Superficie: calibracion del escaner de punteros de kernel + identidad de la
+/// conexion (no del proveedor) + controles de sandbox_check (operacion inventada, barrido
+/// de filtros) + meta-nodos sysctl con namelen==2 + control de denegacion de IOServiceOpen
+/// + mapa de selectores por desajuste de aridad. Audita los instrumentos de JB88/JB89.
+void iosurface_kaslr_surface(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB91 — Recuperacion: escaner de punteros certificado y PUBLICADO (con conteo vivo de
+/// bytes examinados) + relectura sin tope de todo lo que JB90 midio y la interfaz tapo
+/// + blob de entitlements leido de verdad ante ERANGE + hojas sysctl con su contenido
+/// volcado y escaneado + nombre del user client por el IORegistry, sin la familia MIG
+/// io_object_t + los dos controles de sandbox_check que faltaban. Riesgo cero: ningun
+/// IOConnectCallMethod, ningun AGX/AppleCLCD2, ninguna escritura.
+void iosurface_kaslr_recover(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB93 - Bytes: primer vector del proyecto que compara BYTES y no codigos de retorno.
+/// Envenena cada bufer de salida antes de cada llamada, barre la TRIPLETA de aridad sobre
+/// IOSurfaceRoot tipo 0, repite en el mismo proceso con dos venenos distintos, y compara
+/// las firmas contra la corrida anterior. Control positivo FUERA de IOKit (sysctlbyname):
+/// certifica el detector, no el canal. Solo lectura: ninguna escritura, ningun set_value,
+/// ningun selector asincrono. Un hilo. Compilado arm64, no arm64e.
+void iosurface_kaslr_bytes(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB94 - Scaler: doble veneno sobre el UNICO canal del proyecto que ha movido bytes,
+/// AppleM2ScalerCSCDriver tipo 0 selector 11. Mide la longitud escrita W por UNION de las
+/// mascaras de 0xAA y de 0x55, que es lo que JB93 no pudo hacer: midio solo con 0xAA, asi
+/// que su 664 es una COTA INFERIOR y no una longitud. Responde ademas si el contenido es
+/// determinista bajo los dos venenos, y barre los selectores 0..31 SIN EL 1 (CVE-2025-43510:
+/// user_transform_surface construye un IODMACommand, arranca el hardware y BLOQUEA esperando
+/// la interrupcion de fin de DMA). Control positivo FUERA de IOKit (sysctlbyname): certifica
+/// el detector, no el canal. Solo lectura: ninguna escritura, ninguna propiedad, ningun
+/// selector asincrono, ningun mapeo. Un hilo. Compilado arm64, no arm64e.
+void iosurface_scaler_bytes(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB95 - Aridad95: la tabla de despacho de AppleM2ScalerCSCDriver tipo 0 no es un producto de
+/// cuatro dimensiones sino la UNION DE CUATRO MALLAS 2-D: cada uno de los cuatro shims de
+/// IOUserClient::externalMethod comprueba EXACTAMENTE DOS dimensiones e ignora las otras dos.
+/// Mide esa union sobre los 31 selectores de la fila base SIN EL 1 (CVE-2025-43510:
+/// user_transform_surface arranca el hardware y BLOQUEA esperando la interrupcion de fin de
+/// DMA), y responde a la anomalia viva del proyecto: el selector 0 contesto 0xE00002C7 con
+/// forma (0,0,0,0) y 0xE00002C2 con forma (0,0,0,4096).
+/// NO EXISTE UN MODO "SOLO ARIDAD": acertar la aridad ES ejecutar el cuerpo del metodo, porque
+/// el shim hace func = method->func y despacha. Las 226 primeras celdas llevan inS, inB y outS
+/// clavados a cero y por tanto no abren ni un punto de aridad nuevo (las dos familias de
+/// comando deciden por (inS,outS) y por (inS,inB), y ninguna consulta outB); de la frontera en
+/// adelante, E4, E5a y E3c SI abren aridad y ejecutan cuerpos. La envolvente es un unico sitio
+/// de llamada con dieciocho rechazos, cuatro topes por selector, congelacion tras el primer
+/// testigo y cursor con fsync antes y despues de cada llamada.
+/// Solo lectura en el sentido de IOKit: ninguna IOConnectSetCFProperty, ningun IOConnectMapMemory,
+/// ninguna llamada asincrona, ningun mapeo. UN SOLO HILO. Compilado arm64, no arm64e.
+void iosurface_scaler_arity(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
+/// JB96 "lectura96": lee la tabla de despacho de AppleM2ScalerCSCDriver en tres cortes que no
+/// dependen entre si. T0-T2 discriminan la familia de shim del selector 0 por la aridad que
+/// acepta; T3, T5 y T6 miden el escalon de outB de los selectores 0, 5 y 11 y recuperan el
+/// escalar del 5; T4 cierra los 28 puntos (k,m) con k+m<=6, inB=0 y outB=0 sobre ocho
+/// selectores, y T7 vuelve a tomar las formas decisivas sobre una conexion nueva.
+/// 630 celdas planeadas, tope de 660 llamadas, topes de cuerpos por selector 180/105/40/40 y
+/// 645 global. Un solo sitio de llamada, un solo hilo, cero escritura: ninguna
+/// IOConnectSetCFProperty, ningun IOConnectMapMemory, ninguna llamada asincrona, ningun mapeo.
+void iosurface_scaler_lectura(ISRLogBlock _Nonnull log, ISRDoneBlock _Nonnull done);
+
 /// Stop any running probe.
 void iosurface_research_stop(void);

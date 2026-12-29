@@ -55,6 +55,73 @@ enum TweakCategory: String, CaseIterable {
 
 // MARK: - Tweak State
 
+/// Riesgo real de cada tweak en un iPhone14,3 (13 Pro Max) con iOS 27.0 y SIN ordenador.
+/// Clasificado contra Nugget, Cowabunga, CowabungaLite, GestaltX, Erosion, Samae, Facet,
+/// mdc0 y hotd0g. Lo que no tiene fuente se marca desconocido, no seguro.
+enum RiesgoTweak: String {
+    case seguro
+    case reversible
+    case peligroso
+    case desconocido
+
+    var etiqueta: String {
+        switch self {
+        case .seguro: return "SEGURO"
+        case .reversible: return "REVERSIBLE"
+        case .peligroso: return "PELIGROSO"
+        case .desconocido: return "SIN IDENTIFICAR"
+        }
+    }
+
+    var explicacion: String {
+        switch self {
+        case .seguro:
+            return "Clave identificada en fuentes externas, el hardware existe, y el peor caso no toca el arranque de la interfaz."
+        case .reversible:
+            return "El hardware NO existe en este modelo, pero es un booleano bien tipado: el fallo esperado se queda en Ajustes y el aparato sigue arrancando, asi que se puede revertir desde la app."
+        case .peligroso:
+            return "Puede romper el arranque de la interfaz. Si SpringBoard no levanta, la app no se abre, y revertir exige que la app se abra. Sin ordenador no hay salida."
+        case .desconocido:
+            return "Esta clave no aparece en NINGUNO de los nueve repos de referencia. No se que escribe ni quien lo lee. No digo que sea peligrosa: digo que nadie puede decir que sea segura."
+        }
+    }
+}
+
+extension GestaltTweak {
+    /// Fuera de esta tabla, desconocido. Es deliberado: lo no clasificado no se presume seguro.
+    static let riesgos: [String: RiesgoTweak] = [
+        // Clave identificada, hardware presente, peor caso fuera del arranque.
+        "boot_chime": .seguro,
+        "tap_to_wake": .seguro,
+        "charge_limit": .seguro,
+        // Hardware ausente, pero booleano bien tipado: el aparato sigue arrancando.
+        "action_button": .reversible,
+        "camera_control": .reversible,
+        "pencil": .reversible,
+        "apple_intelligence": .reversible,
+        // Tocan el arranque de la interfaz, o destruyen una estructura del plist.
+        "dynamic_island": .peligroso,
+        "aod": .peligroso,
+        "stage_manager": .peligroso,
+        "internal_storage": .peligroso,
+        "parallax": .peligroso,
+        "thunderbolt": .peligroso,
+        // Sin fuente que las identifique: promotion, crash_detect, medusa, wifi6e,
+        // 5g_mmwave, uwb, metal_hdr, ringtone_store caen en desconocido por defecto.
+    ]
+
+    var riesgo: RiesgoTweak { Self.riesgos[id] ?? .desconocido }
+
+    /// Estos dos no escriben un booleano: machacan una estructura.
+    /// dynamic_island mete un Int encima de ArtworkTraits, que es un DICCIONARIO
+    /// (ArtworkDeviceIdiom, ArtworkDeviceScaleFactor, CompatibleDeviceFallback...), y lo
+    /// leen CoreUI y SpringBoard al levantar la interfaz.
+    /// aod escribe solo UNA de las dos claves que Nugget y Erosion escriben siempre juntas
+    /// (falta DeviceSupportsAlwaysOnTime), dejando un estado a medias sobre un panel que
+    /// no baja de 10Hz. Se bloquean a nivel de escritura, no solo con un aviso.
+    var destruyeEstructura: Bool { id == "dynamic_island" || id == "aod" }
+}
+
 struct TweakState: Identifiable {
     let id: String
     var currentValue: Any?
@@ -82,6 +149,11 @@ class GestaltManager: ObservableObject {
     @Published var isImmutable = false
     @Published var cacheDataPatchInfo = ""
     @Published var mgDiagText = ""
+    /// Cierto cuando la app no tiene concedido ningun contenedor de App Group. Sin el,
+    /// wq_grant no puede abrir el plist y TODA esta pantalla es inoperante: la firma de
+    /// SideStore con Apple ID gratuito no concede los grupos group.1669a1048b00156e.X que
+    /// pide el fichero de entitlements, que son los de FlareStore.
+    @Published var sinAppGroup = false
 
     private let knownPaths = [
         "/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist",
@@ -269,9 +341,12 @@ class GestaltManager: ObservableObject {
 
     func loadGestalt() {
         guard wq_app_group() != nil else {
-            statusMessage = "No App Group container — install via FlareStore (needs group.1669a1048b00156e.X)"
+            sinAppGroup = true
+            gestaltAccessible = false
+            statusMessage = "Sin contenedor de App Group: esta pantalla no puede funcionar en esta instalacion."
             return
         }
+        sinAppGroup = false
         isLoading = true
         statusMessage = "Granting access to MobileGestalt..."
         lastError = ""
@@ -312,7 +387,12 @@ class GestaltManager: ObservableObject {
                 return
             }
 
-            self.plistPath = path
+            // plistPath no es @Published ni la clase es @MainActor, asi que escribirla desde
+            // este hilo de fondo mientras el body la lee (TweaksView, tarjeta de diagnostico)
+            // es una carrera sobre una referencia no atomica: retain/release de ARC desde dos
+            // hilos acaba en over-release. Que hoy haya un gate que casi siempre lo tape no lo
+            // convierte en correcto.
+            DispatchQueue.main.async { self.plistPath = path }
             let diagText = mg_diag()
             print("[Gestalt] mg_diag:\n\(diagText)")
             DispatchQueue.main.async {
@@ -330,7 +410,7 @@ class GestaltManager: ObservableObject {
                 }
                 return
             }
-            self.originalPlistData = plistData
+            DispatchQueue.main.async { self.originalPlistData = plistData }
             print("[Gestalt] Plist data: \(plistData.count) bytes")
 
             guard let plist = try? PropertyListSerialization.propertyList(
@@ -480,6 +560,11 @@ class GestaltManager: ObservableObject {
         statusMessage = forceAll ? "Force rewriting..." : "Applying \(toWrite.count) tweaks..."
         lastError = ""
 
+        // Instantanea en el hilo principal. tweakStates es una @Published que cambia con cada
+        // interruptor que toca el usuario; leerla desde el hilo de fondo (como hacia el bucle de
+        // forceAll) es una carrera de datos sobre un Array.
+        let estadosAhora = tweakStates
+
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
 
@@ -497,6 +582,18 @@ class GestaltManager: ObservableObject {
             let backupPath = path + self.backupSuffix
             if !FileManager.default.fileExists(atPath: backupPath) {
                 try? FileManager.default.copyItem(atPath: path, toPath: backupPath)
+            }
+            // Si la copia no existe despues de intentarla, NO se escribe. Antes el try? se
+            // tragaba el fallo y mas abajo se ponia hasBackup = true a secas, asi que la
+            // interfaz ensenaba el escudo de "Backup" sin que hubiera ninguna copia.
+            let hayCopia = FileManager.default.fileExists(atPath: backupPath)
+            if !hayCopia {
+                DispatchQueue.main.async {
+                    self.statusMessage = "SIN RESPALDO: no se pudo copiar el plist. No se escribe nada."
+                    self.hasBackup = false
+                    self.isLoading = false
+                }
+                return
             }
 
             guard let plistData = FileManager.default.contents(atPath: path) else {
@@ -528,7 +625,12 @@ class GestaltManager: ObservableObject {
 
             // Step 1: Write all enabled tweaks to CacheExtra (backward compat)
             var writeCount = 0
+            var bloqueados: [String] = []
             for state in toWrite {
+                if state.tweak.destruyeEstructura {
+                    bloqueados.append(state.tweak.name)
+                    continue
+                }
                 if let val = state.currentValue {
                     extra[state.tweak.key] = val
                     if let alt = state.tweak.extraKey {
@@ -537,14 +639,28 @@ class GestaltManager: ObservableObject {
                     writeCount += 1
                 }
             }
+            var forzadosSaltados: [String] = []
             if forceAll {
-                for state in self.tweakStates {
+                for state in estadosAhora {
+                    // Los que destruyen estructura quedan FUERA tambien aqui. Antes este bucle
+                    // los escribia a false igual, saltandose el bloqueo que la fila promete:
+                    // la etiqueta dice "BLOQUEADO: no se escribe aunque lo actives" y luego
+                    // Force Rewrite lo escribia por detras, y ademas informaba de que no habia
+                    // escrito nada.
+                    guard !state.tweak.destruyeEstructura else {
+                        forzadosSaltados.append(state.tweak.id)
+                        continue
+                    }
                     if case .bool = state.tweak.type, (state.currentValue as? Bool) == false {
                         extra[state.tweak.key] = false
                     }
                 }
             }
             plist["CacheExtra"] = extra
+            // La lista de bloqueados se rellenaba y no se usaba: se descartaban en silencio y
+            // el mensaje final pedia reiniciar como si se hubiera escrito algo.
+            let avisoBloqueados = bloqueados.isEmpty ? ""
+                : " BLOQUEADOS, no escritos: " + bloqueados.joined(separator: ", ") + "."
 
             // Step 2: Patch gate flags in CacheData (greenTea=false, notGreenTea=true)
             // This tells iOS to trust CacheExtra values instead of querying the daemon.
@@ -565,9 +681,15 @@ class GestaltManager: ObservableObject {
                 chflags(path, 0)
                 try (outputData as NSData).write(toFile: path, options: .atomic)
 
-                let immRet = chflags(path, UInt32(UF_IMMUTABLE))
-                let immOk = immRet == 0
-                DispatchQueue.main.async { self.isImmutable = immOk }
+                // NO se marca inmutable aqui. Antes esta linea era
+                //     chflags(path, UInt32(UF_IMMUTABLE))
+                // y dejaba el plist bloqueado en CADA aplicacion, sin pedirlo. Esa es la
+                // combinacion que no tiene salida sin ordenador: si el plist queda mal Y
+                // ademas inmutable, no se puede corregir ni borrar, porque quitar la marca
+                // exige que la app arranque, que exige que el aparato arranque.
+                // El chflags(path, 0) de arriba se queda: aplicar DESBLOQUEA, que es la
+                // direccion segura. Bloquear es ahora solo el boton deliberado setImmutable().
+                DispatchQueue.main.async { self.isImmutable = false }
 
                 // Verify
                 var verified = 0
@@ -577,16 +699,22 @@ class GestaltManager: ObservableObject {
                    ) as? [String: Any],
                    let verifyExtra = verifyDict["CacheExtra"] as? [String: Any] {
                     for state in toWrite {
-                        if verifyExtra[state.tweak.key] != nil { verified += 1 }
+                        if Self.mismoValor(verifyExtra[state.tweak.key], state.currentValue) {
+                            verified += 1
+                        }
                     }
                 }
 
                 DispatchQueue.main.async {
                     self.modifiedCount = writeCount
-                    self.hasBackup = true
+                    self.hasBackup = FileManager.default.fileExists(atPath: backupPath)
                     self.hasCacheData = plist["CacheData"] != nil
                     self.cacheDataPatchInfo = cdStatus
-                    self.statusMessage = "CacheExtra: \(writeCount) (\(verified) ok). Gates: \(cdStatus). REBOOT required."
+                    // Si no se ha escrito NADA, no se pide reiniciar: antes decia "REBOOT
+                    // required" aunque lo unico seleccionado estuviera bloqueado.
+                    self.statusMessage = writeCount == 0
+                        ? "No se escribio ninguna clave.\(avisoBloqueados) Gates: \(cdStatus)."
+                        : "CacheExtra: \(writeCount) (\(verified) ok). Gates: \(cdStatus).\(avisoBloqueados) REBOOT required."
                     self.isLoading = false
                 }
             } catch {
@@ -597,6 +725,17 @@ class GestaltManager: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Compara dos valores de plist.
+    ///
+    /// Antes la verificacion solo miraba que la clave EXISTIERA, de modo que una clave que ya
+    /// estaba con el valor viejo contaba como escritura correcta y el recuento "(N ok)" salia
+    /// inflado. Ahora se compara el valor.
+    private static func mismoValor(_ leido: Any?, _ escrito: Any?) -> Bool {
+        if leido == nil && escrito == nil { return true }
+        guard let a = leido as? NSObject, let b = escrito as? NSObject else { return false }
+        return a.isEqual(b)
     }
 
     // MARK: - CacheData Gate Flag Patching
@@ -616,20 +755,39 @@ class GestaltManager: ObservableObject {
         }
         let slotCount = size / 9
 
+        // Se trabaja sobre una COPIA y solo se devuelve si se pueden parchear LAS DOS ranuras.
+        // Antes se escribia directamente sobre data y se devolvia "OK" con una sola parcheada,
+        // que es justo el medio estado que esta app condena en otros sitios: greenTea a 0 sin
+        // notGreenTea a 1 deja la cache diciendo dos cosas incompatibles.
+        var copia = data
         var patched = 0
         var log = ""
 
         func patchSlot(key: String, label: String, value: UInt64) {
             let idx = Int(mg_cache_index(key))
             guard idx >= 0 && idx < slotCount else {
-                log += "\(label): not found (\(idx)) "
+                log += "\(label): sin indice fiable (\(idx)) "
                 return
             }
             let valueOff = idx * 8
             let validOff = slotCount * 8 + idx
-            data.replaceSubrange(valueOff ..< valueOff + 8,
-                                 with: withUnsafeBytes(of: value.littleEndian) { Data($0) })
-            data[validOff] = 1
+            guard validOff < copia.count, valueOff + 8 <= slotCount * 8 else {
+                log += "\(label): indice \(idx) fuera de rango "
+                return
+            }
+            // La ranura tiene que PARECER una bandera de puerta antes de tocarla. Si lo que hay
+            // ahi no es 0 ni 1, el indice apunta a otra cosa y escribir corromperia una entrada
+            // ajena de la cache. Es la comprobacion que faltaba.
+            let actualLE = copia.withUnsafeBytes {
+                $0.loadUnaligned(fromByteOffset: valueOff, as: UInt64.self)
+            }
+            guard actualLE <= 1 else {
+                log += "\(label): la ranura \(idx) vale \(actualLE), no es una bandera; no se toca "
+                return
+            }
+            copia.replaceSubrange(valueOff ..< valueOff + 8,
+                                  with: withUnsafeBytes(of: value.littleEndian) { Data($0) })
+            copia[validOff] = 1
             log += "\(label)=\(value)@\(idx) "
             patched += 1
         }
@@ -637,7 +795,14 @@ class GestaltManager: ObservableObject {
         patchSlot(key: kGreenTeaKey,    label: "greenTea",    value: 0)
         patchSlot(key: kNotGreenTeaKey, label: "notGreenTea", value: 1)
 
-        return patched > 0 ? "OK (\(log.trimmingCharacters(in: .whitespaces)))" : "FAIL: \(log)"
+        guard patched == 2 else {
+            // No se toca nada. Los tweaks se escriben igual en CacheExtra; lo unico que se
+            // pierde es el atajo de las banderas, que puede hacer que algun valor no se aplique.
+            // Eso es un tweak que no funciona, no un movil que no arranca.
+            return "NO TOCADO (\(patched)/2): \(log.trimmingCharacters(in: .whitespaces))"
+        }
+        data = copia
+        return "OK (\(log.trimmingCharacters(in: .whitespaces)))"
     }
 
     // MARK: - Respring
@@ -690,9 +855,21 @@ class GestaltManager: ObservableObject {
             }
 
             do {
+                // Antes esto era removeItem + copyItem: borraba el plist VIVO y luego copiaba.
+                // Si la copia fallaba entre medias, el aparato se quedaba sin
+                // com.apple.MobileGestalt.plist, y nada garantiza que iOS lo regenere.
+                // Ahora se leen los bytes del respaldo y se escriben de una vez con .atomic:
+                // el fichero nunca deja de existir, y si la lectura falla no se ha tocado nada.
+                guard let datos = FileManager.default.contents(atPath: backupPath),
+                      !datos.isEmpty else {
+                    DispatchQueue.main.async {
+                        self.statusMessage = "El respaldo no se puede leer o esta vacio. No se toca el plist."
+                        self.isLoading = false
+                    }
+                    return
+                }
                 chflags(path, 0)
-                try FileManager.default.removeItem(atPath: path)
-                try FileManager.default.copyItem(atPath: backupPath, toPath: path)
+                try (datos as NSData).write(toFile: path, options: .atomic)
                 DispatchQueue.main.async {
                     self.statusMessage = "Backup restored — REBOOT to take effect"
                     self.isLoading = false
@@ -709,27 +886,82 @@ class GestaltManager: ObservableObject {
 
     // MARK: - Bulk
 
-    func enableAll(in category: TweakCategory) {
+    /// Activar en bloque SALTA los peligrosos y los sin identificar. Poner una etiqueta de
+    /// riesgo en cada fila y dejar luego un boton que los activa todos de un toque seria
+    /// ponerle cerradura a la puerta y dejar la ventana abierta: hay 6 PELIGROSO y 8 SIN
+    /// IDENTIFICAR entre los 21. Quien quiera uno de esos, que lo active a mano y lea su
+    /// etiqueta. Devuelve los que no ha tocado, para poder decirlo en la interfaz.
+    @discardableResult
+    func enableAll(in category: TweakCategory) -> [String] {
+        var saltados: [String] = []
         for i in tweakStates.indices {
             guard tweakStates[i].tweak.category == category else { continue }
-            if case .bool = tweakStates[i].tweak.type {
-                tweakStates[i].currentValue = true
-                tweakStates[i].isModified = true
+            guard case .bool = tweakStates[i].tweak.type else { continue }
+            let r = tweakStates[i].tweak.riesgo
+            if r == .peligroso || r == .desconocido || tweakStates[i].tweak.destruyeEstructura {
+                saltados.append(tweakStates[i].tweak.name)
+                continue
             }
+            tweakStates[i].currentValue = true
+            tweakStates[i].isModified = true
         }
+        if !saltados.isEmpty {
+            statusMessage = "Saltados por riesgo (actívalos a mano si los quieres): "
+                + saltados.joined(separator: ", ")
+        }
+        return saltados
     }
 
+    /// Desactivar en bloque devuelve cada tweak a SU VALOR ORIGINAL, no a false. Antes ponia
+    /// false en todo, lo que ANADIA a CacheExtra claves que no estaban antes, incluidas las de
+    /// hardware que este modelo SI tiene: desactivar acababa declarando ausente algo presente.
     func disableAll(in category: TweakCategory) {
         for i in tweakStates.indices {
             guard tweakStates[i].tweak.category == category else { continue }
-            if case .bool = tweakStates[i].tweak.type {
-                tweakStates[i].currentValue = false
-                tweakStates[i].isModified = true
-            }
+            guard case .bool = tweakStates[i].tweak.type else { continue }
+            let original = tweakStates[i].originalValue
+            tweakStates[i].currentValue = original
+            tweakStates[i].isModified = (original as? Bool) != (tweakStates[i].currentValue as? Bool)
+                || (original == nil) != (tweakStates[i].currentValue == nil)
         }
+        statusMessage = "Devueltos a su valor original."
     }
 
     // MARK: - Eligibility
+
+    /// Donde vive la copia del eligibility.plist original.
+    nonisolated static var rutaCopiaEligibility: String {
+        (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?.path ?? NSTemporaryDirectory()) + "/eligibility-respaldo/eligibility.plist"
+    }
+
+    var hayCopiaEligibility: Bool {
+        FileManager.default.fileExists(atPath: Self.rutaCopiaEligibility)
+    }
+
+    /// Devuelve el eligibility.plist original. Faltaba: se podia pisar y no deshacer.
+    func restoreEligibility() {
+        let copia = Self.rutaCopiaEligibility
+        guard let d = FileManager.default.contents(atPath: copia), !d.isEmpty,
+              let destino = try? String(contentsOfFile: copia + ".origen", encoding: .utf8),
+              !destino.isEmpty else {
+            eligibilityStatus = "No hay copia que devolver."
+            return
+        }
+        isLoading = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let dir = (destino as NSString).deletingLastPathComponent
+            let ok = wq_grant(dir)
+                && (try? (d as NSData).write(toFile: destino, options: .atomic)) != nil
+            DispatchQueue.main.async {
+                self.isLoading = false
+                self.eligibilityStatus = ok
+                    ? "Original devuelto. Reinicia para que se relea."
+                    : "No se pudo devolver: el permiso de sandbox o la escritura fallaron. La copia se conserva."
+            }
+        }
+    }
 
     func writeEligibility() {
         isLoading = true
@@ -788,6 +1020,29 @@ class GestaltManager: ObservableObject {
                         do {
                             if !FileManager.default.fileExists(atPath: dir) {
                                 try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                            }
+                            // COPIA ANTES DE PISAR. Esto escribia un diccionario construido a
+                            // mano encima del plist de eligibilityd y el contenido anterior, los
+                            // dominios reales del aparato, no quedaba en ningun sitio: no habia
+                            // respaldo ni camino de vuelta. Era el unico sitio de la app que
+                            // escribia a ciegas sobre un fichero del sistema.
+                            if FileManager.default.fileExists(atPath: candidate),
+                               !FileManager.default.fileExists(atPath: Self.rutaCopiaEligibility) {
+                                let dirC = (Self.rutaCopiaEligibility as NSString).deletingLastPathComponent
+                                try? FileManager.default.createDirectory(
+                                    atPath: dirC, withIntermediateDirectories: true)
+                                guard let orig = FileManager.default.contents(atPath: candidate),
+                                      !orig.isEmpty,
+                                      (try? (orig as NSData).write(
+                                          toFile: Self.rutaCopiaEligibility, options: .atomic)) != nil else {
+                                    DispatchQueue.main.async {
+                                        self.eligibilityStatus = "SIN COPIA: no se pudo guardar el original. No se escribe nada."
+                                    }
+                                    continue
+                                }
+                                // Y se apunta de que fichero es la copia, para poder devolverla.
+                                try? candidate.write(toFile: Self.rutaCopiaEligibility + ".origen",
+                                                     atomically: true, encoding: .utf8)
                             }
                             let data = try PropertyListSerialization.data(
                                 fromPropertyList: eligibility, format: .binary, options: 0
