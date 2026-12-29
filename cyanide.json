@@ -19,7 +19,53 @@
       "iconURL": "https://raw.githubusercontent.com/kolbicz/Cyanide-terminus/main/Cyanide/Assets.xcassets/AppIcon.appiconset/icon-ios-1024x1024.png",
       "tintColor": "#00C8C8",
       "category": "utilities",
-      "versions": []
+      "versions": [
+        {
+          "version": "2.0.7",
+          "buildVersion": "2000007",
+          "date": "2026-12-28T23:44:34Z",
+          "localizedDescription": "# Cyanide Terminus — Beta 5\n\n> ⚠️ **Still an early beta.** On iOS 27, a tweak run can crash or restart your iPhone. Most tweaks last until the next respring or reboot, but tools that change files or settings, such as Block Updates and Lock Screen Duration, stay on until you undo them. Back up anything important first.\n\nBeta 5 has a new Terminus core with much faster runs, brings tweaks to the iPhone 11 Pro and fixes a crash that could restart your iPhone after you closed Cyanide. It includes everything from the three Beta 5 previews.\n\nThe app shows this beta as version 2.0.7. The previews were 2.0.4 to 2.0.6, and Beta 4 was 2.0.3.\n\n**Before you update:** restart your iPhone, then install Beta 5 over Beta 4 or a preview. The first run downloads the kernelcache again, so it takes longer.\n\n**On iOS 17, 18 or 26?** Stay on [Beta 2](https://github.com/kolbicz/Cyanide-terminus/releases/tag/beta-2). Beta 5 only runs on iOS 27.\n\n## If you used a preview\n\n**Update as soon as you can.** The previews could restart your iPhone when iOS closed Cyanide while it still had kernel access, even minutes after a run had finished.\n\nCyanide now gives up kernel access about 10 seconds after you leave it, and before a respring. Tools that need it then ask for a new run. **Still don't close Cyanide during a run or respring**, because that can crash your iPhone.\n\n## New\n\n- **Hide Dock Background** removes the glass behind the Dock icons and keeps the icons. It also works with five Dock icons.\n- **Hide",
+          "downloadURL": "https://github.com/kolbicz/Cyanide-terminus/releases/download/beta-5/Cyanide-2.0.7-beta5.ipa",
+          "size": 7926962,
+          "minOSVersion": "16.0"
+        },
+        {
+          "version": "2.0.3",
+          "buildVersion": "2000003",
+          "date": "2026-12-28T16:10:20Z",
+          "localizedDescription": "# Cyanide Terminus — Beta 4\n\n> ⚠️ **Still an early beta.** On iOS 27, a tweak run can crash or restart your iPhone. Most tweaks last until the next respring or reboot, but tools that change files, such as Block Updates, stay on until you undo them. Back up anything important first.\n\nBeta 4 fixes a cause of resprings and adds iOS 27.0. It also brings back Process Viewer and several file tools, and can block iOS updates again.\n\nThe app shows this beta as version 2.0.3. Beta 3 was 2.0.2.\n\n**Before you update:** restart your iPhone, then install Beta 4 over Beta 3.\n\n**On iOS 17, 18 or 26?** Stay on [Beta 2](https://github.com/kolbicz/Cyanide-terminus/releases/tag/beta-2). Beta 4 only runs on iOS 27.\n\n## Fixed\n\n- **Resprings during a run:** a run could keep the Home Screen busy for so long that iOS restarted it. Cyanide now pauses regularly so the Home Screen can respond. A test run on an iPhone 17 Pro Max with 27.0.1 finished without a respring.\n- **Cyanide using too much power after a run:** a helper thread could keep running until iOS closed Cyanide. It now stops when it's no longer needed.\n- **Restart needed after force-closing Cyanide:** if Cyanide was closed during a session, it refused to run again until you restarted. It can now clean up the old session and continue, which worked in a test on a phone. If a restart is still needed, Cyanide tells you.\n- **Kernel download failures:** Cyanide now tries up to three times. If it still fails, the log shows the reason.\n- **Uneven ",
+          "downloadURL": "https://github.com/kolbicz/Cyanide-terminus/releases/download/beta-4/Cyanide-2.0.3-beta4.ipa",
+          "size": 7861737,
+          "minOSVersion": "16.0"
+        },
+        {
+          "version": "2.0.2",
+          "buildVersion": "2000002",
+          "date": "2026-12-27T22:11:13Z",
+          "localizedDescription": "# Cyanide Terminus — Beta 3\n\n> ⚠️ **Still an early beta.** On iOS 27, a tweak run can crash or restart your iPhone. Tweaks last until the next respring or reboot. Back up anything important first.\n\nBeta 3 fixes a cause of restarts during a run, brings back the first file tools, and lets many more iPhones try Cyanide.\n\nThe app shows this beta as version 2.0.2. Beta 2 was 2.0.1.\n\n**Before you update:** restart your iPhone, then install Beta 3 over Beta 2.\n\n**On iOS 17, 18 or 26?** Stay on [Beta 2](https://github.com/kolbicz/Cyanide-terminus/releases/tag/beta-2). Beta 3 only runs on iOS 27.\n\n## Supported iPhones on iOS 27\n\nBoth the model and the exact iOS build must match. You can find your build in Settings → General → About by tapping iOS Version. The first iOS 27.0 release and its betas aren't supported.\n\n**Tweaks confirmed**\n\n| iPhone | iOS |\n| --- | --- |\n| iPhone 17 Pro Max | 27.0.1 (24A446) |\n\n**Tweaks enabled, but not confirmed with Cyanide**\n\n| iPhone | iOS |\n| --- | --- |\n| iPhone 12 mini, 12, 12 Pro, 12 Pro Max | 27.0.1 (24A446), 27.2 (24B119), 27.2.1 (24B156) |\n| iPhone 13 mini, 13, 13 Pro, 13 Pro Max | 27.0.1, 27.2, 27.2.1 |\n| iPhone SE (3rd generation) | 27.0.1, 27.2, 27.2.1 |\n| iPhone 14, 14 Plus, 14 Pro, 14 Pro Max | 27.0.1, 27.2, 27.2.1 |\n| iPhone 15, 15 Plus, 15 Pro, 15 Pro Max | 27.0.1, 27.2, 27.2.1 |\n| iPhone 16, 16 Plus, 16 Pro, 16 Pro Max, 16e | 27.0.1, 27.2, 27.2.1 |\n| iPhone 17, 17 Pro, 17e, Air | 27.0.1, 27.2, 27.2.1 |\n| iPhone 17 Pro Max | 27.2, 27.2.1 ",
+          "downloadURL": "https://github.com/kolbicz/Cyanide-terminus/releases/download/beta-3/Cyanide-2.0.2-beta3.ipa",
+          "size": 7785199,
+          "minOSVersion": "16.0"
+        },
+        {
+          "version": "2.0.1",
+          "buildVersion": "2000001",
+          "date": "2026-12-27T17:40:19Z",
+          "localizedDescription": "# Cyanide Terminus — Beta 2\n\n> ⚠️ **Still an early beta.** On iOS 27, a tweak run can crash or restart your iPhone. Tweaks last until the next respring or reboot. Back up anything important first.\n\nBeta 2 makes long tweak runs safer on iOS 27, fixes Double-Tap to Lock and other Home Screen problems, and opens Cyanide to more iPhones. It also turns off the features that can't work on iOS 27 yet.\n\nThe app shows this beta as version 2.0.1. Beta 1 was 2.0.0.\n\n**Before you update:** restart your iPhone, then install Beta 2 over Beta 1.\n\n## Supported iPhones on iOS 27\n\nBoth the model and the exact iOS build must match. You can find your build in Settings → General → About by tapping iOS Version.\n\n**Tweaks confirmed**\n\n| iPhone | iOS |\n| --- | --- |\n| iPhone 17 Pro Max | 27.0.1 (24A446) |\n\n**Tweaks enabled, but not confirmed with this build**\n\n| iPhone | iOS |\n| --- | --- |\n| iPhone 18 Pro, 18 Pro Max | 27.0.1 (24A446) |\n| iPhone 17 Pro, 17 | 27.0.1 (24A446), 27.2.1 (24B156) |\n| iPhone 17 Pro Max | 27.2.1 (24B156) |\n| iPhone Air | 27.2.1 (24B156) |\n| iPhone 16 Pro, 16 Pro Max, 16e | 27.0.1 (24A446) |\n| iPhone 15 Pro, 15 Pro Max | 27.0.1 (24A446) |\n| iPhone 13 Pro | 27.0.1 (24A446) |\n| iPhone Duo | 27.1 (24A94425, 24A94232), 27.2.1 (24B91034) |\n\nOn the iPhone 16 Pro, the contributor who added it got a tweak working in their own build.\n\n**Tweaks don't work yet, or no full run is confirmed**\n\nCyanide gets kernel access on these. Only the iPhone 11 Pro can start a tweak run, and we have",
+          "downloadURL": "https://github.com/kolbicz/Cyanide-terminus/releases/download/beta-2/Cyanide-2.0.1-beta2.ipa",
+          "size": 7720342,
+          "minOSVersion": "16.0"
+        },
+        {
+          "version": "2.0.0",
+          "buildVersion": "2000000",
+          "date": "2026-12-26T17:24:24Z",
+          "localizedDescription": "# Cyanide Terminus — Beta 1\n\n> ⚠️ **Very early stage.** This is the first public beta of the iOS 27 (Terminus)\n> path. Expect many things to not work properly yet. Tweaks are applied in memory\n> for the current boot only; a reboot clears everything. Back up nothing-critical\n> and assume you will need to respring or reboot often.\n\n## Tested device & iOS\n\n| Device | Model | iOS | Result |\n| --- | --- | --- | --- |\n| iPhone 17 Pro Max | iPhone18,2 | 27.0.1 (24A446) | Tweaks below applied successfully |\n\nSo far the iPhone 17 Pro Max is the only device confirmed applying tweaks on\niOS 27.\n\n## Tested tweaks (iOS 27, iPhone 17 Pro Max)\n\nThese applied cleanly in a run. Only some were confirmed visually, so treat the\nrest as \"applied, not fully verified\":\n\n- Disable App Library\n- Disable Icon Fly-In\n- Zero Wake Animation\n- Zero Backlight Fade\n- Double-Tap to Lock\n- Drag Coefficient (animation speed)\n- Home Screen grid & dock (5×6 grid, 5 dock slots)\n- Hide Icon Labels\n- Home Layout Extras (extra padding / icon scaling)\n- Locked App Previews (applies; effect unverified — needs a Face ID-locked app to test)\n\n## Known not working on iOS 27 yet\n\n- iPad Dock\n- Axon Lite (notification list customizer)\n- SpringBoard Tools (dock / folder / Control Center materials) — disabled by default on iOS 27\n\nTweaks that run outside SpringBoard (e.g. Location Simulator, Powercuff) were not\ntested on iOS 27 in this build.\n\n## Want your device / build supported?\n\niOS 27 support depends on exact per-device,",
+          "downloadURL": "https://github.com/kolbicz/Cyanide-terminus/releases/download/beta-1/Cyanide-2.0.0-beta1.ipa",
+          "size": 8364589,
+          "minOSVersion": "16.0"
+        }
+      ]
     }
   ],
   "news": []
