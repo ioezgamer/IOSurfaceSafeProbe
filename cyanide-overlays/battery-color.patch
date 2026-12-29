@@ -1,0 +1,449 @@
+diff --git a/Cyanide/SettingsViewController.h b/Cyanide/SettingsViewController.h
+index f69a4f8..04e672b 100644
+--- a/Cyanide/SettingsViewController.h
++++ b/Cyanide/SettingsViewController.h
+@@ -48,6 +48,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
+     SectionAirDrop,
+     SectionLiquidGlass,
+     SectionAppSpeed,
++    SectionBatteryColor,
+     SectionCount,
+ };
+ 
+diff --git a/Cyanide/SettingsViewController.m b/Cyanide/SettingsViewController.m
+index 1b334d2..ddf1a12 100644
+--- a/Cyanide/SettingsViewController.m
++++ b/Cyanide/SettingsViewController.m
+@@ -43,6 +43,7 @@
+ #import "tweaks/darksword_tweaks.h"
+ #import "tweaks/darksword_drag.h"
+ #import "tweaks/app_speed.h"
++#import "tweaks/battery_color.h"
+ #import "tweaks/darksword_ota.h"
+ #import "tweaks/supervision.h"
+ #import "tweaks/darksword_layout.h"
+@@ -5191,6 +5192,25 @@ static bool settings_apply_app_speed(double coefficient)
+     return ok;
+ }
+ 
++static bool settings_apply_battery_color(void)
++{
++    if (!settings_ensure_kexploit()) {
++        log_user("[BATT] Failed: kernel primitives were not acquired. Run the chain again.\n");
++        return false;
++    }
++    bool ok = false;
++    @synchronized (settings_rc_lock()) {
++        if (!settings_ensure_springboard_remote_call_locked()) {
++            printf("[BATT] could not open SpringBoard channel\n");
++        } else {
++            ok = battery_color_probe_and_redden();
++            // One-shot probe + recolor; the session is only needed while it runs.
++            settings_close_springboard_session_locked(ok ? "Battery color applied" : "Battery color probe");
++        }
++    }
++    return ok;
++}
++
+ // While the SpringBoard connection is open, SpringBoard's main thread is held
+ // for all but short breaks, and leaving Cyanide can end even those: the phone
+ // then hangs until a 45 s limit. So a tool closes it as soon as it is done.
+@@ -16971,6 +16991,13 @@ static NSUInteger settings_tab_index_for_title(UITabBarController *tab, NSString
+     ];
+ }
+ 
++- (NSArray<NSDictionary *> *)batteryColorRows
++{
++    return @[
++        @{ @"kind": @"button", @"title": @"Probe + Make Red", @"action": @"batterycolor-red" },
++    ];
++}
++
+ - (NSArray<NSDictionary *> *)parallaxRows
+ {
+     return @[
+@@ -17778,6 +17805,7 @@ static const NSInteger kPasscodePreviewRow = 1;
+         case SectionCallRecordingSound: return self.callRecordingSoundRows;
+         case SectionHideHomeBar: return self.hideHomeBarRows;
+         case SectionAppSpeed: return self.appSpeedRows;
++        case SectionBatteryColor: return self.batteryColorRows;
+         case SectionParallax: return self.parallaxRows;
+         case SectionAirDrop: return self.airDropRows;
+         case SectionLiquidGlass: return self.liquidGlassRows;
+@@ -17819,6 +17847,7 @@ static const NSInteger kPasscodePreviewRow = 1;
+         @{ @"title": @"Powercuff",          @"icon": @"bolt.slash.fill",                     @"color": [UIColor systemOrangeColor], @"section": @(SectionPowercuff) },
+         @{ @"title": @"Drag Coefficient",   @"icon": @"dial.medium.fill",                    @"color": [UIColor systemIndigoColor], @"section": @(SectionDragCoefficient) },
+         @{ @"title": @"App Speed",          @"icon": @"speedometer",                         @"color": [UIColor systemGreenColor],  @"section": @(SectionAppSpeed) },
++        @{ @"title": @"Battery Color",      @"icon": @"battery.100.bolt",                    @"color": [UIColor systemRedColor],    @"section": @(SectionBatteryColor) },
+         @{ @"title": @"Home Layout Extras", @"icon": @"square.dashed.inset.filled",          @"color": [UIColor systemPurpleColor], @"section": @(SectionLayoutExtras) },
+         @{ @"title": @"Lock Screen Duration", @"icon": @"lock.rectangle.on.rectangle",       @"color": [UIColor systemIndigoColor], @"section": @(SectionLockScreenDuration) },
+         @{ @"title": @"Automation Banners", @"icon": @"bell.slash.fill",      @"color": [UIColor systemOrangeColor], @"section": @(SectionAutomationBanners) },
+@@ -18173,6 +18202,16 @@ static BOOL settings_is_mte_hidden_tool(NSDictionary *row)
+                @"A Cyanide-terminus custom tweak built on the RemoteCall engine (drag override "
+                @"originally from kolbicz/DarkSword-Tweaks).";
+     }
++    if (s == SectionBatteryColor) {
++        return @"EXPERIMENTAL probe. Finds the status-bar battery view on this device, prints its "
++               @"exact class and which color selectors it exposes to the on-screen log, then tries "
++               @"to tint it red. Make sure the status bar is visible (home screen or an app) before "
++               @"tapping. If the battery turns red, the next version adds persistence and more colors; "
++               @"if the log says no color setter responds, we switch to a drawn overlay battery "
++               @"(which supports any color). Live memory change — a respring reverts it. Run the chain "
++               @"at least once first.\n\n"
++               @"A Cyanide-terminus custom tweak built on the RemoteCall engine.";
++    }
+     if (s == SectionHideHomeBar) {
+         return @"Hides the bar at the bottom of the screen. It needs a respring to show, "
+                @"and lasts until the next reboot. Restore Home Bar brings it back after another respring.\n\n"
+@@ -22762,6 +22801,14 @@ void cyanide_present_contact(UIViewController *host)
+         return;
+     }
+ 
++    if (indexPath.section == SectionBatteryColor) {
++        [self runOneShotTweakNamed:@"Battery Color"
++                 promptsForRespring:NO
++                       successText:@"Battery probe done — check the log for the class and color API."
++                              work:^BOOL{ return settings_apply_battery_color(); }];
++        return;
++    }
++
+     if (indexPath.section == SectionHideHomeBar) {
+         BOOL hide = indexPath.row == 0;
+         [self runOneShotTweakNamed:@"Hide Home Bar"
+diff --git a/Cyanide/tweaks/battery_color.h b/Cyanide/tweaks/battery_color.h
+new file mode 100644
+index 0000000..7813029
+--- /dev/null
++++ b/Cyanide/tweaks/battery_color.h
+@@ -0,0 +1,23 @@
++//
++//  battery_color.h
++//  Cyanide
++//
++//  Probe + recolor for the SpringBoard status-bar battery glyph.
++//
++
++#ifndef battery_color_h
++#define battery_color_h
++
++#include <stdbool.h>
++
++// Discovers the status-bar battery view(s) on this device, logs the exact
++// class name and which color selectors they respond to, then attempts to
++// recolor them to a fixed system color (one-shot; a repaint may restore it).
++// This first version is a probe: its on-screen log tells us the real iOS 27
++// class/selectors so a persistent IMP-hook version can follow.
++//
++// Requires an already-open SpringBoard RemoteCall session.
++// Returns true if at least one battery view was found and a color setter ran.
++bool battery_color_probe_and_redden(void);
++
++#endif /* battery_color_h */
+diff --git a/Cyanide/tweaks/battery_color.m b/Cyanide/tweaks/battery_color.m
+new file mode 100644
+index 0000000..cdbbacc
+--- /dev/null
++++ b/Cyanide/tweaks/battery_color.m
+@@ -0,0 +1,302 @@
++//
++//  battery_color.m
++//  Cyanide
++//
++//  Finds the SpringBoard status-bar battery view(s), reports their class and
++//  color API, and attempts a one-shot recolor to systemRedColor.
++//
++//  Discovery strategy (device-safe, pure RemoteCall — no vphone bridge):
++//    1. Walk every window in every connected UIWindowScene (iOS 16+ scoped
++//       -[UIApplication windows] to the active scene, so we enumerate scenes,
++//       mirroring rssidisplay.m).
++//    2. At each node, cheaply test isKindOfClass against a list of candidate
++//       battery class names. Also remember the first WiFi/Cellular signal view
++//       we pass (same StatusKitUI item family as the battery) as an anchor.
++//    3. If no candidate matched (iOS 27 may have renamed the class), climb from
++//       the signal-view anchor to its container and class-name that container's
++//       direct children — a tiny, bounded set — to find a "*Battery*" view.
++//
++//  Color reads happen on the RemoteCall worker thread (immutable reads, like
++//  rssidisplay's discovery); every mutation is marshaled to SpringBoard's main
++//  thread via r_msg2_main, which UIKit requires.
++//
++
++#include "battery_color.h"
++#include "remote_objc.h"
++#import "../LogTextView.h"
++
++#import <stdint.h>
++#import <string.h>
++#import <strings.h>
++
++// Candidate class names for the battery item view across iOS generations.
++static const char *const kBatteryClassCandidates[] = {
++    "STUIStatusBarBatteryItemView",   // StatusKitUI item view (iOS 17+ guess)
++    "STUIStatusBarBatteryView",
++    "STUIBatteryView",
++    "_UIStatusBarBatteryItemView",    // UIKit-internal (iOS 16 and earlier)
++    "_UIBatteryView",
++    "UIStatusBarBatteryItemView",
++};
++static const int kBatteryClassCandidateCount =
++    (int)(sizeof(kBatteryClassCandidates) / sizeof(kBatteryClassCandidates[0]));
++
++// Color selectors the battery family may expose. Getters are probed+logged;
++// setters that respond get systemRedColor applied.
++static const char *const kColorSetters[] = {
++    "setBodyColor:", "setPinColor:", "setFillColor:", "setChargingColor:",
++    "setBoltColor:", "setColor:", "setActiveColor:", "setInactiveColor:",
++    "setTintColor:", "setBatteryFillColor:",
++};
++static const int kColorSetterCount =
++    (int)(sizeof(kColorSetters) / sizeof(kColorSetters[0]));
++
++static const char *const kColorGetters[] = {
++    "bodyColor", "pinColor", "fillColor", "chargingColor", "boltColor",
++    "color", "activeColor", "inactiveColor", "tintColor", "batteryFillColor",
++};
++static const int kColorGetterCount =
++    (int)(sizeof(kColorGetters) / sizeof(kColorGetters[0]));
++
++#define kBCMaxFound 16
++static uint64_t gBCFound[kBCMaxFound];
++static int      gBCFoundCount = 0;
++static uint64_t gBCAnchorSignal = 0;   // first STUIStatusBar*SignalView seen
++
++// Cached classes / sels.
++static uint64_t gClsUIApplication = 0;
++static uint64_t gClsUIWindowScene = 0;
++static uint64_t gClsUIColor = 0;
++static uint64_t gClsCandidate[kBatteryClassCandidateCount];
++static uint64_t gClsWifi = 0;
++static uint64_t gClsCell = 0;
++static uint64_t gSelIsKindOfClass = 0;
++static uint64_t gSelSubviews = 0;
++static uint64_t gSelCount = 0;
++static uint64_t gSelObjectAtIndex = 0;
++static uint64_t gSelSuperview = 0;
++
++static void bc_ensure_classes(void)
++{
++    if (!gClsUIApplication) gClsUIApplication = r_class("UIApplication");
++    if (!gClsUIWindowScene) gClsUIWindowScene = r_class("UIWindowScene");
++    if (!gClsUIColor)       gClsUIColor = r_class("UIColor");
++    for (int i = 0; i < kBatteryClassCandidateCount; i++) {
++        if (!gClsCandidate[i]) gClsCandidate[i] = r_class(kBatteryClassCandidates[i]);
++    }
++    if (!gClsWifi) gClsWifi = r_class("STUIStatusBarWifiSignalView");
++    if (!gClsCell) gClsCell = r_class("STUIStatusBarCellularSignalView");
++
++    if (!gSelIsKindOfClass) gSelIsKindOfClass = r_sel("isKindOfClass:");
++    if (!gSelSubviews)      gSelSubviews = r_sel("subviews");
++    if (!gSelCount)         gSelCount = r_sel("count");
++    if (!gSelObjectAtIndex) gSelObjectAtIndex = r_sel("objectAtIndex:");
++    if (!gSelSuperview)     gSelSuperview = r_sel("superview");
++}
++
++static bool bc_is_kind(uint64_t view, uint64_t cls)
++{
++    if (!r_is_objc_ptr(view) || !r_is_objc_ptr(cls)) return false;
++    return (r_msg(view, gSelIsKindOfClass, cls, 0, 0, 0) & 0xff) != 0;
++}
++
++static void bc_record(uint64_t view)
++{
++    if (!r_is_objc_ptr(view)) return;
++    for (int i = 0; i < gBCFoundCount; i++) {
++        if (gBCFound[i] == view) return;
++    }
++    if (gBCFoundCount >= kBCMaxFound) return;
++    gBCFound[gBCFoundCount++] = view;
++}
++
++// [[view class] description] -> UTF-8 into buf. buf[0] = 0 on failure.
++static void bc_class_name(uint64_t view, char *buf, size_t len)
++{
++    if (len) buf[0] = 0;
++    if (!r_is_objc_ptr(view)) return;
++    uint64_t cls = r_msg2(view, "class", 0, 0, 0, 0);
++    if (!r_is_objc_ptr(cls)) return;
++    uint64_t desc = r_msg2(cls, "description", 0, 0, 0, 0);
++    if (r_is_objc_ptr(desc)) r_read_nsstring(desc, buf, len);
++}
++
++static bool bc_name_has_battery(const char *name)
++{
++    if (!name || !name[0]) return false;
++    for (const char *p = name; *p; p++) {
++        if ((*p == 'B' || *p == 'b') && strncasecmp(p, "battery", 7) == 0) return true;
++    }
++    return false;
++}
++
++// Cheap per-node walk: isKindOfClass against candidate battery classes and the
++// signal-view anchor classes only (no class-name reads here).
++static void bc_walk(uint64_t view, int depth)
++{
++    if (!r_is_objc_ptr(view) || depth > 14) return;
++
++    for (int i = 0; i < kBatteryClassCandidateCount; i++) {
++        if (bc_is_kind(view, gClsCandidate[i])) { bc_record(view); break; }
++    }
++    if (!gBCAnchorSignal) {
++        if (bc_is_kind(view, gClsWifi) || bc_is_kind(view, gClsCell)) {
++            gBCAnchorSignal = view;
++        }
++    }
++
++    uint64_t subs = r_msg(view, gSelSubviews, 0, 0, 0, 0);
++    if (!r_is_objc_ptr(subs)) return;
++    uint64_t cnt = r_msg(subs, gSelCount, 0, 0, 0, 0);
++    if (cnt == 0 || cnt > 128) return;
++    for (uint64_t i = 0; i < cnt; i++) {
++        uint64_t sub = r_msg(subs, gSelObjectAtIndex, i, 0, 0, 0);
++        bc_walk(sub, depth + 1);
++    }
++}
++
++// Scan one container's direct children by class name, recording "*Battery*".
++static void bc_scan_children_by_name(uint64_t container)
++{
++    if (!r_is_objc_ptr(container)) return;
++    uint64_t subs = r_msg(container, gSelSubviews, 0, 0, 0, 0);
++    if (!r_is_objc_ptr(subs)) return;
++    uint64_t cnt = r_msg(subs, gSelCount, 0, 0, 0, 0);
++    if (cnt == 0 || cnt > 128) return;
++    for (uint64_t i = 0; i < cnt; i++) {
++        uint64_t sub = r_msg(subs, gSelObjectAtIndex, i, 0, 0, 0);
++        char name[128];
++        bc_class_name(sub, name, sizeof(name));
++        if (bc_name_has_battery(name)) {
++            log_user("[BATT] Found by name under container: %s\n", name);
++            bc_record(sub);
++        }
++    }
++}
++
++static void bc_discover(void)
++{
++    gBCFoundCount = 0;
++    gBCAnchorSignal = 0;
++    bc_ensure_classes();
++
++    uint64_t app = r_msg2_main(gClsUIApplication, "sharedApplication", 0, 0, 0, 0);
++    if (!r_is_objc_ptr(app)) { log_user("[BATT] No sharedApplication.\n"); return; }
++
++    // Path A: every window of every connected UIWindowScene.
++    uint64_t scenes = r_msg2_main(app, "connectedScenes", 0, 0, 0, 0);
++    if (r_is_objc_ptr(scenes)) {
++        uint64_t allScenes = r_msg2_main(scenes, "allObjects", 0, 0, 0, 0);
++        if (r_is_objc_ptr(allScenes)) {
++            uint64_t scnt = r_msg(allScenes, gSelCount, 0, 0, 0, 0);
++            if (scnt > 0 && scnt < 64) {
++                for (uint64_t i = 0; i < scnt; i++) {
++                    uint64_t scene = r_msg(allScenes, gSelObjectAtIndex, i, 0, 0, 0);
++                    if (!r_is_objc_ptr(scene)) continue;
++                    if (r_is_objc_ptr(gClsUIWindowScene) &&
++                        !bc_is_kind(scene, gClsUIWindowScene)) continue;
++                    uint64_t wins = r_msg2_main(scene, "windows", 0, 0, 0, 0);
++                    if (!r_is_objc_ptr(wins)) continue;
++                    uint64_t wcnt = r_msg(wins, gSelCount, 0, 0, 0, 0);
++                    if (wcnt == 0 || wcnt > 64) continue;
++                    for (uint64_t j = 0; j < wcnt; j++) {
++                        uint64_t win = r_msg(wins, gSelObjectAtIndex, j, 0, 0, 0);
++                        bc_walk(win, 0);
++                    }
++                }
++            }
++        }
++    }
++
++    // Path B: legacy [app windows], belt + braces.
++    uint64_t windows = r_msg2_main(app, "windows", 0, 0, 0, 0);
++    if (r_is_objc_ptr(windows)) {
++        uint64_t cnt = r_msg(windows, gSelCount, 0, 0, 0, 0);
++        if (cnt > 0 && cnt < 64) {
++            for (uint64_t i = 0; i < cnt; i++) {
++                uint64_t win = r_msg(windows, gSelObjectAtIndex, i, 0, 0, 0);
++                bc_walk(win, 0);
++            }
++        }
++    }
++
++    // Fallback: no candidate class matched. Climb from the signal-view anchor
++    // to its container(s) and class-name their children to find the battery.
++    if (gBCFoundCount == 0 && r_is_objc_ptr(gBCAnchorSignal)) {
++        log_user("[BATT] No candidate class matched; searching siblings of the signal view.\n");
++        uint64_t container = r_msg(gBCAnchorSignal, gSelSuperview, 0, 0, 0, 0);
++        bc_scan_children_by_name(container);
++        if (r_is_objc_ptr(container)) {
++            uint64_t grand = r_msg(container, gSelSuperview, 0, 0, 0, 0);
++            bc_scan_children_by_name(grand);
++        }
++    }
++}
++
++// Probe one battery view: log class, responding getters (with current value
++// pointer) and setters, then apply systemRedColor to every setter present.
++static int bc_probe_and_apply(uint64_t view, uint64_t redColor)
++{
++    char name[128];
++    bc_class_name(view, name, sizeof(name));
++    log_user("[BATT] Battery view %s\n", name[0] ? name : "(class unknown)");
++
++    for (int i = 0; i < kColorGetterCount; i++) {
++        if (r_responds(view, kColorGetters[i])) {
++            uint64_t cur = r_msg2(view, kColorGetters[i], 0, 0, 0, 0);
++            log_user("      getter %-16s -> color=%s\n",
++                     kColorGetters[i], cur ? "yes" : "nil");
++        }
++    }
++
++    int applied = 0;
++    for (int i = 0; i < kColorSetterCount; i++) {
++        if (r_responds(view, kColorSetters[i])) {
++            log_user("      setter %-18s responds -> applying systemRed\n",
++                     kColorSetters[i]);
++            r_msg2_main(view, kColorSetters[i], redColor, 0, 0, 0);
++            applied++;
++        }
++    }
++    if (applied == 0) {
++        log_user("      (no color setter responds — color is likely drawn inline; overlay needed)\n");
++    }
++
++    // Nudge a re-render.
++    if (r_responds(view, "setNeedsLayout"))  r_msg2_main(view, "setNeedsLayout", 0, 0, 0, 0);
++    if (r_responds(view, "setNeedsDisplay")) r_msg2_main(view, "setNeedsDisplay", 0, 0, 0, 0);
++    return applied;
++}
++
++bool battery_color_probe_and_redden(void)
++{
++    log_user("[BATT] Probing status-bar battery view (iOS 27 recolor attempt)...\n");
++    bc_discover();
++
++    if (gBCFoundCount == 0) {
++        log_user("[FAIL] No battery view found. Open an app or the home screen so the status bar is on screen, then retry. If it keeps failing, the overlay approach is the way.\n");
++        return false;
++    }
++
++    uint64_t red = r_msg2_main(gClsUIColor, "systemRedColor", 0, 0, 0, 0);
++    if (!r_is_objc_ptr(red)) {
++        red = r_msg2_main(gClsUIColor, "redColor", 0, 0, 0, 0);
++    }
++    if (!r_is_objc_ptr(red)) {
++        log_user("[FAIL] Could not create a red UIColor.\n");
++        return false;
++    }
++
++    log_user("[BATT] Found %d battery view(s). Applying red...\n", gBCFoundCount);
++    int totalApplied = 0;
++    for (int i = 0; i < gBCFoundCount; i++) {
++        totalApplied += bc_probe_and_apply(gBCFound[i], red);
++    }
++
++    if (totalApplied > 0) {
++        log_user("[OK] Red applied via %d color setter(s). If you see red, we add persistence next; a respring restores stock.\n", totalApplied);
++        return true;
++    }
++    log_user("[INFO] Battery view(s) found but no color setter responded. The log above names the class — next step is the overlay battery (any color).\n");
++    return false;
++}

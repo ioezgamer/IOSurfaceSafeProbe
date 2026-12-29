@@ -2,8 +2,9 @@ name: Build Cyanide (fork) IPA
 
 # Compila el fork de Cyanide (ioezgamer/cyanide-terminus) en un runner macOS
 # de ESTE repo, que sí obtiene runners macOS al instante (el fork recién creado
-# no los consigue todavía). Clona el fork, corre su scripts/build.sh sin firmar,
-# y publica el IPA como artifact para descargar y firmar con Signulous/FlareStore.
+# no los consigue todavía). Clona el fork, opcionalmente aplica un patch overlay
+# (de cyanide-overlays/ en este repo) para tweaks que aún no están en el fork,
+# corre scripts/build.sh sin firmar, y publica el IPA como artifact.
 
 on:
   push:
@@ -13,6 +14,10 @@ on:
         description: "Rama o tag del fork de Cyanide a compilar"
         required: false
         default: "main"
+      overlay:
+        description: "Patch overlay a aplicar (nombre en cyanide-overlays/, 'all', o 'none')"
+        required: false
+        default: "none"
 
 permissions:
   contents: read
@@ -31,14 +36,44 @@ jobs:
           xcodebuild -version
           sw_vers
 
+      - name: Checkout de este repo (para overlays)
+        uses: actions/checkout@v4
+        with:
+          path: probe
+
       - name: Clonar fork de Cyanide
         env:
           CY_REF: ${{ github.event.inputs.cyanide_ref || 'main' }}
         run: |
           git clone --depth 1 --branch "$CY_REF" \
             https://github.com/ioezgamer/cyanide-terminus.git cyanide
-          echo "==> commit:"
+          echo "==> commit base del fork:"
           git -C cyanide rev-parse HEAD
+
+      - name: Aplicar overlay (opcional)
+        env:
+          OVERLAY: ${{ github.event.inputs.overlay || 'none' }}
+        run: |
+          set -e
+          if [ "$OVERLAY" = "none" ] || [ -z "$OVERLAY" ]; then
+            echo "Sin overlay; se compila el fork tal cual."
+            exit 0
+          fi
+          DIR="$GITHUB_WORKSPACE/probe/cyanide-overlays"
+          if [ "$OVERLAY" = "all" ]; then
+            PATCHES=$(ls "$DIR"/*.patch 2>/dev/null || true)
+          else
+            PATCHES="$DIR/$OVERLAY"
+          fi
+          if [ -z "$PATCHES" ]; then
+            echo "No se encontró ningún patch overlay para '$OVERLAY' en $DIR"; exit 1
+          fi
+          for p in $PATCHES; do
+            echo "==> Aplicando overlay: $p"
+            git -C cyanide apply --verbose "$p"
+          done
+          echo "==> Overlays aplicados. Estado:"
+          git -C cyanide status --short
 
       - name: Compilar IPA sin firmar
         working-directory: cyanide
