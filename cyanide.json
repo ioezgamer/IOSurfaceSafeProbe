@@ -21,6 +21,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "2.0.8",
+          "buildVersion": "2000008",
+          "date": "2026-12-29T14:47:25Z",
+          "localizedDescription": "# Cyanide Terminus — Beta 6\n\n> ⚠️ **Still an early beta.** On iOS 27, a tweak run can crash or restart your device. Most tweaks last until the next respring or reboot, but tools that change files or settings, such as Block Updates and Lock Screen Duration, stay on until you undo them. Back up anything important first.\n\nBeta 6 brings tweaks to the iPhone 16 family and the iPhone 15 Pro Max on iOS 27.2.1, and to a first iPad, the iPad Air 5. iPad Dock works on iOS 27, the iPad gets its own landscape grid, and an Experimental mode lets you try devices nobody has confirmed yet.\n\nThe app shows this beta as version 2.0.8. Beta 5 was 2.0.7.\n\n**Before you update:** close Cyanide, restart your device, then install Beta 6 over Beta 5. Install it normally, not in LiveContainer.\n\n**On iOS 17.0 – 18.7.1 or 26.0 – 26.0.1?** Use [Cyanide 1.x](https://github.com/kolbicz/Cyanide/releases/latest) instead. Beta 6 only runs on iOS 27.0 to 27.2.1.\n\n**Don't update to iOS 27.3.** Apple closed the hole there, so Cyanide can't work on it, and it now refuses to start on any version outside 27.0 to 27.2.1.\n\n## New devices\n\n- **iPhone 16 family on 27.2 and 27.2.1:** Cyanide now uses a write method that works there. Testers confirmed the iPhone 16, 16 Pro and 16 Pro Max on 27.2.1. It also needs less memory while it gets kernel access, which could make Cyanide close on the iPhone 16.\n- **iPhone 15 Pro Max on 27.2 and 27.2.1:** Cyanide can reach the Home Screen again. It now finds the value it needs on the",
+          "downloadURL": "https://github.com/kolbicz/Cyanide-terminus/releases/download/beta-6/Cyanide-2.0.8-beta6.ipa",
+          "size": 7976119,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "2.0.7",
           "buildVersion": "2000007",
           "date": "2026-12-28T23:44:34Z",
