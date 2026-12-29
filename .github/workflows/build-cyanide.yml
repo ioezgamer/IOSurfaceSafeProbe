@@ -1,0 +1,57 @@
+name: Build Cyanide (fork) IPA
+
+# Compila el fork de Cyanide (ioezgamer/cyanide-terminus) en un runner macOS
+# de ESTE repo, que sí obtiene runners macOS al instante (el fork recién creado
+# no los consigue todavía). Clona el fork, corre su scripts/build.sh sin firmar,
+# y publica el IPA como artifact para descargar y firmar con Signulous/FlareStore.
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      cyanide_ref:
+        description: "Rama o tag del fork de Cyanide a compilar"
+        required: false
+        default: "main"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-cyanide-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Versión de Xcode y macOS
+        run: |
+          xcodebuild -version
+          sw_vers
+
+      - name: Clonar fork de Cyanide
+        env:
+          CY_REF: ${{ github.event.inputs.cyanide_ref || 'main' }}
+        run: |
+          git clone --depth 1 --branch "$CY_REF" \
+            https://github.com/ioezgamer/cyanide-terminus.git cyanide
+          echo "==> commit:"
+          git -C cyanide rev-parse HEAD
+
+      - name: Compilar IPA sin firmar
+        working-directory: cyanide
+        run: ./scripts/build.sh
+
+      - name: Mostrar salida del build
+        if: always()
+        run: ls -la cyanide/build/ || true
+
+      - name: Subir IPA sin firmar
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cyanide-ipa-sin-firmar
+          path: cyanide/build/Cyanide-*.ipa
+          if-no-files-found: error
+          retention-days: 30
