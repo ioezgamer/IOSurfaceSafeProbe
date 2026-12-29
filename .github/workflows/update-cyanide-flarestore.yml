@@ -1,0 +1,45 @@
+name: Actualizar Cyanide para FlareStore
+
+on:
+  schedule:
+    - cron: '35 13 * * *' # Cada dia, 7:35 a. m. de Nicaragua (UTC-6)
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - cyanide.json
+      - scripts/update_cyanide_source.py
+      - .github/workflows/update-cyanide-flarestore.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-cyanide-flarestore
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Obtener repositorio
+        uses: actions/checkout@v4
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Buscar y verificar nuevas betas oficiales
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/update_cyanide_source.py
+      - name: Publicar actualizaciones en el catalogo
+        run: |
+          if git diff --quiet -- cyanide.json; then
+            echo 'Sin betas nuevas.'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add cyanide.json
+          git commit -m 'chore: actualizar Cyanide desde releases oficiales'
+          git push origin HEAD:main
