@@ -31,6 +31,27 @@ jobs:
           xcodebuild -version
           sw_vers
 
+      - name: Seleccionar Xcode con SDK iOS 26+
+        run: |
+          set -e
+          echo "Xcodes disponibles:"
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          best=""
+          for app in $(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V); do
+            sdkdir="$app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs"
+            sdk=$(ls "$sdkdir" 2>/dev/null | grep -oE 'iPhoneOS[0-9]+' | grep -oE '[0-9]+' | sort -n | tail -1)
+            echo "  $app -> iPhoneOS SDK major=${sdk:-none}"
+            if [ -n "$sdk" ] && [ "$sdk" -ge 26 ]; then best="$app"; fi
+          done
+          if [ -z "$best" ]; then
+            echo "::error::Ningún Xcode con SDK iOS 26+ en este runner; se necesita para ios-cylinder 2.0.9"
+            exit 1
+          fi
+          echo "Seleccionando $best"
+          sudo xcode-select -s "$best/Contents/Developer"
+          xcodebuild -version
+          echo "SDK iphoneos: $(xcrun --sdk iphoneos --show-sdk-version)"
+
       - name: Clonar ios-cylinder
         env:
           CY_REF: ${{ github.event.inputs.cyanide_ref || 'main' }}
