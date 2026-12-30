@@ -52,12 +52,12 @@ jobs:
           xcodebuild -version
           echo "SDK iphoneos: $(xcrun --sdk iphoneos --show-sdk-version)"
 
-      - name: Clonar ios-cylinder
+      - name: Clonar fork del usuario (base Cylinder + tweaks)
         env:
           CY_REF: ${{ github.event.inputs.cyanide_ref || 'main' }}
         run: |
           git clone --depth 1 --branch "$CY_REF" \
-            https://github.com/vishalvinjapuri/ios-cylinder.git cyanide
+            https://github.com/ioezgamer/cyanide-terminus.git cyanide
           echo "==> commit:"
           git -C cyanide rev-parse HEAD
 
