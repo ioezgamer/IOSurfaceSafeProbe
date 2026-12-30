@@ -1,16 +1,16 @@
 name: Build Cyanide (fork) IPA
 
-# Compila el fork de Cyanide (ioezgamer/cyanide-terminus) en un runner macOS
-# de ESTE repo, que sí obtiene runners macOS al instante (el fork recién creado
-# no los consigue todavía). Clona el fork, corre su scripts/build.sh sin firmar,
-# y publica el IPA como artifact para descargar y firmar con Signulous/FlareStore.
+# Compila Cyanide en un runner macOS de ESTE repo (que sí obtiene runners macOS
+# al instante). En esta rama de build, el origen clonado es el repo ios-cylinder
+# (Cyanide 2.0.9 + los efectos de Cylinder portados a iOS 27), corre su
+# scripts/build.sh sin firmar, y publica el IPA como artifact para descargar y
+# firmar con Signulous/Sideloadly.
 
 on:
-  push:
   workflow_dispatch:
     inputs:
       cyanide_ref:
-        description: "Rama o tag del fork de Cyanide a compilar"
+        description: "Rama o tag a compilar"
         required: false
         default: "main"
 
@@ -31,12 +31,12 @@ jobs:
           xcodebuild -version
           sw_vers
 
-      - name: Clonar fork de Cyanide
+      - name: Clonar ios-cylinder
         env:
           CY_REF: ${{ github.event.inputs.cyanide_ref || 'main' }}
         run: |
           git clone --depth 1 --branch "$CY_REF" \
-            https://github.com/ioezgamer/cyanide-terminus.git cyanide
+            https://github.com/vishalvinjapuri/ios-cylinder.git cyanide
           echo "==> commit:"
           git -C cyanide rev-parse HEAD
 
@@ -51,7 +51,7 @@ jobs:
       - name: Subir IPA sin firmar
         uses: actions/upload-artifact@v4
         with:
-          name: Cyanide-ipa-sin-firmar
+          name: Cylinder-ipa-sin-firmar
           path: cyanide/build/Cyanide-*.ipa
           if-no-files-found: error
           retention-days: 30
