@@ -21,6 +21,33 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "2.0.12",
+          "buildVersion": "2000012",
+          "date": "2026-12-31T14:34:57Z",
+          "localizedDescription": "# Cyanide Terminus — Beta 10\n\n> ⚠️ **Still an early beta.** On iOS 27, a tweak run can crash or restart your device. Most tweaks last until the next respring or reboot, but tools that change files or settings, such as Block Updates, Supervision and MobileGestalt, stay on until you undo them. Back up anything important first.\n\nBeta 10 adds Circle Icons and lets almost every iPad with iOS 27 try Cyanide in Experimental mode. SnowBoard Lite now sets its icons once instead of running all the time. Six live tweaks are gone; for those, we recommend jinsb.\n\nThe app shows this beta as version 2.0.12. Beta 9 was 2.0.11.\n\n**Before you update:** turn off live tweaks, close Cyanide, restart your device, then install Beta 10 over Beta 9. Install it normally, not in LiveContainer.\n\n**On iOS 17.0 – 18.7.1 or 26.0 – 26.0.1?** Use [Cyanide 1.x](https://github.com/kolbicz/Cyanide/releases/latest) instead. Don't install Beta 10 there: it replaces Cyanide 1.x and only shows you where to get it.\n\n**Don't update to iOS 27.3 or newer.** Apple patched Terminus in this version. Cyanide only runs on iOS 27.0 to 27.2.1.\n\n## New\n\n- **Circle Icons:** makes the app and folder icons on your Home Screen and in the Dock round. A Roundness setting goes from slightly rounder than usual to a full circle. It is a single change, so nothing keeps running, and a respring undoes it. It works with SnowBoard Lite and Cylinder. Full circles are confirmed on the iPhone 17 Pro Max with 27.0.1. The Roundness setting isn't",
+          "downloadURL": "https://github.com/kolbicz/Cyanide-terminus/releases/download/beta-10/Cyanide-2.0.12-beta10.ipa",
+          "size": 8393544,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "2.0.10",
+          "buildVersion": "2000010",
+          "date": "2026-12-30T13:50:10Z",
+          "localizedDescription": "# Cyanide Terminus — Beta 8\n\n> ⚠️ **Still an early beta.** On iOS 27, a tweak run can crash or restart your device. Most tweaks last until the next respring or reboot, but tools that change files or settings, such as Block Updates, Supervision and MobileGestalt, stay on until you undo them. Back up anything important first.\n\nBeta 8 should stop the restarts and the heat that live tweaks caused in Beta 7. It adds Cylinder's page effects, makes SnowBoard Lite faster, brings a new Log, Home and queue, and has a complete Simplified Chinese translation.\n\nThe app shows this beta as version 2.0.10. Beta 7 was 2.0.9.\n\n**Using live tweaks on Beta 7?** Please update. Beta 7 can restart your device while a live tweak runs in the background.\n\n**Before you update:** turn off live tweaks, close Cyanide, restart your device, then install Beta 8 over Beta 7. Install it normally, not in LiveContainer.\n\n**On iOS 17.0 – 18.7.1 or 26.0 – 26.0.1?** Use [Cyanide 1.x](https://github.com/kolbicz/Cyanide/releases/latest) instead. Don't install Beta 8 there: it replaces Cyanide 1.x and only shows you where to get it.\n\n**Don't update to iOS 27.3.** Apple closed the hole there. Cyanide only runs on iOS 27.0 to 27.2.1.\n\n## New\n\n- **Cylinder:** 3D effects while you swipe between Home Screen pages. It has all 62 original effects and nine more, with search and live previews, and you can combine them. It keeps working after you close Cyanide, until the next respring. Confirmed on the iPhone 17 Pro Max and 18 ",
+          "downloadURL": "https://github.com/kolbicz/Cyanide-terminus/releases/download/beta-8/Cyanide-2.0.10-beta8.ipa",
+          "size": 8261975,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "2.0.9",
+          "buildVersion": "2000009",
+          "date": "2026-12-29T21:34:07Z",
+          "localizedDescription": "# Cyanide Terminus — Beta 7\n\n> ⚠️ **Still an early beta.** On iOS 27, a tweak run can crash or restart your device. Most tweaks last until the next respring or reboot, but tools that change files or settings, such as Block Updates, Supervision and MobileGestalt, stay on until you undo them. Back up anything important first.\n\nBeta 7 brings live tweaks, CarPlay without Siri, Powercuff and App Decrypt to iOS 27. Carrier Alias is new, Double-Tap to Lock should keep working after you install apps, and Supervision works again. It should also stop the restarts on the iPhone 15 Pro and 15 Pro Max with iOS 27.0.1.\n\nThe app shows this beta as version 2.0.9. Beta 6 was 2.0.8. On the Home Screen it is now called **Cyanide Terminus**.\n\n**Before you update:** close Cyanide, restart your device, then install Beta 7 over Beta 6. Install it normally, not in LiveContainer.\n\n**On iOS 17.0 – 18.7.1 or 26.0 – 26.0.1?** Use [Cyanide 1.x](https://github.com/kolbicz/Cyanide/releases/latest) instead. Don't install Beta 7 there: it replaces Cyanide 1.x and only shows you where to get it.\n\n**Don't update to iOS 27.3.** Apple closed the hole there. Cyanide only runs on iOS 27.0 to 27.2.1.\n\n## New on iOS 27\n\nMost of these haven't been confirmed on many devices yet. Try them one at a time and tell us how it went.\n\n- **Live tweaks:** StatBar, NSBar, NiceBar Lite, Axon Lite, Gravity Lite, Themer, SnowBoard Lite, LiveWP, Stage Strip, QuickLoader and repo tweaks can be turned on again. Cyanide has to stay ope",
+          "downloadURL": "https://github.com/kolbicz/Cyanide-terminus/releases/download/beta-7/Cyanide-2.0.9-beta7.ipa",
+          "size": 7961073,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "2.0.8",
           "buildVersion": "2000008",
           "date": "2026-12-29T14:47:25Z",
