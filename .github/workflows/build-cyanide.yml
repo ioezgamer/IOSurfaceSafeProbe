@@ -63,6 +63,8 @@ jobs:
 
       - name: Compilar IPA sin firmar
         working-directory: cyanide
+        env:
+          CYANIDE_KEEP_CHANGELOG: "1"
         run: ./scripts/build.sh
 
       - name: Mostrar salida del build
