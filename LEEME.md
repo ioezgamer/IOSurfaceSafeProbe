@@ -1,8 +1,4 @@
-# IOSurface Safe Probe para iPhone
 
-Proyecto SwiftUI minimo. Ejecuta solo operaciones documentadas de IOSurface con parametros validos: crear una superficie de 64 x 64, consultar ID/dimensiones, bloquear/desbloquear y buscar el ID propio.
-
-**No prueba una vulnerabilidad**. No llama a metodos privados de IOKit, no intenta forzar x2=0, no causa intencionalmente fallos ni puede leer registros del kernel. Una ejecucion correcta demuestra solamente que esas APIs publicas funcionan en ese dispositivo.
 
 ## Compilar sin Mac desde GitHub Actions
 
@@ -32,4 +28,3 @@ Configura el equipo de firma en Xcode para instalarlo mediante modo desarrollado
 
 Comprueba antes el numero de compilacion del iPhone en Ajustes > General > Informacion > Version de iOS. La referencia estatica de esta investigacion es iOS 27.0 build 24A437 en iPhone14,3. Cualquier otra version puede tener cambios en el kernelcache.
 
-No uses el movil como banco de pruebas para accesos nulos al kernel, especialmente si contiene datos que no estan respaldados. Para verificar el valor de `x2` en el metodo virtual hacen falta trazas privilegiadas del kernel; una app normal y un sysdiagnose no lo revelan directamente. Realiza esa instrumentacion sobre QEMU y compara luego los resultados funcionales del movil.
