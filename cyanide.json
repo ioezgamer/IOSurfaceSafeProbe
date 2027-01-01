@@ -21,6 +21,24 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "2.0.14",
+          "buildVersion": "2000014",
+          "date": "2027-01-01T15:47:53Z",
+          "localizedDescription": "# Cyanide Terminus — Beta 12\n\n> ⚠️ **Still an early beta.** On iOS 27, a tweak run can crash or restart your device. Most tweaks last until the next respring or reboot, but tools that change files or settings, such as Block Updates, Supervision and MobileGestalt, stay on until you undo them. Back up anything important first.\n\nBeta 12 brings Control Center buttons that work without opening Cyanide, 120 Hz in apps and on the Home Screen, folders without glass, a Dock in your own color, and a rotation lock for landscape. Changing a tweak's options no longer means turning it off and on again. On iOS 27 betas and builds we don't list, Cyanide can now work out what it needs by itself.\n\nThe app shows this beta as version 2.0.14. Beta 11 was 2.0.13.\n\n**Before you update:** close Cyanide, restart your device, then install Beta 12 over Beta 11. Install it normally, not in LiveContainer. Your settings stay.\n\n**If you use Cyanide's Control Center buttons:** the old ones are gone. Turn on **CC Toggles**, run Cyanide once, then add the new buttons in Control Center.\n\n**On iOS 17.0 – 18.7.1 or 26.0 – 26.0.1?** Use [Cyanide 1.x](https://github.com/kolbicz/Cyanide/releases/latest) instead. Don't install Beta 12 there: it replaces Cyanide 1.x and only shows you where to get it.\n\n**Don't update to iOS 27.3 or newer.** Apple patched Terminus in this version. Cyanide only runs on iOS 27.0 to 27.2.1.\n\n## New\n\n- **CC Toggles:** three Control Center buttons that turn Location Services on or off, res",
+          "downloadURL": "https://github.com/kolbicz/Cyanide-terminus/releases/download/beta-12/Cyanide-2.0.14-beta12.ipa",
+          "size": 8547986,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "2.0.13",
+          "buildVersion": "2000013",
+          "date": "2026-12-31T21:05:56Z",
+          "localizedDescription": "# Cyanide Terminus — Beta 11\n\n> ⚠️ **Still an early beta.** On iOS 27, a tweak run can crash or restart your device. Most tweaks last until the next respring or reboot, but tools that change files or settings, such as Block Updates, Supervision and MobileGestalt, stay on until you undo them. Back up anything important first.\n\nBeta 11 can bring your icons back when a respring or restart has moved them. The new Disable Today View tweak removes the widgets page on the left, the iPad Dock and Hide Page Dots have new options, and Cylinder works on both screens of the iPhone Duo.\n\nThe app shows this beta as version 2.0.13. Beta 10 was 2.0.12.\n\n**Before you update:** close Cyanide, restart your device, then install Beta 11 over Beta 10. Install it normally, not in LiveContainer. Your settings stay. If you skip the restart, respring once after the update, otherwise Double-Tap to Lock can't be changed or removed.\n\n**On iOS 17.0 – 18.7.1 or 26.0 – 26.0.1?** Use [Cyanide 1.x](https://github.com/kolbicz/Cyanide/releases/latest) instead. Don't install Beta 11 there: it replaces Cyanide 1.x and only shows you where to get it.\n\n**Don't update to iOS 27.3 or newer.** Apple patched Terminus in this version. Cyanide only runs on iOS 27.0 to 27.2.1.\n\n## New\n\n- **Icon Layout Backup:** saves where your icons are, including pages, folders, widgets and the Dock. After one run it saves again each time you open an app or lock the device, even with Cyanide closed. If your icons have moved after a resp",
+          "downloadURL": "https://github.com/kolbicz/Cyanide-terminus/releases/download/beta-11/Cyanide-2.0.13-beta11.ipa",
+          "size": 8439070,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "2.0.12",
           "buildVersion": "2000012",
           "date": "2026-12-31T14:34:57Z",
